@@ -16,7 +16,7 @@
   "functions": {
     "api/rest.ts": {
       "maxDuration": 60,
-      "includeFiles": "contracts/openapi.yaml"
+      "includeFiles": "{services/**/*.ts,contracts/openapi.yaml}"
     },
     "api/panel.ts": {
       "maxDuration": 10,
@@ -27,10 +27,12 @@
       "includeFiles": "assets/AutoRunner.png"
     },
     "api/query.ts": {
-      "maxDuration": 60
+      "maxDuration": 60,
+      "includeFiles": "services/**/*.ts"
     },
     "api/realtime.ts": {
-      "maxDuration": 300
+      "maxDuration": 300,
+      "includeFiles": "services/**/*.ts"
     }
   },
   "rewrites": [
