@@ -7,8 +7,8 @@ info:
     Operações remotas são assíncronas e retornam comandos duráveis.
     O agente Windows inicia a conexão outbound e nenhuma porta precisa ser aberta no cliente.
 servers:
-  - url: https://autorunner.example.com
-    description: Produção ou homologação com TLS
+  - url: https://alpha-autorunner.vercel.app
+    description: Central AutoRunner em produção
   - url: http://localhost:8080
     description: Desenvolvimento local
 security:
@@ -26,6 +26,8 @@ tags:
   - name: Webhooks
   - name: Integrations
   - name: Realtime
+  - name: Authentication
+  - name: GraphQL
 paths:
   /health/live:
     get:
@@ -74,6 +76,57 @@ paths:
       responses:
         '200': {description: Principal atual}
         '401': {$ref: '#/components/responses/Problem'}
+  /api/auth/sign-in/email:
+    post:
+      tags: [Authentication]
+      security: []
+      summary: Abre uma sessão de operador
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: {type: string, format: email}
+                password: {type: string, format: password, writeOnly: true}
+      responses:
+        '200': {description: Sessão iniciada. O navegador recebe cookie de sessão.}
+        '401': {description: E-mail ou senha inválidos.}
+  /api/auth/get-session:
+    get:
+      tags: [Authentication]
+      security: [{sessionCookie: []}]
+      summary: Consulta a sessão do operador
+      responses:
+        '200': {description: Sessão e usuário quando autenticado ou null.}
+  /api/auth/sign-out:
+    post:
+      tags: [Authentication]
+      security: [{sessionCookie: []}]
+      summary: Encerra a sessão atual
+      responses:
+        '200': {description: Sessão encerrada.}
+  /graphql:
+    post:
+      tags: [GraphQL]
+      summary: Consulta o painel e o inventário
+      description: |
+        Consultas disponíveis no schema do projeto incluem me, fleetSummary, organizations, clients, client, machines, machine, job, executions, command e audit.
+        Para conexões paginadas, reutilize pageInfo.endCursor como after. Erros GraphQL podem ser retornados em errors mesmo com HTTP 200.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [query]
+              properties:
+                query: {type: string, example: "{ fleetSummary { machines agentsOnline } }"}
+                variables: {type: object, additionalProperties: true}
+                operationName: {type: string}
+      responses: {'200': {description: Resultado GraphQL com data ou errors.}}
   /api/v1/organizations:
     get:
       tags: [Organizations]
@@ -90,6 +143,30 @@ paths:
       responses:
         '201': {description: Organização criada}
         '403': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+  /api/v1/organizations/{organizationId}:
+    parameters:
+      - {name: organizationId, in: path, required: true, schema: {type: string, format: uuid}}
+    patch:
+      tags: [Organizations]
+      security: [{sessionCookie: []}]
+      summary: Altera nome e status da organização
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: {type: string, minLength: 2, maxLength: 200}
+                status: {type: string, enum: [active, suspended, archived]}
+      responses: {'200': {description: Organização atualizada}, '404': {$ref: '#/components/responses/Problem'}}
+    delete:
+      tags: [Organizations]
+      security: [{sessionCookie: []}]
+      summary: Exclui uma organização sem clientes
+      description: Se houver clientes, retorna 409 com o código ORGANIZATION_HAS_CLIENTS.
+      responses: {'204': {description: Organização excluída}, '409': {$ref: '#/components/responses/Problem'}}
   /api/v1/clients:
     get:
       tags: [Clients]
@@ -120,6 +197,11 @@ paths:
         required: true
         content: {application/json: {schema: {$ref: '#/components/schemas/ClientUpdate'}}}
       responses: {'200': {description: Cliente atualizado}}
+    delete:
+      tags: [Clients]
+      summary: Exclui um cliente sem máquinas
+      description: Se houver máquinas, retorna 409 com o código CLIENT_HAS_MACHINES.
+      responses: {'204': {description: Cliente excluído}, '409': {$ref: '#/components/responses/Problem'}}
   /api/v1/clients/{clientId}/machines:
     parameters:
       - {$ref: '#/components/parameters/ClientId'}
@@ -141,6 +223,24 @@ paths:
       tags: [Machines]
       summary: Detalhes da máquina, agente e instalação SQLBackupAndFTP
       responses: {'200': {description: Máquina}, '404': {$ref: '#/components/responses/Problem'}}
+    patch:
+      tags: [Machines]
+      summary: Edita nome e host da máquina
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                displayName: {type: string, minLength: 2, maxLength: 200}
+                hostname: {type: [string, 'null'], maxLength: 253}
+      responses: {'200': {description: Máquina atualizada}}
+    delete:
+      tags: [Machines]
+      summary: Exclui máquina e revoga seu agente
+      description: A exclusão também remove inventário e histórico da máquina na Central.
+      responses: {'204': {description: Máquina excluída}, '404': {$ref: '#/components/responses/Problem'}}
   /api/v1/machines/{machineId}/capabilities:
     parameters:
       - {$ref: '#/components/parameters/MachineId'}
@@ -280,10 +380,22 @@ paths:
         in: path
         required: true
         schema: {type: string, format: uuid}
+    patch:
+      tags: [Webhooks]
+      summary: Renomeia webhook
+      requestBody: {$ref: '#/components/requestBodies/Rename'}
+      responses: {'200': {description: Webhook renomeado}}
     delete:
       tags: [Webhooks]
       summary: Remove webhook
       responses: {'204': {description: Removido}}
+  /api/v1/webhooks/{webhookId}/renew:
+    parameters: [{name: webhookId, in: path, required: true, schema: {type: string, format: uuid}}]
+    post:
+      tags: [Webhooks]
+      summary: Renova o segredo HMAC
+      description: O novo segredo aparece no campo secret somente nesta resposta.
+      responses: {'200': {description: Novo segredo HMAC}}
   /api/v1/integrations/api-keys:
     get:
       tags: [Integrations]
@@ -304,11 +416,37 @@ paths:
         in: path
         required: true
         schema: {type: string}
-      - {$ref: '#/components/parameters/OrganizationId'}
+      - {$ref: '#/components/parameters/RequiredOrganizationId'}
+    patch:
+      tags: [Integrations]
+      security: [{sessionCookie: []}]
+      summary: Renomeia uma chave de API
+      requestBody: {$ref: '#/components/requestBodies/Rename'}
+      responses: {'200': {description: Chave renomeada}}
     delete:
       tags: [Integrations]
-      summary: Revoga credencial
-      responses: {'204': {description: Revogada}}
+      security: [{sessionCookie: []}]
+      summary: Remove a chave de API do cadastro
+      responses: {'204': {description: Chave removida}}
+  /api/v1/integrations/api-keys/{keyId}/renew:
+    parameters:
+      - {name: keyId, in: path, required: true, schema: {type: string}}
+      - {$ref: '#/components/parameters/RequiredOrganizationId'}
+    post:
+      tags: [Integrations]
+      security: [{sessionCookie: []}]
+      summary: Renova o segredo de uma chave de API ativa
+      description: O segredo anterior é invalidado. A resposta retorna key uma única vez e preserva as permissões e a expiração existentes.
+      responses: {'200': {description: Novo segredo da chave}, '409': {$ref: '#/components/responses/Problem'}}
+  /api/v1/integrations/api-keys/{keyId}/revoke:
+    parameters:
+      - {name: keyId, in: path, required: true, schema: {type: string}}
+      - {$ref: '#/components/parameters/RequiredOrganizationId'}
+    post:
+      tags: [Integrations]
+      security: [{sessionCookie: []}]
+      summary: Revoga uma chave mantendo o registro
+      responses: {'200': {description: Chave revogada}}
   /api/v1/realtime/token:
     post:
       tags: [Realtime]
@@ -316,18 +454,62 @@ paths:
       responses:
         '200':
           description: Token de 120 segundos e URL do gateway
+  /ws/ui:
+    get:
+      tags: [Realtime]
+      summary: WebSocket para eventos do painel
+      description: Conecte via WSS usando os subprotocolos autorunner-ui e token.<token> emitido pela API de realtime.
+      responses: {'101': {description: Conexão WebSocket estabelecida}}
+  /ws/agent:
+    get:
+      tags: [Realtime, Agents]
+      summary: WebSocket usado pelo agente matriculado
+      description: Conexão WSS autenticada pela identidade individual do agente. O aplicativo Windows implementa o protocolo.
+      responses: {'101': {description: Conexão WebSocket estabelecida}}
+webhooks:
+  autorunnerEvent:
+    post:
+      summary: Entrega de evento da Central ao receptor configurado
+      description: |
+        A assinatura v1 usa HMAC-SHA256 sobre timestamp, ponto e corpo original. A Central repete entregas que falham.
+        Consulte o [guia de webhooks](/documentacaowebhooks) para validação, idempotência e renovação.
+      parameters:
+        - {name: x-autorunner-event-id, in: header, required: true, schema: {type: string, format: uuid}}
+        - {name: x-autorunner-event-type, in: header, required: true, schema: {type: string}}
+        - {name: x-autorunner-timestamp, in: header, required: true, schema: {type: string, pattern: '^[0-9]+$'}}
+        - {name: x-autorunner-signature, in: header, required: true, schema: {type: string, pattern: '^v1=[0-9a-f]{64}$'}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, type, occurredAt, organizationId, data]
+              properties:
+                id: {type: string, format: uuid}
+                type: {type: string}
+                occurredAt: {type: string, format: date-time}
+                organizationId: {type: string, format: uuid}
+                data: {type: object, additionalProperties: true}
+      responses:
+        '2XX': {description: Evento recebido}
 components:
   securitySchemes:
     sessionCookie:
       type: apiKey
       in: cookie
       name: autorunner.session_token
-      description: Sessão Better Auth. O nome físico pode conter sufixo Secure conforme TLS.
+      description: Sessão Better Auth. Em produção, usa o prefixo __Secure-.
     apiKey:
       type: apiKey
       in: header
       name: x-api-key
   parameters:
+    RequiredOrganizationId:
+      name: organizationId
+      in: query
+      required: true
+      schema: {type: string, format: uuid}
     OrganizationId:
       name: organizationId
       in: query
@@ -351,6 +533,16 @@ components:
       content:
         application/problem+json:
           schema: {$ref: '#/components/schemas/Problem'}
+  requestBodies:
+    Rename:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [name]
+            properties:
+              name: {type: string, minLength: 1, maxLength: 100}
   schemas:
     Version:
       type: object

@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Guia de integrações e webhooks | Central AutoRunner</title>
+  <link rel="stylesheet" href="/app.css?v=panel-management">
+  <script defer src="/docs-theme.js"></script>
+</head>
+<body>
+  <header class="docs-header">
+    <a href="/">Central AutoRunner</a>
+    <nav aria-label="Documentação"><a href="/documentacaoapi">Referência da API</a></nav>
+  </header>
+  <main class="docs-guide">
+    <h1>Guia de integrações</h1>
+    <p>Use REST para consultar a Central ou solicitar operações. Use webhooks para receber notificações sobre o que aconteceu.</p>
+
+    <section class="panel">
+      <h2>Chave de API</h2>
+      <p>Crie a chave em <strong>Integrações → Chaves de API</strong> na organização correta. Guarde o valor no servidor da integração e envie-o no cabeçalho <code>x-api-key</code>. As permissões da chave e o escopo da organização valem em todas as chamadas. Separe as chaves por sistema e conceda apenas os acessos usados.</p>
+      <pre class="code">curl "https://alpha-autorunner.vercel.app/api/v1/clients" \
+  -H "x-api-key: SUA_CHAVE"</pre>
+      <ul>
+        <li><strong>Inventário e relatórios.</strong> Consulte clientes, máquinas, agentes e jobs para alimentar um painel interno ou sincronizar um sistema de atendimento.</li>
+        <li><strong>Execuções.</strong> Consulte o histórico e os resultados dos backups. Com a permissão apropriada, solicite a execução de um job existente e acompanhe o comando até a conclusão.</li>
+        <li><strong>Idempotência.</strong> Envie <code>Idempotency-Key</code> nas operações de comando que o exigem. Use a mesma chave ao repetir a mesma intenção.</li>
+      </ul>
+      <p>A renovação de uma chave ativa troca o segredo preservando suas permissões e validade. Atualize a integração assim que copiar a nova chave, pois a anterior deixa de autenticar. O painel também permite revogar ou remover a chave.</p>
+    </section>
+
+    <section class="panel">
+      <h2>Receber webhooks</h2>
+      <ol>
+        <li>Crie uma rota pública <code>POST</code> no seu serviço, acessível por HTTPS com certificado válido e sem redirecionamento.</li>
+        <li>Em <strong>Integrações → Novo webhook</strong>, escolha a organização, informe a URL e selecione os eventos que precisa. O campo vazio assina todos os eventos dessa organização.</li>
+        <li>Copie o segredo HMAC exibido no cadastro e armazene-o como segredo no seu serviço.</li>
+        <li>Valide a assinatura antes de interpretar o JSON. Depois, grave ou enfileire o evento com proteção contra duplicatas e responda com <code>2xx</code>.</li>
+      </ol>
+      <p>Exemplos de eventos incluem <code>agent.online</code>, <code>agent.offline</code>, <code>inventory.updated</code> e <code>execution.completed</code>. Você pode, por exemplo, abrir um chamado quando um backup falhar e atualizar o inventário do suporte quando o agente enviar alterações.</p>
+      <p>O JSON enviado tem os campos <code>id</code>, <code>type</code>, <code>occurredAt</code>, <code>organizationId</code> e <code>data</code>. O identificador em <code>x-autorunner-event-id</code> permanece igual nas novas tentativas do mesmo evento. Entregas podem se repetir ou chegar fora de ordem.</p>
+    </section>
+
+    <section class="panel">
+      <h2>Validar assinatura e repetição</h2>
+      <p>O cabeçalho <code>x-autorunner-timestamp</code> contém o horário Unix em segundos. O cabeçalho <code>x-autorunner-signature</code> leva <code>v1=</code> seguido de HMAC-SHA256 em hexadecimal. A mensagem assinada é o timestamp, um ponto e os bytes originais do corpo.</p>
+      <pre class="code"><code>import { createHmac, timingSafeEqual } from 'node:crypto';
+
+function assinaturaValida(corpoOriginal, headers, segredo) {
+  const timestamp = headers['x-autorunner-timestamp'];
+  const assinatura = headers['x-autorunner-signature'];
+  if (!/^\d{10}$/.test(timestamp || '') ||
+      !/^v1=[0-9a-f]{64}$/i.test(assinatura || '')) return false;
+  if (Math.abs(Date.now() / 1000 - Number(timestamp)) &gt; 300) return false;
+
+  const esperada = createHmac('sha256', segredo)
+    .update(timestamp + '.').update(corpoOriginal).digest();
+  const recebida = Buffer.from(assinatura.slice(3), 'hex');
+  return timingSafeEqual(esperada, recebida);
+}</code></pre>
+      <p>Forneça o corpo original como <code>Buffer</code>, antes do parser JSON. Mantenha o relógio do servidor sincronizado. Depois de validar, use <code>id</code> como chave de idempotência em armazenamento durável. A resposta <code>2xx</code> indica recebimento. A Central tenta novamente em caso de erro ou timeout, com espera crescente até o limite configurado.</p>
+      <p>Ao renovar o segredo HMAC, copie o novo valor e atualize o receptor. Para reduzir a interrupção entre a troca e a atualização, seu receptor pode aceitar os dois segredos por uma janela curta e controlada.</p>
+    </section>
+
+    <section class="panel">
+      <h2>Referências</h2>
+      <ul>
+        <li><a href="https://docs.github.com/en/webhooks/using-webhooks/best-practices-for-using-webhooks">GitHub Docs · Boas práticas para webhooks</a></li>
+        <li><a href="https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries">GitHub Docs · Validação de entregas</a></li>
+        <li><a href="https://docs.stripe.com/webhooks#verify-webhook-signatures">Stripe Docs · Assinatura, corpo original e proteção contra repetição</a></li>
+      </ul>
+    </section>
+  </main>
+</body>
+</html>

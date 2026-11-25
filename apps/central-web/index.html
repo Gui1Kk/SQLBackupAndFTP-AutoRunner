@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
+  <meta name="color-scheme" content="light dark">
   <title>Central AutoRunner</title>
   <link rel="icon" href="/assets/AutoRunner.png">
-  <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/app.css?v=panel-management">
 </head>
 <body>
   <section id="login" class="auth-shell" aria-label="Acesso à Central AutoRunner">
@@ -39,6 +39,7 @@
       </div>
       <nav aria-label="Navegação principal">
         <button data-view="dashboard" class="nav active" aria-current="page">Visão geral</button>
+        <button data-view="organizations" class="nav">Organizações</button>
         <button data-view="clients" class="nav">Clientes</button>
         <button data-view="machines" class="nav">Máquinas</button>
         <button data-view="commands" class="nav">Execuções</button>
@@ -54,6 +55,7 @@
     <main id="main">
       <div class="topbar">
         <span id="userBadge" class="account"></span>
+        <button id="themeToggle" class="ghost" type="button" aria-pressed="false">Modo escuro</button>
         <button id="refresh" class="ghost">Atualizar painel</button>
       </div>
       <header class="page-heading">
@@ -75,17 +77,32 @@
         </div>
       </section>
 
+      <section id="organizationsView" class="view hidden" aria-label="Organizações">
+        <div class="panel"><div class="panel-title">
+          <h2>Organizações cadastradas</h2>
+          <button data-new-organization class="primary small">Nova organização</button>
+        </div><div id="organizationsTable"></div></div>
+      </section>
       <section id="clientsView" class="view hidden" aria-label="Clientes">
         <div class="panel"><div class="panel-title">
           <h2>Clientes cadastrados</h2>
-          <div class="inline-actions"><button id="newOrganization" class="ghost small">Nova organização</button><button id="newClient" class="primary small">Novo cliente</button></div>
+          <div class="inline-actions"><button data-new-organization class="ghost small">Nova organização</button><button id="newClient" class="primary small">Novo cliente</button></div>
+        </div><div class="list-tools">
+          <label class="search-label">Buscar cliente<input id="clientFilter" type="search" placeholder="Código ou nome"></label>
+          <p id="clientCount" class="muted" aria-live="polite"></p>
         </div><div id="clientsTable"></div></div>
       </section>
       <section id="machinesView" class="view hidden" aria-label="Máquinas">
-        <div class="panel"><div class="panel-title"><h2>Inventário</h2><label class="search-label">Filtrar máquinas<input id="machineFilter" type="search" placeholder="Nome, host ou cliente"></label></div><div id="machinesTable"></div></div>
+        <div class="panel"><div class="panel-title"><h2>Inventário</h2></div><div class="list-tools">
+          <label class="search-label">Buscar máquina<input id="machineFilter" type="search" placeholder="Nome, host, cliente ou status"></label>
+          <p id="machineCount" class="muted" aria-live="polite"></p>
+        </div><div id="machinesTable"></div></div>
       </section>
       <section id="commandsView" class="view hidden" aria-label="Execuções">
-        <div class="panel"><div class="panel-title"><h2>Histórico de execuções</h2></div><div id="commandsTable"></div></div>
+        <div class="panel"><div class="panel-title"><h2>Histórico de execuções</h2></div><div class="list-tools">
+          <label class="search-label">Buscar execução<input id="executionFilter" type="search" placeholder="ID, máquina, job, status ou resumo"></label>
+          <p id="executionCount" class="muted" aria-live="polite"></p>
+        </div><div id="commandsTable"></div></div>
       </section>
       <section id="enrollmentView" class="view hidden" aria-label="Matrículas">
         <div class="grid two">
@@ -109,7 +126,14 @@
       <section id="webhooksView" class="view hidden" aria-label="Integrações">
         <div class="grid two">
           <div class="panel"><div class="panel-title"><h2>Webhooks</h2><button id="newWebhook" class="primary small">Novo webhook</button></div><div id="webhooksTable"></div></div>
-          <div class="panel"><div class="panel-title"><h2>Chaves de API</h2><button id="newApiKey" class="primary small">Nova chave</button></div><label>Organização<select id="integrationOrg"></select></label><div id="apiKeysTable"></div></div>
+          <div class="panel">
+            <nav class="docs-links" aria-label="Documentação de integração">
+              <a href="/documentacaoapi">Documentação da API</a>
+              <a href="/documentacaowebhooks">Guia de webhooks e integrações</a>
+            </nav>
+            <div class="panel-title"><h2>Chaves de API</h2><button id="newApiKey" class="primary small">Nova chave</button></div>
+            <label>Organização<select id="integrationOrg"></select></label><div id="apiKeysTable"></div>
+          </div>
         </div>
       </section>
     </main>
@@ -118,6 +142,6 @@
     <div class="modal-card"><button id="modalClose" class="modal-x" aria-label="Fechar">×</button><div id="modalBody"></div></div>
   </div>
   <div id="toast" class="toast hidden" role="status"></div>
-  <script type="module" src="/app.js?v=dashboard-clients"></script>
+  <script type="module" src="/app.js?v=panel-management"></script>
 </body>
 </html>

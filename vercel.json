@@ -37,6 +37,22 @@
   },
   "rewrites": [
     {
+      "source": "/documentacaoapi",
+      "destination": "/api/panel?file=scalar.html"
+    },
+    {
+      "source": "/documentacaowebhooks",
+      "destination": "/api/panel?file=webhook-guide.html"
+    },
+    {
+      "source": "/scalar-init.js",
+      "destination": "/api/panel?file=scalar-init.js"
+    },
+    {
+      "source": "/docs-theme.js",
+      "destination": "/api/panel?file=docs-theme.js"
+    },
+    {
       "source": "/",
       "destination": "/api/panel?file=index.html"
     },

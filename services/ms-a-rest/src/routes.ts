@@ -10,6 +10,7 @@ import { writeAudit } from '../../shared/src/audit.ts';
 import { appendEvent } from '../../shared/src/events.ts';
 import { normalizeSlug } from '../../shared/src/ids.ts';
 import { log } from '../../shared/src/logger.ts';
+import { registerManagementRoutes } from './management.ts';
 import {
   organizationById, clientById, machineById, agentById, jobById, requireCapability,
   createOrganization, createClient, createMachine, createEnrollment, enrollAgent,
@@ -21,6 +22,7 @@ function idempotency(request){return String(request.headers['idempotency-key']||
 function accepted(reply,row,existing=false){return reply.code(existing?200:202).send({...commandView(row),idempotentReplay:existing});}
 
 export async function registerRoutes(app) {
+  registerManagementRoutes(app);
   app.get('/health/live',{config:{public:true}},async()=>({status:'ok',service:'ms-a-rest',version:'3.0.1'}));
   app.get('/health/ready',{config:{public:true}},async(_req,reply)=>{try{await pool.query('select 1');return {status:'ready'};}catch(e){return reply.code(503).send({status:'not_ready',reason:e.message});}});
   app.get('/api/v1/version',{config:{public:true}},async()=>({product:'SQLBackupAndFTP AutoRunner Control Plane',version:'3.0.1',apiVersion:'v1'}));
@@ -76,7 +78,6 @@ export async function registerRoutes(app) {
   app.get('/api/v1/clients',async(req)=>{const p=await requirePrincipal(req,'clients:read');const org=await resolveOrganizationScope(p,req.query?.organizationId||null);return {items:await listClients(org)};});
   app.post('/api/v1/clients',{schema:{body:{type:'object',required:['organizationId','name'],properties:{organizationId:UUID,code:{anyOf:[{type:'string',maxLength:100},{type:'null'}]},name:{type:'string',minLength:2,maxLength:200},metadata:{type:'object'}}}}},async(req,reply)=>{const p=await requirePrincipal(req,'clients:manage',req.body.organizationId);return reply.code(201).send(await createClient({...req.body,principal:p,request:req}));});
   app.get('/api/v1/clients/:clientId',async(req)=>{const row=await clientById(req.params.clientId);if(!row)throw new DomainError('CLIENT_NOT_FOUND','Cliente não encontrado.',404);await requirePrincipal(req,'clients:read',row.organization_id);return row;});
-  app.patch('/api/v1/clients/:clientId',async(req)=>{const row=await clientById(req.params.clientId);if(!row)throw new DomainError('CLIENT_NOT_FOUND','Cliente não encontrado.',404);const p=await requirePrincipal(req,'clients:manage',row.organization_id);const next=await tx(async(c)=>{const r=await c.query(`update ar_clients set name=coalesce($2,name),code=coalesce($3,code),status=coalesce($4,status),updated_at=now() where id=$1 returning *`,[row.id,req.body?.name||null,req.body?.code||null,req.body?.status||null]);await writeAudit(c,{organizationId:row.organization_id,principal:p,action:'client.update',resourceType:'client',resourceId:row.id,request:req,summary:req.body||{}});return r.rows[0];});return next;});
   app.get('/api/v1/clients/:clientId/machines',async(req)=>{const client=await clientById(req.params.clientId);if(!client)throw new DomainError('CLIENT_NOT_FOUND','Cliente não encontrado.',404);await requirePrincipal(req,'machines:read',client.organization_id);return {items:await many(`select m.*,a.id agent_id,a.status agent_status,a.version agent_version,a.last_seen_at from ar_machines m left join lateral(select * from ar_agents x where x.machine_id=m.id order by created_at desc limit 1)a on true where m.client_id=$1 order by m.display_name`,[client.id])};});
   app.post('/api/v1/clients/:clientId/machines',async(req,reply)=>{const client=await clientById(req.params.clientId);if(!client)throw new DomainError('CLIENT_NOT_FOUND','Cliente não encontrado.',404);const p=await requirePrincipal(req,'machines:manage',client.organization_id);return reply.code(201).send(await createMachine({clientId:client.id,...req.body,principal:p,request:req}));});
 

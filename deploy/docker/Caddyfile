@@ -37,6 +37,19 @@
         file_server
     }
 
+    handle /documentacaoapi {
+        root * /srv/central
+        rewrite * /scalar.html
+        header Content-Security-Policy "default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' https://cdn.jsdelivr.net; connect-src 'self'; form-action 'self'"
+        file_server
+    }
+
+    handle /documentacaowebhooks {
+        root * /srv/central
+        rewrite * /webhook-guide.html
+        file_server
+    }
+
     handle {
         root * /srv/central
         try_files {path} /index.html

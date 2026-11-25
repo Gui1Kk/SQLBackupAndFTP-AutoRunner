@@ -39,12 +39,11 @@ async function authFromApiKey(request) {
   const verified = await auth.api.verifyApiKey({ body: { configId: 'integration', key } });
   if (!verified?.valid || !verified.key) return null;
   const metadata = verified.key.metadata && typeof verified.key.metadata === 'object' ? verified.key.metadata : {};
-  let organizationId = metadata.organizationId || null;
-  if (!organizationId && verified.key.referenceId) {
-    const mapped = await one(`select id from ar_organizations where auth_organization_id=$1 limit 1`, [verified.key.referenceId]);
-    organizationId = mapped?.id || null;
-  }
-  if (!organizationId) return null;
+  const mapped = verified.key.referenceId
+    ? await one('select id from ar_organizations where auth_organization_id=$1 limit 1', [verified.key.referenceId])
+    : null;
+  if (!mapped || (metadata.organizationId && metadata.organizationId !== mapped.id)) return null;
+  const organizationId = mapped.id;
   return {
     actorType: 'integration',
     actorId: verified.key.id,
