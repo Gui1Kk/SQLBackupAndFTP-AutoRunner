@@ -9,7 +9,7 @@
         Content-Security-Policy "default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self' https: wss:; form-action 'self'"
     }
 
-    @api path /api/* /health/* /docs* /docs/*
+    @api path /api/* /health/* /docs* /docs/* /download/windows
     handle @api {
         request_body {
             max_size 2MB

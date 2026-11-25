@@ -83,6 +83,10 @@ input, select {
 .auth-card { width: min(100%, 365px); }
 .auth-card h2 { margin-bottom: 9px; font-size: 1.6rem; letter-spacing: -.035em; }
 .auth-card button { margin-top: 4px; }
+.auth-download { display: grid; gap: 5px; padding-top: 15px; border-top: 1px solid var(--line); }
+.auth-download a { color: var(--accent); font-weight: 650; font-size: .9rem; text-underline-offset: 3px; }
+.auth-download span { font-size: .8rem; }
+[data-theme="dark"] .auth-download a { color: #85d7be; }
 
 .app { display: grid; grid-template-columns: 220px minmax(0, 1fr); min-height: 100vh; }
 .sidebar {

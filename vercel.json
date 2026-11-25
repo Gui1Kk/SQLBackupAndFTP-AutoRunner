@@ -37,6 +37,10 @@
   },
   "rewrites": [
     {
+      "source": "/download/windows",
+      "destination": "/api/rest"
+    },
+    {
       "source": "/documentacaoapi",
       "destination": "/api/panel?file=scalar.html"
     },

@@ -29,6 +29,16 @@ tags:
   - name: Authentication
   - name: GraphQL
 paths:
+  /download/windows:
+    get:
+      security: []
+      tags: [System]
+      summary: Baixa o instalador do AutoRunner para Windows x64
+      responses:
+        '200':
+          description: Arquivo executável servido como anexo.
+          content: {application/octet-stream: {schema: {type: string, format: binary}}}
+        '503': {$ref: '#/components/responses/Problem'}
   /health/live:
     get:
       security: []
