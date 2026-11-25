@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 #Requires -RunAsAdministrator
 [CmdletBinding()]
 param()
@@ -19,8 +19,8 @@ try {
         $script:AgentIdFixture = [Guid]::NewGuid().ToString()
         $script:MachineIdFixture = [Guid]::NewGuid().ToString()
 
-        function script:Ensure-AutoRunnerTaskFolder { param($TaskPath) }
-        function script:Invoke-RestMethod {
+        Set-Item -Path Function:script:Ensure-AutoRunnerTaskFolder -Value { param($TaskPath) }
+        Set-Item -Path Function:script:Invoke-RestMethod -Value {
             param([switch]$UseBasicParsing, $Method, $Uri, $MaximumRedirection, $TimeoutSec, $ContentType, $Body)
             if ($Uri -cne 'https://alpha-autorunner.vercel.app/api/v1/agent/enroll') { throw 'Unexpected enrollment URL' }
             $script:EnrollmentRequests += [Text.Encoding]::UTF8.GetString($Body)
