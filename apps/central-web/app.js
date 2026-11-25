@@ -50,13 +50,30 @@ async function view(name){
 }
 
 async function load(){
+  const clientFields=`{
+    edges{node{id organizationId code name status machinesTotal jobsTotal agentsOnline}}
+    pageInfo{hasNextPage endCursor}
+  }`;
   const query=`query Dashboard{
     fleetSummary{organizations clients machines agentsOnline agentsOffline jobs failures24h pendingCommands}
     organizations{id name slug status createdAt}
-    clients(first:100){edges{node{id organizationId code name status machinesTotal jobsTotal agentsOnline}}}
+    clients(first:100)${clientFields}
     machines(first:150){edges{node{id clientId displayName hostname osName osVersion architecture agent{id status version channel capabilities lastSeenAt} sqlBackup{present appVersion cliVersion installPath serviceStatus} jobs{id name isScheduled scheduleState lastNativeRunAt source confidence} lastExecution{id status startedAt summary exitCode}}}}
   }`;
-  const data=await gql(query);state.summary=data.fleetSummary;state.organizations=data.organizations||[];state.clients=data.clients.edges.map((x)=>x.node);state.machines=data.machines.edges.map((x)=>x.node);render();populateSelectors();
+  const data=await gql(query);
+  const clients=data.clients.edges.map(({node})=>node);
+  let pageInfo=data.clients.pageInfo;
+  while(pageInfo.hasNextPage){
+    const next=await gql(`query DashboardClients($after:String!){clients(first:100,after:$after)${clientFields}}`,{after:pageInfo.endCursor});
+    clients.push(...next.clients.edges.map(({node})=>node));
+    pageInfo=next.clients.pageInfo;
+  }
+  state.summary=data.fleetSummary;
+  state.organizations=data.organizations||[];
+  state.clients=clients;
+  state.machines=data.machines.edges.map(({node})=>node);
+  render();
+  populateSelectors();
 }
 function render(){
   const s=state.summary||{};
@@ -163,6 +180,23 @@ async function loadIntegrations(){
 
 let reconnectDelay=3000;
 let hasConnected=false;
+let realtimeRefreshTimer;
+let realtimeRefreshPending=false;
+function refreshAfterRealtimeEvent(){
+  realtimeRefreshPending=true;
+  if(realtimeRefreshTimer!==undefined)return;
+  realtimeRefreshTimer=setTimeout(async()=>{
+    realtimeRefreshPending=false;
+    try{
+      await load();
+      if(state.view==='commands')await loadCommands();
+    }catch(error){console.warn('Falha ao atualizar o painel em tempo real',error.message);}
+    finally{
+      realtimeRefreshTimer=undefined;
+      if(realtimeRefreshPending)refreshAfterRealtimeEvent();
+    }
+  },500);
+}
 function setConnection(label,online=false){
   $('#connectionDot').classList.toggle('online',online);
   $('#connectionText').textContent=label;
@@ -187,7 +221,7 @@ async function realtime(){
       state.socket=null;
       retryRealtime();
     };
-    ws.onmessage=async(event)=>{
+    ws.onmessage=(event)=>{
       try{
         const message=JSON.parse(event.data);
         if(message.type==='welcome'){
@@ -196,10 +230,9 @@ async function realtime(){
           reconnectDelay=3000;
           const reconnected=hasConnected;
           hasConnected=true;
-          if(reconnected)await load();
+          if(reconnected)refreshAfterRealtimeEvent();
         }else if(message.type==='event'&&/^(organization\.|client\.|agent\.|inventory\.|execution\.|command\.)/.test(message.payload?.event_type||'')){
-          await load();
-          if(state.view==='commands')await loadCommands();
+          refreshAfterRealtimeEvent();
         }
       }catch(error){console.warn('Falha ao processar atualização em tempo real',error.message);}
     };
