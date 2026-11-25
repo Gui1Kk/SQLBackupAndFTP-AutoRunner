@@ -143,7 +143,7 @@ export const resolvers = {
         (select count(*) from ar_agents a join ar_machines m on m.id=a.machine_id join ar_clients c on c.id=m.client_id where a.status='online' and ($1::uuid is null or c.organization_id=$1))::int agents_online,
         (select count(*) from ar_agents a join ar_machines m on m.id=a.machine_id join ar_clients c on c.id=m.client_id where a.status<>'online' and ($1::uuid is null or c.organization_id=$1))::int agents_offline,
         (select count(*) from ar_jobs j join ar_machines m on m.id=j.machine_id join ar_clients c on c.id=m.client_id where j.active and ($1::uuid is null or c.organization_id=$1))::int jobs,
-        (select count(*) from ar_executions e join ar_machines m on m.id=e.machine_id join ar_clients c on c.id=m.client_id where e.status='failed' and e.started_at>now()-interval '24 hours' and ($1::uuid is null or c.organization_id=$1))::int failures_24h,
+        (select count(*) from ar_executions e join ar_machines m on m.id=e.machine_id join ar_clients c on c.id=m.client_id where e.status='failed' and e.started_at>now()-interval '24 hours' and ($1::uuid is null or c.organization_id=$1))::int "failures24h",
         (select count(*) from ar_commands where status in ('queued','dispatched','accepted','running') and ($1::uuid is null or organization_id=$1))::int pending_commands`, [org]);
       return mapRow(row);
     },

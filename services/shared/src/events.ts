@@ -20,7 +20,7 @@ export async function publishEvent(event) {
   return tx(async (client) => appendEvent(client, event));
 }
 
-export async function listen(channel, onNotification) {
+export async function listen(channel, onNotification, onDisconnect = null) {
   if (!/^[a-z_][a-z0-9_]*$/i.test(channel)) throw new Error('Canal PostgreSQL inválido.');
   const client = new pg.Client({connectionString:config.databaseListenUrl,connectionTimeoutMillis:5000});
   client.on('error',()=>{});
@@ -33,9 +33,21 @@ export async function listen(channel, onNotification) {
   }
   const handler = (msg) => { if (msg.channel === channel) onNotification(msg.payload).catch?.(() => {}); };
   client.on('notification', handler);
-  const close = async () => {
+  let ending;
+  const disconnected = () => {
+    client.removeListener('error', disconnected);
+    client.removeListener('end', disconnected);
+    onDisconnect?.();
+  };
+  if(onDisconnect){
+    client.once('error', disconnected);
+    client.once('end', disconnected);
+  }
+  const close = () => {
     client.removeListener('notification', handler);
-    await client.end();
+    client.removeListener('error', disconnected);
+    client.removeListener('end', disconnected);
+    return ending ??= client.end();
   };
   return { close };
 }

@@ -8,6 +8,8 @@ import { auth } from './auth.ts';
 import { fromNodeHeaders } from 'better-auth/node';
 import { writeAudit } from '../../shared/src/audit.ts';
 import { appendEvent } from '../../shared/src/events.ts';
+import { normalizeSlug } from '../../shared/src/ids.ts';
+import { log } from '../../shared/src/logger.ts';
 import {
   organizationById, clientById, machineById, agentById, jobById, requireCapability,
   createOrganization, createClient, createMachine, createEnrollment, enrollAgent,
@@ -34,11 +36,41 @@ export async function registerRoutes(app) {
   app.post('/api/v1/organizations',{schema:{body:{type:'object',required:['name'],properties:{name:{type:'string',minLength:2,maxLength:200},slug:{type:'string',maxLength:100},metadata:{type:'object'}}}}},async(req,reply)=>{
     const p=await requirePrincipal(req,'clients:manage');
     if(p.role!=='platform_owner'||!p.userId)throw new DomainError('FORBIDDEN_SCOPE','Somente platform_owner autenticado por sessão cria organizações.',403);
-    const slug=String(req.body.slug||req.body.name).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,'-').replace(/(^-|-$)/g,'').slice(0,80);
-    let authOrg=null;
-    try{authOrg=await auth.api.createOrganization({body:{name:req.body.name,slug,userId:p.userId,keepCurrentActiveOrganization:false}});}catch(error){throw new DomainError('AUTH_ORGANIZATION_CREATE_FAILED','Não foi possível criar a organização no provedor de identidade.',409,{cause:error.message});}
-    try{return reply.code(201).send(await createOrganization({...req.body,slug,authOrganizationId:authOrg.id,principal:p,request:req}));}
-    catch(error){try{await auth.api.deleteOrganization({body:{organizationId:authOrg.id},headers:fromNodeHeaders(req.headers)});}catch{}throw error;}
+    const name=req.body.name.trim();
+    const slug=normalizeSlug(req.body.slug||name).replace(/-$/,'');
+    if(name.length<2||!slug)throw new DomainError('ORGANIZATION_INVALID_NAME','Informe um nome válido para a organização.',400);
+    const slugConflict=()=>new DomainError('ORGANIZATION_SLUG_CONFLICT','Já existe uma organização com esse nome ou identificador.',409);
+    if(await one('select 1 from ar_organizations where slug=$1',[slug]))throw slugConflict();
+
+    let authOrg;
+    try{
+      authOrg=await auth.api.createOrganization({
+        body:{name,slug,keepCurrentActiveOrganization:true},
+        headers:fromNodeHeaders(req.headers),
+      });
+    }catch(error){
+      const code=error.body?.code||error.code;
+      if(code==='ORGANIZATION_ALREADY_EXISTS'||code==='23505'){
+        // Retome uma criação interrompida entre o Better Auth e o cadastro local.
+        authOrg=await one(
+          `select o.id from "organization" o join "member" m on m."organizationId"=o.id
+           where o.slug=$1 and o.name=$2 and m."userId"=$3 and 'owner'=any(string_to_array(m.role,','))
+           and not exists(select 1 from ar_organizations a where a.auth_organization_id=o.id)`,
+          [slug,name,p.userId],
+        );
+        if(!authOrg)throw slugConflict();
+      }else{
+        log('warn','auth_organization_create_failed',{requestId:req.id,code:code||'UNKNOWN'});
+        throw new DomainError('AUTH_ORGANIZATION_CREATE_FAILED','Não foi possível cadastrar a organização. Tente novamente em instantes.',502);
+      }
+    }
+    try{
+      const organization=await createOrganization({...req.body,name,slug,authOrganizationId:authOrg.id,principal:p,request:req});
+      return reply.code(201).send(organization);
+    }catch(error){
+      if(error.code==='23505')throw slugConflict();
+      throw error;
+    }
   });
 
   app.get('/api/v1/clients',async(req)=>{const p=await requirePrincipal(req,'clients:read');const org=await resolveOrganizationScope(p,req.query?.organizationId||null);return {items:await listClients(org)};});

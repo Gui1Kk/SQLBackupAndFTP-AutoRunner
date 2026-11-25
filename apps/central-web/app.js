@@ -15,7 +15,15 @@ async function json(url,options={}){
   if(!response.ok){const detail=body?.detail||body?.message||body?.title||text||`HTTP ${response.status}`;const error=new Error(detail);error.status=response.status;error.body=body;throw error;}
   return body;
 }
-async function gql(query,variables={}){const result=await json('/graphql',{method:'POST',body:JSON.stringify({query,variables})});if(result.errors?.length)throw new Error(result.errors[0].message);return result.data;}
+async function gql(query,variables={}){
+  const result=await json('/graphql',{method:'POST',body:JSON.stringify({query,variables}),signal:AbortSignal.timeout(20000)});
+  if(result.errors?.length){
+    console.error('Falha no GraphQL da Central',result.errors.map(({message,path})=>({message,path})));
+    const message=result.errors[0].message;
+    throw new Error(message==='Unexpected error.'?'Não foi possível consultar os dados da Central.':message);
+  }
+  return result.data;
+}
 async function session(){try{const x=await json('/api/auth/get-session',{method:'GET'});return x?.user?x:null}catch{return null;}}
 function status(v){return `<span class="status ${esc(v)}">${esc(statusNames[v]||v||'Indisponível')}</span>`;}
 function table(headers,rows,{empty='Nenhum registro.',compact=false}={}){
@@ -121,7 +129,20 @@ async function enrollment(event){
 }
 
 function formModal(title,html,onSubmit){
-  $('#modalBody').innerHTML=`<h2>${esc(title)}</h2><form id="dynamicForm">${html}<div class="inline-actions"><button type="submit" class="primary">Salvar</button><button type="button" id="dynamicCancel" class="ghost">Cancelar</button></div></form>`;$('#modal').classList.remove('hidden');$('#dynamicCancel').onclick=()=>$('#modal').classList.add('hidden');$('#dynamicForm').onsubmit=async(event)=>{event.preventDefault();try{const close=await onSubmit(new FormData(event.currentTarget));if(close!==false)$('#modal').classList.add('hidden');await load();}catch(error){toast(error.message,6000);}};
+  $('#modalBody').innerHTML=`<h2>${esc(title)}</h2><form id="dynamicForm">${html}<div class="inline-actions"><button type="submit" class="primary">Salvar</button><button type="button" id="dynamicCancel" class="ghost">Cancelar</button></div></form>`;$('#modal').classList.remove('hidden');$('#dynamicCancel').onclick=()=>$('#modal').classList.add('hidden');
+  $('#dynamicForm').onsubmit=async(event)=>{
+    event.preventDefault();
+    const form=event.currentTarget;
+    const submit=form.querySelector('[type="submit"]');
+    if(submit.disabled)return;
+    submit.disabled=true;
+    try{
+      const close=await onSubmit(new FormData(form));
+      if(close!==false)$('#modal').classList.add('hidden');
+      await load();
+    }catch(error){toast(error.message,6000);}
+    finally{submit.disabled=false;}
+  };
 }
 function openNewOrganization(){formModal('Nova organização',`<label>Nome<input name="name" minlength="2" maxlength="200" required></label>`,async(fd)=>{await json('/api/v1/organizations',{method:'POST',body:JSON.stringify({name:fd.get('name')})});toast('Organização criada.');});}
 function openNewClient(){if(!state.organizations.length){toast('Crie uma organização primeiro.');return;}const options=state.organizations.map((o)=>`<option value="${o.id}">${esc(o.name)}</option>`).join('');formModal('Novo cliente',`<label>Organização<select name="organizationId" required>${options}</select></label><label>Código<input name="code" maxlength="100"></label><label>Nome<input name="name" minlength="2" maxlength="200" required></label>`,async(fd)=>{await json('/api/v1/clients',{method:'POST',body:JSON.stringify({organizationId:fd.get('organizationId'),code:fd.get('code')||null,name:fd.get('name')})});toast('Cliente criado.');});}
@@ -140,33 +161,70 @@ async function loadIntegrations(){
   }catch(error){$('#webhooksTable').innerHTML=`<div class="error">${esc(error.message)}</div>`;$('#apiKeysTable').innerHTML=`<div class="error">${esc(error.message)}</div>`;}
 }
 
+let reconnectDelay=3000;
+let hasConnected=false;
+function setConnection(label,online=false){
+  $('#connectionDot').classList.toggle('online',online);
+  $('#connectionText').textContent=label;
+}
+function retryRealtime(){
+  setConnection('Reconectando');
+  setTimeout(realtime,reconnectDelay);
+  reconnectDelay=Math.min(reconnectDelay*2,30000);
+}
 async function realtime(){
   try{
-    const r=await json('/api/v1/realtime/token',{method:'POST',body:'{}'});const url=new URL(r.url,location.href);if(url.protocol==='ws:'&&location.protocol==='https:')url.protocol='wss:';url.searchParams.delete('token');const ws=new WebSocket(url,['autorunner-ui',`token.${r.token}`]);state.socket=ws;
-    ws.onclose=()=>{$('#connectionDot').classList.remove('online');$('#connectionText').textContent='Reconectando';if(state.socket===ws)setTimeout(realtime,3000);};
+    const r=await json('/api/v1/realtime/token',{method:'POST',body:'{}',signal:AbortSignal.timeout(15000)});
+    const url=new URL(r.url,location.href);
+    if(url.protocol==='ws:'&&location.protocol==='https:')url.protocol='wss:';
+    url.searchParams.delete('token');
+    const ws=new WebSocket(url,['autorunner-ui',`token.${r.token}`]);
+    state.socket=ws;
+    const welcomeTimeout=setTimeout(()=>ws.close(),15000);
+    ws.onclose=()=>{
+      clearTimeout(welcomeTimeout);
+      if(state.socket!==ws)return;
+      state.socket=null;
+      retryRealtime();
+    };
     ws.onmessage=async(event)=>{
       try{
         const message=JSON.parse(event.data);
         if(message.type==='welcome'){
-          $('#connectionDot').classList.add('online');
-          $('#connectionText').textContent='Ao vivo';
-          await load();
-        }else if(message.type==='event'&&/^(agent\.|inventory\.|execution\.|command\.)/.test(message.payload?.event_type||'')){
+          clearTimeout(welcomeTimeout);
+          setConnection('Ao vivo',true);
+          reconnectDelay=3000;
+          const reconnected=hasConnected;
+          hasConnected=true;
+          if(reconnected)await load();
+        }else if(message.type==='event'&&/^(organization\.|client\.|agent\.|inventory\.|execution\.|command\.)/.test(message.payload?.event_type||'')){
           await load();
           if(state.view==='commands')await loadCommands();
         }
-      }catch{}
+      }catch(error){console.warn('Falha ao processar atualização em tempo real',error.message);}
     };
-  }catch{setTimeout(realtime,5000);}
+  }catch(error){
+    if(error.status===401||error.status===403)setConnection('Sessão indisponível');
+    else retryRealtime();
+  }
 }
-async function boot(){const s=await session();if(!s){$('#login').classList.remove('hidden');$('#app').classList.add('hidden');return;}state.me=s;$('#login').classList.add('hidden');$('#app').classList.remove('hidden');$('#userBadge').textContent=s.user.email||s.user.name;await load();realtime();}
+async function boot(){
+  const s=await session();
+  if(!s){$('#login').classList.remove('hidden');$('#app').classList.add('hidden');return;}
+  state.me=s;
+  $('#login').classList.add('hidden');
+  $('#app').classList.remove('hidden');
+  $('#userBadge').textContent=s.user.email||s.user.name;
+  void realtime();
+  try{await load();}catch(error){toast(error.message,6000);}
+}
 
 $('#loginForm').addEventListener('submit',login);
 $('#logout').onclick=logout;
 $('#refresh').onclick=async()=>{
   const button=$('#refresh');
   button.disabled=true;
-  try{await load();await view(state.view);}catch(error){toast(error.message,6000);}finally{button.disabled=false;}
+  try{await load();await view(state.view);toast('Painel atualizado.');}catch(error){toast(error.message,6000);}finally{button.disabled=false;}
 };
 $('#modalClose').onclick=()=>$('#modal').classList.add('hidden');
 $('#modal').onclick=(event)=>{if(event.target===$('#modal'))$('#modalClose').click();};
