@@ -19,7 +19,7 @@ A versão Windows usa o endereço fixo [Central AutoRunner](https://alpha-autoru
 A linha 3 transforma o AutoRunner em duas partes complementares:
 
 1. **AutoRunner Windows + Remote Agent**: continua executando a automação local após boot e, opcionalmente, abre conexão outbound HTTPS/WSS para a central. Nenhuma porta precisa ser exposta na máquina do cliente.
-2. **AutoRunner Control Plane**: painel central + REST + GraphQL + Webhooks + WebSocket, executados em containers Linux.
+2. **AutoRunner Control Plane**: painel central, REST, GraphQL, webhooks e WebSocket, publicados em um projeto da Vercel. O Compose é usado no deploy independente.
 
 Arquitetura:
 
@@ -64,7 +64,7 @@ Gateway realtime. Agentes abrem conexão WSS de saída. Comandos duráveis podem
 
 ## Aplicativo central
 
-O dashboard web está em `apps/central-web` e é servido pelo próprio Caddy. Inclui login, resumo da frota, organizações, clientes, máquinas, jobs, execução remota, histórico, enrollment, webhooks, API keys e atualizações realtime.
+O dashboard web está em `apps/central-web`. É servido pela Vercel em produção e pelo Caddy no deploy com Docker. Inclui login, resumo da frota, organizações, clientes, máquinas, jobs, execução remota, histórico, matrícula, webhooks, chaves de API e atualizações em tempo real.
 
 ## SQLBackupAndFTP
 
@@ -85,10 +85,13 @@ Diretórios **transitórios de bootstrap/manutenção elevada** continuam restri
 
 ## Central de produção na Vercel
 
-O mesmo projeto serve painel, API REST, GraphQL e WebSocket. As funções acessam
-o PostgreSQL gerenciado com variáveis sensíveis. O build de produção aplica
-as migrações. O primeiro administrador é criado com as variáveis
-`BOOTSTRAP_ADMIN_EMAIL` e `BOOTSTRAP_ADMIN_PASSWORD` durante o build.
+O mesmo projeto serve painel, API REST, GraphQL e WebSocket em `alpha-autorunner.vercel.app`.
+As funções usam o PostgreSQL gerenciado pela Neon. Vincule o banco a Production para
+fornecer `DATABASE_URL` e `DATABASE_URL_UNPOOLED`. Configure `NODE_OPTIONS` como
+`--experimental-require-module` para a compatibilidade do Swagger UI com as dependências ESM.
+O build de produção aplica as migrações. Na configuração inicial, o build cria o primeiro
+administrador com `BOOTSTRAP_ADMIN_EMAIL` e `BOOTSTRAP_ADMIN_PASSWORD`. Remova essas duas
+variáveis de bootstrap após verificar o login.
 
 ## Subir a central com Docker
 
@@ -101,7 +104,7 @@ notepad .\deploy\docker\.env
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\deploy\windows\Start-ControlPlane.ps1
 ```
 
-Para HTTPS/WSS, configure DNS e use `https://host` em `PUBLIC_BASE_URL`/`AUTORUNNER_SITE_ADDRESS` e `wss://host/ws/agent` em `PUBLIC_WS_URL`.
+Para HTTPS/WSS no deploy independente, configure DNS e use `https://host` em `PUBLIC_BASE_URL` e `wss://host/ws/agent` em `PUBLIC_WS_URL`. O instalador Windows distribuído aponta sempre para a Central de produção.
 
 Guia completo: [`docs/3.0.0-RC/DEPLOY_WINDOWS_DOCKER.md`](docs/3.0.0-RC/DEPLOY_WINDOWS_DOCKER.md).
 
@@ -114,7 +117,7 @@ Guia completo: [`docs/3.0.0-RC/DEPLOY_WINDOWS_DOCKER.md`](docs/3.0.0-RC/DEPLOY_W
 - RBAC e escopo por organização;
 - enrollment temporário + segredo individual por agente;
 - segredo do agente protegido por DPAPI `LocalMachine`;
-- HTTPS/WSS obrigatório fora de homologação explicitamente insegura;
+- HTTPS/WSS obrigatório no cliente Windows;
 - GraphQL com depth/field/body/rate limits e introspection desabilitada em produção;
 - WebSocket com limite de payload, Origin para UI, rate limit e compressão desabilitada;
 - webhooks HMAC, timeout, retries, dead-letter e defesa SSRF/DNS rebinding;
