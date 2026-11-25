@@ -186,24 +186,23 @@ function Get-RemoteAgentStatus {
     $task=$null
     try{$task=Get-ScheduledTask -TaskName 'SQLBackupAndFTP AutoRunner Remote Agent' -TaskPath '\Alpha Software\' -ErrorAction Stop}catch{}
     return [pscustomobject]@{
-        IsEnrolled=($null -ne $cfg -and -not [string]::IsNullOrWhiteSpace([string]$cfg.agentId))
+        IsEnrolled=($null -ne $cfg -and -not [string]::IsNullOrWhiteSpace([string]$cfg.agentId) -and [string]$cfg.baseUrl -ceq (Get-AutoRunnerControlPlaneUrl))
         HasTask=($null -ne $task)
         AgentId=if($cfg){[string]$cfg.agentId}else{''}
         MachineId=if($cfg){[string]$cfg.machineId}else{''}
         BaseUrl=if($cfg){[string]$cfg.baseUrl}else{''}
         WsUrl=if($cfg){[string]$cfg.wsUrl}else{''}
-        AllowInsecureTransport=if($cfg){[bool]$cfg.allowInsecureTransport}else{$false}
         TaskState=if($task){[string]$task.State}else{'Ausente'}
     }
 }
 
 function Invoke-RemoteAgentEnrollmentCore {
-    param([Parameter(Mandatory=$true)][string]$BaseUrl,[Parameter(Mandatory=$true)][string]$Token,[switch]$AllowInsecureTransport)
+    param([Parameter(Mandatory=$true)][string]$Token)
     $agentScript=Get-RemoteAgentScriptPath
     if(-not $agentScript){throw 'Instale o AutoRunner antes de conectar esta máquina ao Control Plane.'}
     $requestPath=Join-Path $env:TEMP ('SQLBackupAndFTPAuto-AgentEnroll-'+[Guid]::NewGuid().ToString('N')+'.json')
     try{
-        $request=[ordered]@{BaseUrl=$BaseUrl.Trim();Token=$Token.Trim();AllowInsecureTransport=[bool]$AllowInsecureTransport;RequestedAtUtc=[DateTime]::UtcNow.ToString('o')}
+        $request=[ordered]@{Token=$Token.Trim();RequestedAtUtc=[DateTime]::UtcNow.ToString('o')}
         Write-AutoRunnerJsonAtomic -InputObject $request -Path $requestPath -Depth 8
         $hash=Get-AutoRunnerFileHash -Path $requestPath
         if([string]::IsNullOrWhiteSpace($hash)){throw 'Não foi possível calcular o SHA-256 da matrícula.'}
@@ -635,9 +634,9 @@ public static class NativeUi {
     $sidebar.Dock='Fill';$sidebar.BackColor=$colorNavy;$sidebar.Padding=New-Object Windows.Forms.Padding(18,18,18,16);$sidebar.AutoScroll=$true
     [void]$rootGrid.Controls.Add($sidebar,0,0)
     $sideGrid=New-Object Windows.Forms.TableLayoutPanel
-    $sideGrid.Dock='Fill';$sideGrid.Margin=0;$sideGrid.Padding=0;$sideGrid.ColumnCount=1;$sideGrid.RowCount=13
+    $sideGrid.Dock='Fill';$sideGrid.Margin=0;$sideGrid.Padding=0;$sideGrid.ColumnCount=1;$sideGrid.RowCount=12
     [void]$sideGrid.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Percent,100)))
-    foreach($h in @(82,1,34,52,48,48,16,34,48,48)){[void]$sideGrid.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,$h)))}
+    foreach($h in @(82,1,34,48,48,16,34,48,48)){[void]$sideGrid.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,$h)))}
     [void]$sideGrid.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Percent,100)))
     [void]$sideGrid.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,80)))
     [void]$sideGrid.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,48)))
@@ -667,19 +666,18 @@ public static class NativeUi {
     $sideLine=New-Object Windows.Forms.Panel;$sideLine.Dock='Fill';$sideLine.BackColor=[Drawing.Color]::FromArgb(46,70,94);$sideLine.Margin=0;[void]$sideGrid.Controls.Add($sideLine,0,1)
     $sideLabel=New-Object Windows.Forms.Label;$sideLabel.Text='CONFIGURAÇÃO';$sideLabel.Dock='Fill';$sideLabel.ForeColor=[Drawing.Color]::FromArgb(134,158,181);$sideLabel.Font=New-Object Drawing.Font('Segoe UI Semibold',8.5);$sideLabel.TextAlign='MiddleLeft';$sideLabel.Margin=0;[void]$sideGrid.Controls.Add($sideLabel,0,2)
 
-    $btnConfigure=New-ModernButton 'Configurar automação' 'Primary' 44;$btnConfigure.Margin=New-Object Windows.Forms.Padding(0,3,0,3);[void]$sideGrid.Controls.Add($btnConfigure,0,3)
-    $btnLocate=New-ModernButton 'Localizar SQLBackupAndFTP' 'Ghost' 42;$btnLocate.Margin=New-Object Windows.Forms.Padding(0,3,0,3);[void]$sideGrid.Controls.Add($btnLocate,0,4)
-    $btnDownloadSql=New-ModernButton 'Baixar SQLBackupAndFTP' 'Ghost' 42;$btnDownloadSql.Margin=New-Object Windows.Forms.Padding(0,3,0,3);[void]$sideGrid.Controls.Add($btnDownloadSql,0,5)
+    $btnLocate=New-ModernButton 'Localizar SQLBackupAndFTP' 'Ghost' 42;$btnLocate.Margin=New-Object Windows.Forms.Padding(0,3,0,3);[void]$sideGrid.Controls.Add($btnLocate,0,3)
+    $btnDownloadSql=New-ModernButton 'Baixar SQLBackupAndFTP' 'Ghost' 42;$btnDownloadSql.Margin=New-Object Windows.Forms.Padding(0,3,0,3);[void]$sideGrid.Controls.Add($btnDownloadSql,0,4)
 
-    $supportLabel=New-Object Windows.Forms.Label;$supportLabel.Text='SUPORTE';$supportLabel.Dock='Fill';$supportLabel.ForeColor=[Drawing.Color]::FromArgb(134,158,181);$supportLabel.Font=New-Object Drawing.Font('Segoe UI Semibold',8.5);$supportLabel.TextAlign='MiddleLeft';$supportLabel.Margin=0;[void]$sideGrid.Controls.Add($supportLabel,0,7)
-    $btnHelp=New-ModernButton 'Ajuda e tutorial' 'Ghost' 42;$btnHelp.Margin=New-Object Windows.Forms.Padding(0,3,0,3);[void]$sideGrid.Controls.Add($btnHelp,0,8)
-    $btnUpdates=New-ModernButton 'Verificar atualizações' 'Ghost' 42;$btnUpdates.Margin=New-Object Windows.Forms.Padding(0,3,0,3);[void]$sideGrid.Controls.Add($btnUpdates,0,9)
+    $supportLabel=New-Object Windows.Forms.Label;$supportLabel.Text='SUPORTE';$supportLabel.Dock='Fill';$supportLabel.ForeColor=[Drawing.Color]::FromArgb(134,158,181);$supportLabel.Font=New-Object Drawing.Font('Segoe UI Semibold',8.5);$supportLabel.TextAlign='MiddleLeft';$supportLabel.Margin=0;[void]$sideGrid.Controls.Add($supportLabel,0,6)
+    $btnHelp=New-ModernButton 'Ajuda e tutorial' 'Ghost' 42;$btnHelp.Margin=New-Object Windows.Forms.Padding(0,3,0,3);[void]$sideGrid.Controls.Add($btnHelp,0,7)
+    $btnUpdates=New-ModernButton 'Verificar atualizações' 'Ghost' 42;$btnUpdates.Margin=New-Object Windows.Forms.Padding(0,3,0,3);[void]$sideGrid.Controls.Add($btnUpdates,0,8)
 
     $sideNote=New-Object Windows.Forms.Label
     $sideNote.Text="Executa somente os jobs selecionados.`r`nNão altera bancos, credenciais, destinos ou retenção."
     $sideNote.Dock='Fill';$sideNote.AutoEllipsis=$true;$sideNote.ForeColor=[Drawing.Color]::FromArgb(154,174,194);$sideNote.Font=New-Object Drawing.Font('Segoe UI',9);$sideNote.TextAlign='BottomLeft';$sideNote.Margin=New-Object Windows.Forms.Padding(0,8,0,8)
-    [void]$sideGrid.Controls.Add($sideNote,0,11)
-    $btnClose=New-ModernButton 'Fechar aplicativo' 'Ghost' 40;$btnClose.Margin=0;[void]$sideGrid.Controls.Add($btnClose,0,12)
+    [void]$sideGrid.Controls.Add($sideNote,0,10)
+    $btnClose=New-ModernButton 'Fechar aplicativo' 'Ghost' 40;$btnClose.Margin=0;[void]$sideGrid.Controls.Add($btnClose,0,11)
 
     # Área principal com viewport rolável. O conteúdo tem uma altura mínima
     # funcional e cresce junto com a janela; abaixo disso surge rolagem em vez
@@ -708,12 +706,18 @@ public static class NativeUi {
     $mainHost.Add_Resize($resizeMainContent)
 
     $header=New-Object Windows.Forms.TableLayoutPanel
-    $header.Dock='Fill';$header.BackColor=$form.BackColor;$header.Margin=New-Object Windows.Forms.Padding(5,0,5,0);$header.ColumnCount=1;$header.RowCount=3
+    $header.Dock='Fill';$header.BackColor=$form.BackColor;$header.Margin=New-Object Windows.Forms.Padding(5,0,5,0);$header.ColumnCount=2;$header.RowCount=3
+    [void]$header.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Percent,100)))
+    [void]$header.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Absolute,220)))
     [void]$header.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,42)))
     [void]$header.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Percent,100)))
     [void]$header.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,4)))
     $title=New-Object Windows.Forms.Label;$title.Text='Painel de automação';$title.ForeColor=$colorText;$title.Font=New-Object Drawing.Font('Segoe UI Semibold',21);$title.Dock='Fill';$title.AutoEllipsis=$true;$title.TextAlign='BottomLeft';$title.Margin=0
     $subtitle=New-Object Windows.Forms.Label;$subtitle.Text='Acompanhe o ambiente, configure os jobs e valide cada execução.';$subtitle.ForeColor=$colorMuted;$subtitle.Dock='Fill';$subtitle.AutoEllipsis=$true;$subtitle.TextAlign='TopLeft';$subtitle.Margin=New-Object Windows.Forms.Padding(2,2,0,0)
+    $btnConfigure=New-ModernButton 'Instalar automação' 'Primary' 44
+    $btnConfigure.Margin=New-Object Windows.Forms.Padding(12,12,0,16)
+    [void]$header.Controls.Add($btnConfigure,1,0)
+    $header.SetRowSpan($btnConfigure,2)
     $loadingBar=New-Object Windows.Forms.ProgressBar;$loadingBar.Style=[Windows.Forms.ProgressBarStyle]::Marquee;$loadingBar.MarqueeAnimationSpeed=28;$loadingBar.Dock='Fill';$loadingBar.Visible=$true;$loadingBar.Margin=0
     [void]$header.Controls.Add($title,0,0);[void]$header.Controls.Add($subtitle,0,1);[void]$header.Controls.Add($loadingBar,0,2);[void]$mainGrid.Controls.Add($header,0,0)
 
@@ -785,7 +789,6 @@ public static class NativeUi {
     $footer.Text='Alpha Software  •  Confirme cada backup no histórico e no destino.';$footer.ForeColor=$colorMuted;$footer.Dock='Fill';$footer.TextAlign='MiddleLeft';$footer.Margin=New-Object Windows.Forms.Padding(7,0,7,0);$footer.AutoEllipsis=$true
     [void]$mainGrid.Controls.Add($footer,0,4)
 
-    $script:guiSqlBak = $null
 
 
     function Show-AutoRunnerTutorial {
@@ -1100,29 +1103,25 @@ public static class NativeUi {
     function Show-ControlPlaneEnrollmentDialog {
         $dialog=New-Object Windows.Forms.Form
         $dialog.Text='Conectar ao AutoRunner Control Plane';$dialog.StartPosition='CenterParent';$dialog.AutoScaleMode=[Windows.Forms.AutoScaleMode]::Dpi;$dialog.MinimumSize=[Drawing.Size]::new(620,380);$dialog.Size=[Drawing.Size]::new(700,430);$dialog.Font=$form.Font;if($form.Icon){$dialog.Icon=$form.Icon}
-        $layout=New-Object Windows.Forms.TableLayoutPanel;$layout.Dock='Fill';$layout.Padding=New-Object Windows.Forms.Padding(22);$layout.ColumnCount=1;$layout.RowCount=8
+        $layout=New-Object Windows.Forms.TableLayoutPanel;$layout.Dock='Fill';$layout.Padding=New-Object Windows.Forms.Padding(22);$layout.ColumnCount=1;$layout.RowCount=5
         [void]$layout.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Percent,100)))
-        foreach($h in @(46,28,42,28,42,38,42,52)){[void]$layout.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,$h)))}
-        $intro=New-Object Windows.Forms.Label;$intro.Text='Matricule esta instalação no servidor central. O token é de uso único e não fica salvo em texto puro.';$intro.Dock='Fill';$intro.ForeColor=$colorMuted;$intro.AutoEllipsis=$true
-        $urlLabel=New-Object Windows.Forms.Label;$urlLabel.Text='URL pública do Control Plane';$urlLabel.Dock='Fill';$urlLabel.TextAlign='BottomLeft'
-        $url=New-Object Windows.Forms.TextBox;$url.Dock='Fill';$url.Text='https://';$url.Font=New-Object Drawing.Font('Segoe UI',10)
-        $tokenLabel=New-Object Windows.Forms.Label;$tokenLabel.Text='Token de enrollment';$tokenLabel.Dock='Fill';$tokenLabel.TextAlign='BottomLeft'
+        foreach($h in @(48,40,28,42,52)){[void]$layout.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,$h)))}
+        $intro=New-Object Windows.Forms.Label;$intro.Text='Gere um token de uso único na aba Matrículas da Central e cole-o abaixo.';$intro.Dock='Fill';$intro.ForeColor=$colorMuted;$intro.AutoEllipsis=$true
+        $centralAddress=New-Object Windows.Forms.Label;$centralAddress.Text=Get-AutoRunnerControlPlaneUrl;$centralAddress.Dock='Fill';$centralAddress.ForeColor=$colorText
+        $tokenLabel=New-Object Windows.Forms.Label;$tokenLabel.Text='Token de matrícula';$tokenLabel.Dock='Fill';$tokenLabel.TextAlign='BottomLeft'
         $token=New-Object Windows.Forms.TextBox;$token.Dock='Fill';$token.UseSystemPasswordChar=$true;$token.Font=New-Object Drawing.Font('Consolas',10)
-        $insecure=New-Object Windows.Forms.CheckBox;$insecure.Text='Permitir HTTP/WS sem TLS somente nesta homologação';$insecure.Dock='Fill';$insecure.ForeColor=$colorRed
-        $warning=New-Object Windows.Forms.Label;$warning.Text='Produção deve usar HTTPS/WSS. Em rede de teste isolada, marque a opção acima apenas se a VM ainda não tiver certificado.';$warning.Dock='Fill';$warning.ForeColor=$colorMuted;$warning.AutoEllipsis=$true
         $buttons=New-Object Windows.Forms.FlowLayoutPanel;$buttons.Dock='Fill';$buttons.FlowDirection='RightToLeft';$buttons.WrapContents=$false
         $connect=New-ModernButton 'Conectar' 'Primary' 38;$connect.Width=130;$connect.Dock='None'
         $cancel=New-ModernButton 'Cancelar' 'Secondary' 38;$cancel.Width=110;$cancel.Dock='None';$cancel.DialogResult='Cancel'
         [void]$buttons.Controls.Add($connect);[void]$buttons.Controls.Add($cancel)
-        @($intro,$urlLabel,$url,$tokenLabel,$token,$insecure,$warning,$buttons)|ForEach-Object{[void]$layout.Controls.Add($_,0,$layout.Controls.Count)}
+        @($intro,$centralAddress,$tokenLabel,$token,$buttons)|ForEach-Object{[void]$layout.Controls.Add($_,0,$layout.Controls.Count)}
         $dialog.Controls.Add($layout);$dialog.CancelButton=$cancel
         $connect.Add_Click({
             try{
-                if([string]::IsNullOrWhiteSpace($url.Text) -or [string]::IsNullOrWhiteSpace($token.Text)){[Windows.Forms.MessageBox]::Show('Informe URL e token de enrollment.','Control Plane','OK','Warning')|Out-Null;return}
-                if($insecure.Checked -and [Windows.Forms.MessageBox]::Show('HTTP/WS sem TLS permite interceptação do enrollment e dos comandos. Continuar somente porque este é um ambiente isolado de homologação?','Transporte inseguro','YesNo','Warning') -ne 'Yes'){return}
-                $dialog.Enabled=$false;$code=Invoke-RemoteAgentEnrollmentCore -BaseUrl $url.Text -Token $token.Text -AllowInsecureTransport:$insecure.Checked;$dialog.Enabled=$true
+                if([string]::IsNullOrWhiteSpace($token.Text)){[Windows.Forms.MessageBox]::Show('Informe o token de matrícula.','Central AutoRunner','OK','Warning')|Out-Null;return}
+                $dialog.Enabled=$false;$code=Invoke-RemoteAgentEnrollmentCore -Token $token.Text;$dialog.Enabled=$true
                 if($code -ne 0){throw "Enrollment terminou com código $code."}
-                [Windows.Forms.MessageBox]::Show('Esta máquina foi conectada ao Control Plane e o agente SYSTEM foi iniciado.','Control Plane','OK','Information')|Out-Null
+                [Windows.Forms.MessageBox]::Show('Máquina matriculada. Confira se o agente aparece online no painel da Central.','Central AutoRunner','OK','Information')|Out-Null
                 $dialog.DialogResult='OK';$dialog.Close()
             }catch{$dialog.Enabled=$true;[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Control Plane','OK','Error')|Out-Null}
         })
@@ -1132,7 +1131,6 @@ public static class NativeUi {
 
     function Refresh-StatusUi {
         $s=Get-CurrentStatus
-        $script:guiSqlBak=$s.SqlBak
         $lines=[System.Collections.Generic.List[string]]::new()
         foreach($statusError in @($s.Installed.Errors)){ $lines.Add('Aviso: ' + $statusError) }
         if ($s.SqlBak) {
@@ -1194,8 +1192,7 @@ public static class NativeUi {
         }
         $loadingBar.Visible=$false
         $hasAnyInstallState=($s.Installed.HasConfiguration -or $s.Installed.HasTask -or (Test-Path -LiteralPath $SupportDir -PathType Container))
-        $btnConfigure.Enabled=$hasSqlBak
-        $btnConfigure.Text=if(-not $hasSqlBak){'Localizar SQLBackupAndFTP'}elseif($s.Installed.IsInstalled){'Reconfigurar automação'}else{'Instalar automação'}
+        $btnConfigure.Text=if($s.Installed.IsInstalled){'Reconfigurar automação'}else{'Instalar automação'}
         $btnLocate.Enabled=$true
         $btnDownloadSql.Enabled=(-not $hasSqlBak)
         $btnDownloadSql.Text=if($hasSqlBak){'SQLBackupAndFTP detectado'}else{'Baixar SQLBackupAndFTP'}
@@ -1213,7 +1210,7 @@ public static class NativeUi {
         $agentScriptAvailable=(-not [string]::IsNullOrWhiteSpace([string](Get-RemoteAgentScriptPath)))
         $btnConnectCentral.Enabled=($agentScriptAvailable -and -not $remote.IsEnrolled)
         $btnDisconnectCentral.Enabled=($agentScriptAvailable -and ($remote.IsEnrolled -or $remote.HasTask))
-        $btnConnectCentral.Text=if($remote.IsEnrolled){'Central conectada'}else{'Conectar à Central'}
+        $btnConnectCentral.Text=if($remote.IsEnrolled){'Central cadastrada'}else{'Conectar à Central'}
     }
 
     function Open-SqlBackupAndFTPDownload {
@@ -1646,7 +1643,7 @@ public static class NativeUi {
         Refresh-StatusUi
     }
 
-    $btnConfigure.Add_Click({if($script:guiSqlBak){Show-ConfigurationDialog}else{Show-SqlBackupLocationDialog}})
+    $btnConfigure.Add_Click({Show-ConfigurationDialog})
     $btnLocate.Add_Click({Show-SqlBackupLocationDialog})
     $btnDownloadSql.Add_Click({Open-SqlBackupAndFTPDownload})
     $btnUpdates.Add_Click({Start-AutoRunnerUpdateCheck $true})
@@ -1672,6 +1669,7 @@ public static class NativeUi {
         # instalação, backup ou remoção é disparada.
         $form.ShowInTaskbar = $false
         $form.Opacity = 0
+        $smokeState = [pscustomobject]@{ Error = $null }
         $smokeTimer = New-Object Windows.Forms.Timer
         $smokeTimer.Interval = 1200
         $smokeTimer.Add_Tick({
@@ -1679,22 +1677,35 @@ public static class NativeUi {
             $form.Close()
         })
         $form.Add_Shown({
-            Refresh-StatusUi
-            $requiredButtons = @($btnConfigure,$btnLocate,$btnDownloadSql,$btnUpdates,$btnTest,$btnLast,$btnLogs,$btnValidate,$btnRepair,$btnDiag,$btnApp,$btnOpenFolder,$btnTask,$btnUninstall,$btnConnectCentral,$btnDisconnectCentral,$btnRepairApp,$btnUninstallApp,$btnClose,$btnHelp)
-            if ($requiredButtons.Count -ne 20 -or @($requiredButtons | Where-Object { $null -eq $_ -or [string]::IsNullOrWhiteSpace($_.Text) }).Count -gt 0) {
-                throw 'Smoke test da GUI detectou botão obrigatório ausente ou sem texto.'
+            try {
+                Refresh-StatusUi
+                $requiredButtons = @($btnConfigure,$btnLocate,$btnDownloadSql,$btnUpdates,$btnTest,$btnLast,$btnLogs,$btnValidate,$btnRepair,$btnDiag,$btnApp,$btnOpenFolder,$btnTask,$btnUninstall,$btnConnectCentral,$btnDisconnectCentral,$btnRepairApp,$btnUninstallApp,$btnClose,$btnHelp)
+                if ($requiredButtons.Count -ne 20 -or @($requiredButtons | Where-Object { $null -eq $_ -or [string]::IsNullOrWhiteSpace($_.Text) }).Count -gt 0) {
+                    throw 'Smoke test da GUI detectou botão obrigatório ausente ou sem texto.'
+                }
+                if (-not $form.Controls.Contains($rootGrid) -or -not $rootGrid.Controls.Contains($mainHost) -or -not $mainHost.Controls.Contains($mainGrid) -or -not $statusGroup.Controls.Contains($detailLayout) -or -not $detailLayout.Controls.Contains($statusText)) {
+                    throw 'Smoke test da GUI detectou estrutura visual incompleta.'
+                }
+                $form.Size=$form.MinimumSize
+                $form.PerformLayout()
+                $buttonBounds=$btnConfigure.RectangleToScreen($btnConfigure.ClientRectangle)
+                $viewport=$mainHost.RectangleToScreen($mainHost.ClientRectangle)
+                if ($btnConfigure.Parent -ne $header -or -not $btnConfigure.Visible -or -not $btnConfigure.Enabled -or $btnConfigure.Text -notin @('Instalar automação','Reconfigurar automação') -or $buttonBounds.IsEmpty -or -not $viewport.Contains($buttonBounds)) {
+                    throw 'A ação de automação precisa estar disponível no topo do painel, mesmo na menor janela.'
+                }
+                if($sqlCard.Title.Text -eq '' -or $automationCard.Title.Text -eq '' -or $lastCard.Title.Text -eq ''){
+                    throw 'Smoke test da GUI detectou cartões de status incompletos.'
+                }
+                $smokeTimer.Start()
+            } catch {
+                $smokeState.Error = $_
+                $form.Close()
             }
-            if (-not $form.Controls.Contains($rootGrid) -or -not $rootGrid.Controls.Contains($mainHost) -or -not $mainHost.Controls.Contains($mainGrid) -or -not $statusGroup.Controls.Contains($statusText)) {
-                throw 'Smoke test da GUI detectou estrutura visual incompleta.'
-            }
-            if($sqlCard.Title.Text -eq '' -or $automationCard.Title.Text -eq '' -or $lastCard.Title.Text -eq ''){
-                throw 'Smoke test da GUI detectou cartões de status incompletos.'
-            }
-            $smokeTimer.Start()
         })
         [void]$form.ShowDialog()
         $smokeTimer.Dispose()
         $form.Dispose()
+        if ($smokeState.Error) { throw $smokeState.Error }
         return
     }
     if($TutorialSmokeTest){

@@ -3,9 +3,7 @@
 param(
  [Parameter(ParameterSetName='Run')][switch]$Run,
  [Parameter(ParameterSetName='Enroll',Mandatory=$true)][switch]$Enroll,
- [Parameter(ParameterSetName='Enroll',Mandatory=$true)][string]$BaseUrl,
  [Parameter(ParameterSetName='Enroll',Mandatory=$true)][string]$Token,
- [Parameter(ParameterSetName='Enroll')][switch]$AllowInsecureTransport,
  [Parameter(ParameterSetName='EnrollFile',Mandatory=$true)][string]$EnrollmentRequestPath,
  [Parameter(ParameterSetName='EnrollFile',Mandatory=$true)][ValidatePattern('^[A-Fa-f0-9]{64}$')][string]$EnrollmentRequestSha256,
  [Parameter(ParameterSetName='Install')][switch]$InstallTask,
@@ -30,14 +28,14 @@ function Read-EnrollmentRequestPinned {
 
 switch($PSCmdlet.ParameterSetName){
  'Enroll'{
-   $identity=Invoke-AgentEnrollment -BaseUrl $BaseUrl -Token $Token -AllowInsecureTransport:$AllowInsecureTransport
+   $identity=Invoke-AgentEnrollment -Token $Token
    Install-RemoteAgentTask
    $identity|Select-Object AgentId,MachineId,BaseUrl,WsUrl
  }
  'EnrollFile'{
    $request=Read-EnrollmentRequestPinned -Path $EnrollmentRequestPath -ExpectedSha256 $EnrollmentRequestSha256
-   if([string]::IsNullOrWhiteSpace([string]$request.BaseUrl) -or [string]::IsNullOrWhiteSpace([string]$request.Token)){throw 'Solicitação de enrollment sem URL ou token.'}
-   $identity=Invoke-AgentEnrollment -BaseUrl ([string]$request.BaseUrl) -Token ([string]$request.Token) -AllowInsecureTransport:([bool]$request.AllowInsecureTransport)
+   if([string]::IsNullOrWhiteSpace([string]$request.Token)){throw 'Solicitação de matrícula sem token.'}
+   $identity=Invoke-AgentEnrollment -Token ([string]$request.Token)
    Install-RemoteAgentTask
    $identity|Select-Object AgentId,MachineId,BaseUrl,WsUrl
  }

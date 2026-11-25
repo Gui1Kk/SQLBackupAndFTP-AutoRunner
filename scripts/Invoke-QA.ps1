@@ -38,6 +38,7 @@ function Assert-QA {
 
 $work = Join-Path $env:TEMP ('SQLBackupAndFTPAuto-QA-' + [Guid]::NewGuid().ToString('N'))
 $sim = $null
+$cliRoot = $null
 New-Item -ItemType Directory -Path $work -Force | Out-Null
 try {
     Invoke-TestCase 'Sintaxe PowerShell AST' {
@@ -172,7 +173,8 @@ try {
         $legacy=[pscustomobject]@{SchemaVersion=1;Product='SQLBackupAndFTP AutoRunner';InstallId='ID';Jobs=@('Job legado')}
         $normalized=ConvertTo-AutoRunnerCurrentConfig -Config $legacy -InstallInfo $install
         Assert-QA ([bool]$normalized.Jobs[0].ConfirmedByTechnician) 'Compatibilidade legada não preservada.'
-        Assert-QA ([string]$normalized.Jobs[0].ConfirmationReason -match 'schema legado') 'Migração não foi auditada.'
+        Assert-QA ([string]$normalized.Jobs[0].ConfirmedBy -match 'schema legado') 'Origem da confirmação legada ausente.'
+        Assert-QA (-not [string]::IsNullOrWhiteSpace([string]$normalized.Jobs[0].ConfirmationReason)) 'Motivo da confirmação legada ausente.'
         'Compatibilidade antiga preservada com motivo explícito.'
     }
 
@@ -222,7 +224,9 @@ try {
     foreach($scriptName in @('Run-SQLBackupAndFTPJob.ps1','Manager.ps1','Install-SQLBackupAndFTP-Auto.ps1','Uninstall-SQLBackupAndFTP-Auto.ps1','Export-Diagnostics.ps1','Invoke-QA.ps1')){
         Copy-Item -LiteralPath (Join-Path $root ('scripts\'+$scriptName)) -Destination (Join-Path $sim ('scripts\'+$scriptName)) -Force
     }
-    $fake=Join-Path $sim 'fake-cli.exe'
+    $cliRoot=New-AutoRunnerPrivilegedScratchDirectory -Prefix 'AlphaAutoRunner-QA-Cli-'
+    $fake=Join-Path $cliRoot 'fake-cli.exe'
+    $callsPath=Join-Path $cliRoot 'calls.log'
     $fakeSource=@'
 using System;
 using System.IO;
@@ -234,7 +238,14 @@ public static class FakeCli {
     string joined = String.Join(" | ", args);
     File.AppendAllText(Path.Combine(root, "calls.log"), joined + Environment.NewLine);
     Console.WriteLine("ARGS=" + joined);
-    if (args.Any(a => a.IndexOf("Dormir", StringComparison.OrdinalIgnoreCase) >= 0)) Thread.Sleep(6000);
+    if (args.Any(a => a.IndexOf("Dormir", StringComparison.OrdinalIgnoreCase) >= 0)) {
+      var deadline = DateTime.UtcNow.AddSeconds(90);
+      string release = Path.Combine(root, "release.marker");
+      while (!File.Exists(release)) {
+        if (DateTime.UtcNow >= deadline) return 8;
+        Thread.Sleep(100);
+      }
+    }
     if (args.Any(a => a.IndexOf("Recuperar", StringComparison.OrdinalIgnoreCase) >= 0)) {
       string marker = Path.Combine(root, "retry-once.marker");
       if (!File.Exists(marker)) { File.WriteAllText(marker, "1"); return 7; }
@@ -244,7 +255,7 @@ public static class FakeCli {
 }
 '@
     Add-Type -TypeDefinition $fakeSource -Language CSharp -OutputAssembly $fake -OutputType ConsoleApplication
-    $install=[pscustomobject]@{InstallDir=$sim;CliPath=$fake;CliVersion='FAKE';AppPath=$null;AppVersion='FAKE';ServiceName=$null;ServiceDisplayName=$null}
+    $install=[pscustomobject]@{InstallDir=$cliRoot;CliPath=$fake;CliVersion='FAKE';AppPath=$null;AppVersion='FAKE';ServiceName=$null;ServiceDisplayName=$null}
     $ps=Get-AutoRunnerWindowsPowerShellPath
 
     $manifestFiles=@('modules\AutoRunner.Core.psm1','scripts\Run-SQLBackupAndFTPJob.ps1','scripts\Manager.ps1','scripts\Install-SQLBackupAndFTP-Auto.ps1','scripts\Uninstall-SQLBackupAndFTP-Auto.ps1','scripts\Export-Diagnostics.ps1','scripts\Invoke-QA.ps1')
@@ -265,8 +276,8 @@ public static class FakeCli {
     Write-SimConfig $initialCfg
     [void](Protect-AutoRunnerDirectory -Path $sim)
     function Reset-Sim {
-        Remove-Item -LiteralPath (Join-Path $sim 'calls.log') -Force -ErrorAction SilentlyContinue
-        Remove-Item -LiteralPath (Join-Path $sim 'retry-once.marker') -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $callsPath -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath (Join-Path $cliRoot 'retry-once.marker') -Force -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath (Join-Path $sim 'state.json') -Force -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath (Join-Path $sim 'state') -Recurse -Force -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath (Join-Path $sim 'logs') -Recurse -Force -ErrorAction SilentlyContinue
@@ -288,7 +299,7 @@ public static class FakeCli {
         $cfg=New-SimConfig @([pscustomobject]@{Name='Falhar';BackupType='Default'},[pscustomobject]@{Name='Sucesso posterior';BackupType='Default'})
         Write-SimConfig $cfg
         & $ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $sim 'scripts\Run-SQLBackupAndFTPJob.ps1') -Trigger Test -Force -SupportDir $sim
-        $rc=$LASTEXITCODE;$calls=@(Get-Content -LiteralPath (Join-Path $sim 'calls.log'))
+        $rc=$LASTEXITCODE;$calls=@(Get-Content -LiteralPath $callsPath)
         Assert-QA ($rc -eq 10) "Código inesperado: $rc"
         Assert-QA ($calls.Count -eq 2 -and ($calls -join ' ') -match 'Sucesso posterior') 'Segundo job não executou.'
         'Falha parcial reportada e sequência mantida.'
@@ -300,7 +311,7 @@ public static class FakeCli {
         $cfg.Execution.StopOnFirstFailure=$true
         Write-SimConfig $cfg
         & $ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $sim 'scripts\Run-SQLBackupAndFTPJob.ps1') -Trigger Test -Force -SupportDir $sim
-        $calls=@(Get-Content -LiteralPath (Join-Path $sim 'calls.log'))
+        $calls=@(Get-Content -LiteralPath $callsPath)
         $state=Read-AutoRunnerJson -Path (Join-Path $sim 'state.json')
         Assert-QA ($calls.Count -eq 1) "Chamadas=$($calls.Count)"
         $pending=@($state.Jobs|Where-Object{$_.Result -eq 'Não executado após falha anterior'})
@@ -314,7 +325,7 @@ public static class FakeCli {
         $cfg.Execution.RetryCount=3;$cfg.Execution.RetryDelayMinutes=0;$cfg.Execution.RetryOnCliError=$false
         Write-SimConfig $cfg
         & $ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $sim 'scripts\Run-SQLBackupAndFTPJob.ps1') -Trigger Test -Force -SupportDir $sim
-        $rc=$LASTEXITCODE;$calls=@(Get-Content -LiteralPath (Join-Path $sim 'calls.log'));$state=Read-AutoRunnerJson -Path (Join-Path $sim 'state.json')
+        $rc=$LASTEXITCODE;$calls=@(Get-Content -LiteralPath $callsPath);$state=Read-AutoRunnerJson -Path (Join-Path $sim 'state.json')
         Assert-QA ($rc -eq 11 -and $calls.Count -eq 1) "Exit=$rc; Chamadas=$($calls.Count)"
         Assert-QA ([int]$state.Jobs[0].Attempts -eq 1) "Tentativas=$($state.Jobs[0].Attempts)"
         'A repetição de código de erro permaneceu desabilitada.'
@@ -326,7 +337,7 @@ public static class FakeCli {
         $cfg.Execution.RetryCount=1;$cfg.Execution.RetryDelayMinutes=0;$cfg.Execution.RetryOnCliError=$true
         Write-SimConfig $cfg
         & $ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $sim 'scripts\Run-SQLBackupAndFTPJob.ps1') -Trigger Test -Force -SupportDir $sim
-        $rc=$LASTEXITCODE;$calls=@(Get-Content -LiteralPath (Join-Path $sim 'calls.log'));$state=Read-AutoRunnerJson -Path (Join-Path $sim 'state.json')
+        $rc=$LASTEXITCODE;$calls=@(Get-Content -LiteralPath $callsPath);$state=Read-AutoRunnerJson -Path (Join-Path $sim 'state.json')
         Assert-QA ($rc -eq 0 -and $calls.Count -eq 2) "Exit=$rc; Chamadas=$($calls.Count)"
         Assert-QA ([int]$state.Jobs[0].Attempts -eq 2) "Tentativas=$($state.Jobs[0].Attempts)"
         'Primeira chamada falhou e a segunda concluiu sem erro de CLI.'
@@ -339,13 +350,17 @@ public static class FakeCli {
         $runnerPath=Join-Path $sim 'scripts\Run-SQLBackupAndFTPJob.ps1'
         $firstArgs=Join-AutoRunnerProcessArguments -Arguments @('-NoProfile','-ExecutionPolicy','Bypass','-File',$runnerPath,'-Trigger','Test','-Force','-SupportDir',$sim)
         $first=Start-Process -FilePath $ps -ArgumentList $firstArgs -PassThru
-        $deadline=(Get-Date).AddSeconds(10)
-        while(-not (Test-Path -LiteralPath (Join-Path $sim 'calls.log')) -and (Get-Date)-lt $deadline){Start-Sleep -Milliseconds 200}
-        Assert-QA (Test-Path -LiteralPath (Join-Path $sim 'calls.log')) 'A primeira execução não chegou à CLI.'
-        & $ps -NoProfile -ExecutionPolicy Bypass -File $runnerPath -Trigger Test -Force -SupportDir $sim
-        $secondRc=$LASTEXITCODE
-        if(-not $first.WaitForExit(15000)){try{$first.Kill()}catch{};throw 'A primeira execução não finalizou no prazo.'}
-        $calls=@(Get-Content -LiteralPath (Join-Path $sim 'calls.log'))
+        try {
+            $deadline=(Get-Date).AddSeconds(30)
+            while(-not (Test-Path -LiteralPath $callsPath) -and (Get-Date)-lt $deadline){Start-Sleep -Milliseconds 200}
+            Assert-QA (Test-Path -LiteralPath $callsPath) 'A primeira execução não chegou à CLI.'
+            & $ps -NoProfile -ExecutionPolicy Bypass -File $runnerPath -Trigger Test -Force -SupportDir $sim
+            $secondRc=$LASTEXITCODE
+        } finally {
+            [IO.File]::WriteAllText((Join-Path $cliRoot 'release.marker'),'')
+            if(-not $first.WaitForExit(15000)){try{$first.Kill()}catch{};throw 'A primeira execução não finalizou no prazo.'}
+        }
+        $calls=@(Get-Content -LiteralPath $callsPath)
         Assert-QA ($secondRc -eq 13) "Segunda execução manual retornou $secondRc"
         Assert-QA ($first.ExitCode -eq 0 -and $calls.Count -eq 1) "Primeira=$($first.ExitCode); Chamadas=$($calls.Count)"
         'A segunda instância não disparou outro job e retornou código informativo 13.'
@@ -360,7 +375,7 @@ public static class FakeCli {
         $artifact=Get-AutoRunnerJobArtifactName -JobName 'Já executado'
         Write-AutoRunnerJsonAtomic -InputObject ([pscustomobject]@{LastSuccessfulRunUtc=[DateTime]::UtcNow.ToString('o')}) -Path (Join-Path $jobStateDir ($artifact+'.json'))
         & $ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $sim 'scripts\Run-SQLBackupAndFTPJob.ps1') -Trigger Startup -SupportDir $sim
-        $rc=$LASTEXITCODE;$calls=@(Get-Content -LiteralPath (Join-Path $sim 'calls.log'));$state=Read-AutoRunnerJson -Path (Join-Path $sim 'state.json')
+        $rc=$LASTEXITCODE;$calls=@(Get-Content -LiteralPath $callsPath);$state=Read-AutoRunnerJson -Path (Join-Path $sim 'state.json')
         Assert-QA ($rc -eq 0) "Exit=$rc"
         Assert-QA ($calls.Count -eq 1 -and ($calls[0] -match 'Executar agora')) "Chamadas=$($calls -join '; ')"
         Assert-QA (@($state.Jobs | Where-Object {$_.Result -eq 'Ignorado pelo intervalo mínimo'}).Count -eq 1) 'Ignorado não registrado.'
@@ -377,7 +392,7 @@ public static class FakeCli {
         & $ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $sim 'scripts\Run-SQLBackupAndFTPJob.ps1') -Trigger Startup -SupportDir $sim
         $rc=$LASTEXITCODE;$state=Read-AutoRunnerJson -Path (Join-Path $sim 'state.json')
         Assert-QA ($rc -eq 0 -and [int]$state.LastExitCode -eq 12) "Processo=$rc; Estado=$($state.LastExitCode)"
-        Assert-QA (-not (Test-Path -LiteralPath (Join-Path $sim 'calls.log'))) 'CLI foi chamada indevidamente.'
+        Assert-QA (-not (Test-Path -LiteralPath $callsPath)) 'CLI foi chamada indevidamente.'
         'Condição normal: processo 0, estado informativo 12.'
     }
 
@@ -426,12 +441,14 @@ public static class FakeCli {
                 # todas as identidades normativas, exceto CREATOR OWNER, que é
                 # intencionalmente uma ACE inherit-only na raiz.
                 $effective=@(Get-AutoRunnerProductEffectiveFullControlSidList)
-                $fileAcl=Get-Acl -LiteralPath (Join-Path $aclDir 'scripts\Manager.ps1')
+                $testFile=Join-Path $aclDir 'scripts\Manager.ps1'
+                $filePolicy=Test-AutoRunnerProductFullControlAcl -Path $testFile
+                Assert-QA $filePolicy.IsCompliant ($filePolicy.Issues -join '; ')
+                $fileAcl=Get-Acl -LiteralPath $testFile
                 foreach($sidText in $effective){
                     $found=$false
-                    foreach($entry in @($fileAcl.Access)){
-                        try{$sid=$entry.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value}catch{$sid=[string]$entry.IdentityReference.Value}
-                        if($sid -eq $sidText -and $entry.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow -and (($entry.FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -eq [Security.AccessControl.FileSystemRights]::FullControl)){$found=$true;break}
+                    foreach($entry in $fileAcl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){
+                        if($entry.IdentityReference.Value -eq $sidText -and $entry.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow -and (($entry.FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -eq [Security.AccessControl.FileSystemRights]::FullControl)){$found=$true;break}
                     }
                     Assert-QA $found ("SID $sidText sem FullControl efetivo no arquivo filho.")
                 }
@@ -511,5 +528,6 @@ finally {
     Write-Host "Relatório: $reportPath"
     if($sim -and (Test-Path -LiteralPath $sim)){try{& (Join-Path $env:SystemRoot 'System32\icacls.exe') $sim '/grant:r' '*S-1-5-32-544:(OI)(CI)F'|Out-Null}catch{};Remove-Item -LiteralPath $sim -Recurse -Force -ErrorAction SilentlyContinue}
     if($KeepArtifacts){Write-Host "Artefatos: $work"}else{Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue}
+    if($cliRoot){Remove-AutoRunnerPrivilegedScratchDirectory -Path $cliRoot -AllowedPrefixes @('AlphaAutoRunner-QA-Cli-')}
 }
 if(@($results|Where-Object{$_.Status -eq 'FAIL'}).Count -gt 0){exit 1}else{exit 0}

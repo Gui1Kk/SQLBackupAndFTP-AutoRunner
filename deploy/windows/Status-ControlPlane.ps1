@@ -1,4 +1,4 @@
-﻿﻿#Requires -Version 5.1
+﻿#Requires -Version 5.1
 [CmdletBinding()]param([int]$Tail=80)
 $ErrorActionPreference='Stop'
 $composeDir=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\docker'))

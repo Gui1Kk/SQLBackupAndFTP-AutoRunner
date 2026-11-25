@@ -14,6 +14,8 @@
 
 ## O que é a 3.0
 
+A versão Windows usa o endereço fixo [Central AutoRunner](https://alpha-autorunner.vercel.app). Gere o token em **Matrículas** e cole-o em **Conectar à Central** no cliente.
+
 A linha 3 transforma o AutoRunner em duas partes complementares:
 
 1. **AutoRunner Windows + Remote Agent**: continua executando a automação local após boot e, opcionalmente, abre conexão outbound HTTPS/WSS para a central. Nenhuma porta precisa ser exposta na máquina do cliente.
@@ -80,6 +82,13 @@ A tela de automação da 3.0.1 mostra por padrão apenas a seleção dos jobs e 
 > Por decisão explícita de produto, a 3.0.1 mantém **FullControl** na árvore instalada e nos dados operacionais para SYSTEM, Administradores, proprietário/instalador, Users, Authenticated Users, Everyone/Todos, ALL APPLICATION PACKAGES, ALL RESTRICTED APPLICATION PACKAGES, CREATOR OWNER e OWNER RIGHTS. `CREATOR OWNER` é aplicado como ACE inherit-only na raiz, conforme a semântica do Windows, e não é exigido como SID efetivo em cada arquivo filho. Isso reduz isolamento local e aumenta o impacto de um processo local comprometido, especialmente porque componentes podem executar como SYSTEM. O requisito e o risco aceito estão em `docs/3.0.0-RC/adr/ADR-003-ACL-FULL-CONTROL.md`.
 
 Diretórios **transitórios de bootstrap/manutenção elevada** continuam restritos a SYSTEM/Administradores, pois são fronteiras de elevação e não recursos permanentes do produto.
+
+## Central de produção na Vercel
+
+O mesmo projeto serve painel, API REST, GraphQL e WebSocket. As funções acessam
+o PostgreSQL gerenciado com variáveis sensíveis. O build de produção aplica
+as migrações. O primeiro administrador é criado com as variáveis
+`BOOTSTRAP_ADMIN_EMAIL` e `BOOTSTRAP_ADMIN_PASSWORD` durante o build.
 
 ## Subir a central com Docker
 

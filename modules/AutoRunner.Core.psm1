@@ -23,6 +23,7 @@ $script:MachineRegistryPath = 'HKLM:\Software\Alpha Software\SQLBackupAndFTP Aut
 
 function Get-AutoRunnerUserRegistryPath { return $script:UserRegistryPath }
 function Get-AutoRunnerMachineRegistryPath { return $script:MachineRegistryPath }
+function Get-AutoRunnerControlPlaneUrl { return 'https://alpha-autorunner.vercel.app' }
 
 function Get-AutoRunnerApplicationInstallDir {
     [CmdletBinding()]
@@ -1257,34 +1258,38 @@ function Test-AutoRunnerProductFullControlAcl {
     try{
         $effectiveRequired=@(Get-AutoRunnerProductEffectiveFullControlSidList)
         $targets=[System.Collections.Generic.List[string]]::new();[void]$targets.Add($Path)
-        if(Test-Path -LiteralPath $Path -PathType Container){foreach($item in @(Get-ChildItem -LiteralPath $Path -Force -Recurse -ErrorAction Stop)){[void]$targets.Add($item.FullName)}}
+        $isDirectory=Test-Path -LiteralPath $Path -PathType Container
+        if($isDirectory){foreach($item in @(Get-ChildItem -LiteralPath $Path -Force -Recurse -ErrorAction Stop)){[void]$targets.Add($item.FullName)}}
 
         foreach($target in $targets){
             $acl=Get-Acl -LiteralPath $target -ErrorAction Stop
+            # Leia SIDs diretamente do descritor para evitar tradução por nomes locais.
+            $entries=$acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
             if($acl.AreAccessRulesProtected){$issues.Add("$target | herança de ACL desabilitada")}
             foreach($sidText in $effectiveRequired){
                 $found=$false
-                foreach($entry in @($acl.Access)){
-                    try{$sid=$entry.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value}catch{$sid=[string]$entry.IdentityReference.Value}
-                    if($sid -eq $sidText -and $entry.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow -and (($entry.FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -eq [Security.AccessControl.FileSystemRights]::FullControl)){$found=$true;break}
+                foreach($entry in $entries){
+                    $inheritOnly=($entry.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0
+                    if(-not $inheritOnly -and $entry.IdentityReference.Value -eq $sidText -and $entry.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow -and (($entry.FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -eq [Security.AccessControl.FileSystemRights]::FullControl)){$found=$true;break}
                 }
                 if(-not$found){$issues.Add("$target | SID $sidText sem FullControl efetivo")}
             }
         }
 
-        # CREATOR OWNER é validado somente na raiz e como ACE de herança.
-        $rootAcl=Get-Acl -LiteralPath $Path -ErrorAction Stop
-        $creatorFound=$false
-        foreach($entry in @($rootAcl.Access)){
-            try{$sid=$entry.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value}catch{$sid=[string]$entry.IdentityReference.Value}
-            if($sid -ne 'S-1-3-0' -or $entry.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow){continue}
-            $full=(($entry.FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -eq [Security.AccessControl.FileSystemRights]::FullControl)
-            $oi=(($entry.InheritanceFlags -band [Security.AccessControl.InheritanceFlags]::ObjectInherit) -ne 0)
-            $ci=(($entry.InheritanceFlags -band [Security.AccessControl.InheritanceFlags]::ContainerInherit) -ne 0)
-            $io=(($entry.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0)
-            if($full -and $oi -and $ci -and $io){$creatorFound=$true;break}
+        # Somente diretórios transmitem a ACE de herança de CREATOR OWNER.
+        if($isDirectory){
+            $rootAcl=Get-Acl -LiteralPath $Path -ErrorAction Stop
+            $creatorFound=$false
+            foreach($entry in $rootAcl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){
+                if($entry.IdentityReference.Value -ne 'S-1-3-0' -or $entry.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow){continue}
+                $full=(($entry.FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -eq [Security.AccessControl.FileSystemRights]::FullControl)
+                $oi=(($entry.InheritanceFlags -band [Security.AccessControl.InheritanceFlags]::ObjectInherit) -ne 0)
+                $ci=(($entry.InheritanceFlags -band [Security.AccessControl.InheritanceFlags]::ContainerInherit) -ne 0)
+                $io=(($entry.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0)
+                if($full -and $oi -and $ci -and $io){$creatorFound=$true;break}
+            }
+            if(-not$creatorFound){$issues.Add("$Path | SID S-1-3-0 (CREATOR OWNER) sem FullControl inherit-only OI/CI")}
         }
-        if(-not$creatorFound){$issues.Add("$Path | SID S-1-3-0 (CREATOR OWNER) sem FullControl inherit-only OI/CI")}
     }catch{$issues.Add($_.Exception.Message)}
     return [pscustomobject]@{IsCompliant=($issues.Count -eq 0);Issues=$issues.ToArray()}
 }

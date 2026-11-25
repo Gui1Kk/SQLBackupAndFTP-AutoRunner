@@ -46,6 +46,7 @@ function publicWsEnv() {
 export const config = Object.freeze({
   nodeEnv: env('NODE_ENV', 'production'),
   databaseUrl: requiredEnv('DATABASE_URL'),
+  databaseListenUrl: env('DATABASE_URL_UNPOOLED') || requiredEnv('DATABASE_URL'),
   betterAuthUrl: publicHttpEnv('BETTER_AUTH_URL', 'http://localhost:8080'),
   betterAuthSecret: requiredEnv('BETTER_AUTH_SECRET'),
   trustedOrigins: csvEnv('TRUSTED_ORIGINS', vercelBaseUrl ? [vercelBaseUrl] : ['http://localhost:8080']),

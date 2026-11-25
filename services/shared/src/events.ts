@@ -1,4 +1,6 @@
 import { pool, tx } from './db.ts';
+import pg from 'pg';
+import { config } from './config.ts';
 import { id } from './ids.ts';
 import { redactObject } from './redaction.ts';
 
@@ -20,15 +22,20 @@ export async function publishEvent(event) {
 
 export async function listen(channel, onNotification) {
   if (!/^[a-z_][a-z0-9_]*$/i.test(channel)) throw new Error('Canal PostgreSQL inválido.');
-  const client = await pool.connect();
-  await client.query(`LISTEN ${channel}`);
+  const client = new pg.Client({connectionString:config.databaseListenUrl,connectionTimeoutMillis:5000});
+  client.on('error',()=>{});
+  try{
+    await client.connect();
+    await client.query(`LISTEN ${channel}`);
+  }catch(error){
+    await client.end().catch(()=>{});
+    throw error;
+  }
   const handler = (msg) => { if (msg.channel === channel) onNotification(msg.payload).catch?.(() => {}); };
   client.on('notification', handler);
-  client.on('error', () => {});
   const close = async () => {
     client.removeListener('notification', handler);
-    try { await client.query(`UNLISTEN ${channel}`); } catch {}
-    client.release();
+    await client.end();
   };
   return { close };
 }

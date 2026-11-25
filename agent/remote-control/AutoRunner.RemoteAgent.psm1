@@ -9,8 +9,9 @@ $script:MaxMessageBytes = 1024 * 1024
 $script:CommandCacheLimit = 200
 
 function Get-RemoteAgentRoot {
+    param([switch]$Create)
     $root = Join-Path $env:ProgramData 'SQLBackupAndFTPAuto\remote-agent'
-    if (-not (Test-Path -LiteralPath $root)) { New-Item -ItemType Directory -Path $root -Force | Out-Null }
+    if ($Create -and -not (Test-Path -LiteralPath $root)) { New-Item -ItemType Directory -Path $root -Force | Out-Null }
     return $root
 }
 
@@ -37,25 +38,9 @@ function Protect-RemoteAgentIdentityRegistry {
     Set-Acl -LiteralPath $script:AgentRegistry -AclObject $acl -ErrorAction Stop
 }
 
-function Assert-AgentEndpointSecurity {
-    param([string]$BaseUrl, [switch]$AllowInsecureTransport)
-    try { $uri = New-Object Uri $BaseUrl } catch { throw 'URL do Control Plane inválida.' }
-    if (-not $uri.IsAbsoluteUri) { throw 'URL do Control Plane deve ser absoluta.' }
-    $isLocal = ($uri.Host -in @('localhost', '127.0.0.1', '::1'))
-    if ($uri.Scheme -notin @('https', 'http')) { throw 'URL do Control Plane deve usar http:// ou https://.' }
-    if ($uri.Scheme -ne 'https' -and -not $isLocal -and -not $AllowInsecureTransport) {
-        throw 'O Control Plane exige HTTPS fora de localhost. Use -AllowInsecureTransport somente em homologação isolada.'
-    }
-    return $uri
-}
-
-function Test-AgentWebSocketUrl {
-    param([string]$WsUrl, [switch]$AllowInsecureTransport)
-    try { $uri = New-Object Uri $WsUrl } catch { throw 'URL WebSocket retornada pelo Control Plane é inválida.' }
-    $isLocal = ($uri.Host -in @('localhost', '127.0.0.1', '::1'))
-    if ($uri.Scheme -notin @('wss', 'ws')) { throw 'URL do agente deve usar ws:// ou wss://.' }
-    if ($uri.Scheme -ne 'wss' -and -not $isLocal -and -not $AllowInsecureTransport) { throw 'WebSocket do agente exige WSS fora de localhost.' }
-    return $uri
+function Get-RemoteAgentWebSocketUrl {
+    $central = [uri](Get-AutoRunnerControlPlaneUrl)
+    return ('wss://' + $central.Host + '/ws/agent')
 }
 
 function Get-RemoteAgentCoreModule { Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'modules\AutoRunner.Core.psm1' }
@@ -96,7 +81,6 @@ function Get-RemoteAgentIdentity {
         BaseUrl = [string]$row.BaseUrl
         WsUrl = [string]$row.WsUrl
         MachineId = [string]$row.MachineId
-        AllowInsecureTransport = ([string]$row.AllowInsecureTransport -eq '1')
     }
 }
 
@@ -110,7 +94,6 @@ function Save-RemoteAgentIdentity($Identity) {
         BaseUrl = [string]$Identity.BaseUrl
         WsUrl = [string]$Identity.WsUrl
         MachineId = [string]$Identity.MachineId
-        AllowInsecureTransport = $(if ($Identity.AllowInsecureTransport) { '1' } else { '0' })
     }
     foreach ($name in $values.Keys) { New-ItemProperty -Path $script:AgentRegistry -Name $name -Value $values[$name] -PropertyType String -Force | Out-Null }
     Protect-RemoteAgentIdentityRegistry
@@ -206,24 +189,35 @@ function Send-AgentEnvelope($Socket, $Envelope, [int]$TimeoutMilliseconds = 1500
     finally { $cts.Dispose() }
 }
 
-function Receive-AgentEnvelope($Socket, [int]$TimeoutMilliseconds = 1000) {
+function New-AgentReceiveState {
     $buffer = New-Object byte[] 65536
-    $stream = New-Object IO.MemoryStream
-    $cts = New-Object Threading.CancellationTokenSource
-    $cts.CancelAfter($TimeoutMilliseconds)
-    try {
-        do {
-            $segment = New-Object ArraySegment[byte] -ArgumentList (,$buffer)
-            try { $result = $Socket.ReceiveAsync($segment, $cts.Token).GetAwaiter().GetResult() }
-            catch [OperationCanceledException] { return $null }
-            catch [Threading.Tasks.TaskCanceledException] { return $null }
-            if ($result.MessageType -eq [Net.WebSockets.WebSocketMessageType]::Close) { throw 'WebSocket fechado pelo servidor.' }
-            if (($stream.Length + $result.Count) -gt $script:MaxMessageBytes) { throw 'Mensagem WebSocket excede o limite local.' }
-            $stream.Write($buffer, 0, $result.Count)
-        } while (-not $result.EndOfMessage)
-        $text = [Text.Encoding]::UTF8.GetString($stream.ToArray())
-        return ($text | ConvertFrom-Json -ErrorAction Stop)
-    } finally { $cts.Dispose(); $stream.Dispose() }
+    [pscustomobject]@{
+        Segment = [ArraySegment[byte]]::new($buffer)
+        Stream = [IO.MemoryStream]::new()
+        Pending = $null
+    }
+}
+
+function Receive-AgentEnvelope($Socket, $ReceiveState, [int]$TimeoutMilliseconds = 1000) {
+    $elapsed = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        if ($null -eq $ReceiveState.Pending) {
+            $ReceiveState.Pending = $Socket.ReceiveAsync($ReceiveState.Segment, [Threading.CancellationToken]::None)
+        }
+        # O timeout da sondagem cede o controle ao loop sem abortar o socket.
+        $remaining = [Math]::Max(0, $TimeoutMilliseconds - [int]$elapsed.ElapsedMilliseconds)
+        if (-not $ReceiveState.Pending.Wait($remaining)) { return $null }
+        $result = $ReceiveState.Pending.GetAwaiter().GetResult()
+        $ReceiveState.Pending = $null
+        if ($result.MessageType -eq [Net.WebSockets.WebSocketMessageType]::Close) { throw 'WebSocket fechado pelo servidor.' }
+        if ($result.MessageType -ne [Net.WebSockets.WebSocketMessageType]::Text) { throw 'Mensagem WebSocket precisa usar texto.' }
+        if (($ReceiveState.Stream.Length + $result.Count) -gt $script:MaxMessageBytes) { throw 'Mensagem WebSocket excede o limite local.' }
+        $ReceiveState.Stream.Write($ReceiveState.Segment.Array, 0, $result.Count)
+    } while (-not $result.EndOfMessage)
+    $text = [Text.Encoding]::UTF8.GetString($ReceiveState.Stream.ToArray())
+    $ReceiveState.Stream.SetLength(0)
+    $ReceiveState.Stream.Position = 0
+    return ($text | ConvertFrom-Json -ErrorAction Stop)
 }
 
 function Read-AgentCommandCache {
@@ -242,6 +236,7 @@ function Save-CachedAgentCommand([string]$CommandId, [string]$Type, $CompletedPa
     $records = @(Read-AgentCommandCache | Where-Object { [string]$_.commandId -ne $CommandId })
     $records += [pscustomobject]@{ commandId = $CommandId; type = $Type; completedPayload = $CompletedPayload; executionPayload = $ExecutionPayload; completedAt = (Get-Date).ToUniversalTime().ToString('o') }
     if ($records.Count -gt $script:CommandCacheLimit) { $records = @($records | Select-Object -Last $script:CommandCacheLimit) }
+    [void](Get-RemoteAgentRoot -Create)
     $path = Get-RemoteAgentCommandCachePath
     $temp = $path + '.tmp.' + [Guid]::NewGuid().ToString('N')
     [IO.File]::WriteAllText($temp, ($records | ConvertTo-Json -Depth 15), (New-Object Text.UTF8Encoding($false)))
@@ -257,17 +252,18 @@ function Replay-CachedAgentCommand($Socket, $Cached) {
 }
 
 function Invoke-AgentEnrollment {
-    [CmdletBinding()] param([Parameter(Mandatory = $true)][string]$BaseUrl, [Parameter(Mandatory = $true)][string]$Token, [switch]$AllowInsecureTransport)
+    [CmdletBinding()] param([Parameter(Mandatory = $true)][string]$Token)
     Import-RemoteAgentCore
-    [void](Assert-AgentEndpointSecurity -BaseUrl $BaseUrl -AllowInsecureTransport:$AllowInsecureTransport)
     $installId = Get-OrCreateRemoteInstallId
-    $base = $BaseUrl.TrimEnd('/')
-    $body = [ordered]@{ token = $Token; installId = $installId; agentVersion = (Get-AutoRunnerDisplayVersion).Replace(' ', '-'); channel = Get-AutoRunnerReleaseChannel; protocolVersion = $script:ProtocolVersion; machine = Get-AgentMachineInfo; capabilities = Get-AgentCapabilities }
-    $result = Invoke-RestMethod -Method Post -Uri ($base + '/api/v1/agent/enroll') -ContentType 'application/json' -Body ($body | ConvertTo-Json -Depth 10 -Compress)
-    $identity = [pscustomobject]@{ AgentId = [string]$result.agentId; Secret = [string]$result.secret; InstallId = $installId; BaseUrl = $base; WsUrl = [string]$result.wsUrl; MachineId = [string]$result.machineId; AllowInsecureTransport = [bool]$AllowInsecureTransport }
-    [void](Test-AgentWebSocketUrl -WsUrl $identity.WsUrl -AllowInsecureTransport:$AllowInsecureTransport)
+    $base = Get-AutoRunnerControlPlaneUrl
+    $wsUrl = Get-RemoteAgentWebSocketUrl
+    $body = [ordered]@{ token = $Token.Trim(); installId = $installId; agentVersion = (Get-AutoRunnerDisplayVersion).Replace(' ', '-'); channel = Get-AutoRunnerReleaseChannel; protocolVersion = $script:ProtocolVersion; machine = Get-AgentMachineInfo; capabilities = Get-AgentCapabilities }
+    $result = Invoke-RestMethod -Method Post -Uri ($base + '/api/v1/agent/enroll') -MaximumRedirection 0 -TimeoutSec 30 -ContentType 'application/json' -Body ($body | ConvertTo-Json -Depth 10 -Compress)
+    if ([string]$result.wsUrl -cne $wsUrl) { throw 'A Central retornou um endereço de WebSocket diferente do endereço oficial.' }
+    $identity = [pscustomobject]@{ AgentId = [string]$result.agentId; Secret = [string]$result.secret; InstallId = $installId; BaseUrl = $base; WsUrl = $wsUrl; MachineId = [string]$result.machineId }
     Save-RemoteAgentIdentity $identity
-    $cfg = [ordered]@{ schemaVersion = 1; agentId = $identity.AgentId; machineId = $identity.MachineId; baseUrl = $base; wsUrl = $identity.WsUrl; allowInsecureTransport = [bool]$AllowInsecureTransport; enrolledAt = (Get-Date).ToUniversalTime().ToString('o') }
+    $cfg = [ordered]@{ schemaVersion = 1; agentId = $identity.AgentId; machineId = $identity.MachineId; baseUrl = $base; wsUrl = $wsUrl; enrolledAt = (Get-Date).ToUniversalTime().ToString('o') }
+    [void](Get-RemoteAgentRoot -Create)
     [IO.File]::WriteAllText((Get-RemoteAgentConfigPath), ($cfg | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding($false)))
     return $identity
 }
@@ -367,7 +363,7 @@ function Process-AgentCommand($Socket, $Message, $Running) {
             }
             'command.collectDiagnostics' {
                 Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.accepted' @{ commandId = $commandId } $commandId)
-                $diag = Export-AutoRunnerDiagnostics -DestinationDirectory (Get-RemoteAgentRoot)
+                $diag = Export-AutoRunnerDiagnostics -DestinationDirectory (Get-RemoteAgentRoot -Create)
                 $summary = @{ path = [IO.Path]::GetFileName($diag); size = (Get-Item $diag).Length; note = 'Arquivo permanece local nesta RC; resumo enviado ao Control Plane.' }
                 Send-AgentEnvelope $Socket (New-AgentEnvelope 'diagnostic.completed' @{ commandId = $commandId; summary = $summary; payload = @{} } $commandId)
                 $done = [ordered]@{ commandId = $commandId; status = 'succeeded'; success = $true; result = $summary }
@@ -404,18 +400,19 @@ function Start-RemoteAgentLoop {
     Import-RemoteAgentCore
     $identity = Get-RemoteAgentIdentity
     if (-not $identity) { throw 'Agente ainda não matriculado. Execute -Enroll primeiro.' }
-    [void](Assert-AgentEndpointSecurity -BaseUrl $identity.BaseUrl -AllowInsecureTransport:$identity.AllowInsecureTransport)
-    [void](Test-AgentWebSocketUrl -WsUrl $identity.WsUrl -AllowInsecureTransport:$identity.AllowInsecureTransport)
+    if ($identity.BaseUrl -cne (Get-AutoRunnerControlPlaneUrl)) { throw 'Faça uma nova matrícula na Central oficial antes de iniciar o agente.' }
+    $uri = [uri](Get-RemoteAgentWebSocketUrl)
     $backoff = 2
     $running = @{}
     while ($true) {
         $socket = $null
+        $receiveState = $null
         try {
             $socket = New-Object Net.WebSockets.ClientWebSocket
             $socket.Options.SetRequestHeader('Authorization', ('Agent ' + $identity.AgentId + '.' + $identity.Secret))
             $socket.Options.KeepAliveInterval = [TimeSpan]::FromSeconds(20)
-            $uri = New-Object Uri $identity.WsUrl
             $socket.ConnectAsync($uri, [Threading.CancellationToken]::None).GetAwaiter().GetResult()
+            $receiveState = New-AgentReceiveState
             $backoff = 2
             Send-AgentEnvelope $socket (New-AgentEnvelope 'hello' ([ordered]@{ version = (Get-AutoRunnerDisplayVersion).Replace(' ', '-'); channel = Get-AutoRunnerReleaseChannel; capabilities = Get-AgentCapabilities }))
             Send-AgentEnvelope $socket (New-AgentEnvelope 'inventory.snapshot' (Get-RemoteAgentInventory))
@@ -426,7 +423,7 @@ function Start-RemoteAgentLoop {
                     $lastHeartbeat = Get-Date
                 }
                 Complete-RunningAgentJobs -Socket $socket -Running $running
-                $msg = Receive-AgentEnvelope $socket 750
+                $msg = Receive-AgentEnvelope $socket $receiveState 750
                 if ($msg -and ([string]$msg.type).StartsWith('command.')) { Process-AgentCommand -Socket $socket -Message $msg -Running $running }
             }
         } catch {
@@ -434,6 +431,7 @@ function Start-RemoteAgentLoop {
             $backoff = [Math]::Min(60, $backoff * 2)
         } finally {
             if ($socket) { try { $socket.Dispose() } catch {} }
+            if ($receiveState) { $receiveState.Stream.Dispose() }
         }
     }
 }

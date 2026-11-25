@@ -1,7 +1,17 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
+  "buildCommand": "node deploy/scripts/prepare-vercel.ts",
   "fluid": true,
+  "regions": ["iad1"],
+  "redirects": [
+    {
+      "source": "/:path*",
+      "has": [{"type": "host", "value": "autorunner-control-plane.vercel.app"}],
+      "destination": "https://alpha-autorunner.vercel.app/:path*",
+      "permanent": true
+    }
+  ],
   "functions": {
     "api/rest.ts": {
       "maxDuration": 60,

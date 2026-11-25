@@ -51,7 +51,7 @@ if (organization?.id) {
     [organization.id, orgName, normalizeSlug(orgName)]
   );
 }
-console.log(JSON.stringify({ ok: true, userId, organizationId: organization?.id || null, email }));
+console.log(JSON.stringify({ ok: true, organizationCreated: Boolean(organization?.id) }));
 await pool.end();
 await authPoolEnd();
 

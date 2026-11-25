@@ -1,6 +1,8 @@
 const $=(q)=>document.querySelector(q);
 const $$=(q)=>[...document.querySelectorAll(q)];
-const state={me:null,summary:null,organizations:[],clients:[],machines:[],socket:null};
+const state={me:null,summary:null,organizations:[],clients:[],machines:[],socket:null,view:'dashboard',enrollmentToken:''};
+const statusNames={online:'Online',offline:'Offline',active:'Ativo',succeeded:'Concluído',failed:'Falhou',running:'Executando',queued:'Em fila',dispatched:'Enviado',accepted:'Aceito',cancelled:'Cancelado',expired:'Expirado',revoked:'Revogado',dead_letter:'Falha definitiva'};
+const number=new Intl.NumberFormat('pt-BR');
 const esc=(v)=>String(v??'').replace(/[&<>'"]/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c]));
 const toast=(message,ms=3500)=>{const el=$('#toast');el.textContent=message;el.classList.remove('hidden');clearTimeout(toast.timer);toast.timer=setTimeout(()=>el.classList.add('hidden'),ms);};
 
@@ -15,16 +17,28 @@ async function json(url,options={}){
 }
 async function gql(query,variables={}){const result=await json('/graphql',{method:'POST',body:JSON.stringify({query,variables})});if(result.errors?.length)throw new Error(result.errors[0].message);return result.data;}
 async function session(){try{const x=await json('/api/auth/get-session',{method:'GET'});return x?.user?x:null}catch{return null;}}
-function status(v){return `<span class="status ${esc(v)}">${esc(v||'n/d')}</span>`;}
-function table(headers,rows){if(!rows.length)return '<div class="empty">Nenhum registro.</div>';return `<div class="table-wrap"><table><thead><tr>${headers.map((h)=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;}
+function status(v){return `<span class="status ${esc(v)}">${esc(statusNames[v]||v||'Indisponível')}</span>`;}
+function table(headers,rows,{empty='Nenhum registro.',compact=false}={}){
+  if(!rows.length)return `<div class="empty">${esc(empty)}</div>`;
+  const columns=headers.map((header)=>`<th scope="col">${esc(header)}</th>`).join('');
+  return `<div class="table-wrap"><table class="${compact?'compact':''}"><thead><tr>${columns}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
+}
 function formatDate(value){if(!value)return '-';try{return new Date(value).toLocaleString('pt-BR');}catch{return String(value);}}
 
 async function login(event){event.preventDefault();$('#loginError').textContent='';try{await json('/api/auth/sign-in/email',{method:'POST',body:JSON.stringify({email:$('#email').value,password:$('#password').value})});await boot();}catch(error){$('#loginError').textContent=error.message;}}
 async function logout(){try{await json('/api/auth/sign-out',{method:'POST',body:'{}'});}catch{}location.reload();}
-function view(name){
-  $$('.view').forEach((x)=>x.classList.add('hidden'));$(`#${name}View`)?.classList.remove('hidden');$$('.nav').forEach((x)=>x.classList.toggle('active',x.dataset.view===name));
-  const map={dashboard:['Visão geral','Frota, backups e saúde operacional.'],clients:['Clientes','Organizações atendidas e máquinas vinculadas.'],machines:['Máquinas e jobs','Inventário recebido dos agentes.'],commands:['Comandos','Execuções remotas e seus resultados.'],enrollment:['Enrollment','Conecte uma instalação do AutoRunner ao Control Plane.'],webhooks:['Integrações','Webhooks e credenciais para outras aplicações.']};
+async function view(name){
+  state.view=name;
+  $$('.view').forEach((section)=>section.classList.toggle('hidden',section.id!==name+'View'));
+  $$('.nav').forEach((button)=>{
+    const current=button.dataset.view===name;
+    button.classList.toggle('active',current);
+    if(current)button.setAttribute('aria-current','page');else button.removeAttribute('aria-current');
+  });
+  const map={dashboard:['Visão geral','Estado da frota e falhas de backup.'],clients:['Clientes','Organizações atendidas e máquinas vinculadas.'],machines:['Máquinas','Consulte o inventário e os jobs de cada agente.'],commands:['Execuções','Acompanhe resultados de backup e comandos remotos.'],enrollment:['Matrículas','Vincule um AutoRunner ao cliente correto.'],webhooks:['Integrações','Gerencie webhooks e chaves de API.']};
   $('#title').textContent=map[name]?.[0]||name;$('#subtitle').textContent=map[name]?.[1]||'';
+  if(name==='commands')await loadCommands();
+  if(name==='webhooks')await loadIntegrations();
 }
 
 async function load(){
@@ -38,18 +52,40 @@ async function load(){
 }
 function render(){
   const s=state.summary||{};
-  $('#summary').innerHTML=[['Clientes',s.clients],['Máquinas',s.machines],['Agentes online',s.agentsOnline],['Jobs',s.jobs],['Falhas 24h',s.failures24h],['Comandos pendentes',s.pendingCommands],['Agentes offline',s.agentsOffline],['Organizações',s.organizations]].map(([name,value])=>`<div class="panel metric"><small>${esc(name)}</small><b>${esc(value??0)}</b></div>`).join('');
+  $('#summary').innerHTML=[
+    ['Agentes online',s.agentsOnline,(s.agentsOnline??0)>0?'online':''],
+    ['Falhas nas últimas 24 h',s.failures24h,(s.failures24h??0)>0?'alert':''],
+    ['Máquinas',s.machines,''],
+    ['Comandos pendentes',s.pendingCommands,''],
+    ['Agentes offline',s.agentsOffline,''],
+    ['Jobs',s.jobs,''],
+    ['Clientes',s.clients,''],
+    ['Organizações',s.organizations,''],
+  ].map(([name,value,tone])=>`<div class="panel metric ${tone}"><small>${esc(name)}</small><b>${number.format(value??0)}</b></div>`).join('');
   renderClients();renderMachines();
   const rows=state.machines.slice(0,10).map((m)=>`<tr class="clickable" data-machine="${m.id}"><td>${esc(m.displayName)}</td><td>${esc(m.hostname)}</td><td>${status(m.agent?.status||'offline')}</td><td>${m.sqlBackup?.present?'Sim':'Não'}</td><td>${m.jobs.length}</td></tr>`);
-  $('#dashboardMachines').innerHTML=table(['Máquina','Host','Agente','SQLBackup','Jobs'],rows);bindMachineRows();
+  $('#dashboardMachines').innerHTML=table(['Máquina','Host','Agente','SQLBackup','Jobs'],rows,{compact:true,empty:'Nenhuma máquina cadastrada. Use Matricular máquina para começar.'});
   const failures=state.machines.filter((m)=>m.lastExecution?.status==='failed').map((m)=>`<tr class="clickable" data-machine="${m.id}"><td>${esc(m.displayName)}</td><td>${status('failed')}</td><td>${esc(m.lastExecution?.summary||'Sem resumo')}</td></tr>`);
-  $('#failures').innerHTML=table(['Máquina','Status','Resumo'],failures.slice(0,20));bindMachineRows();
+  $('#failures').innerHTML=table(['Máquina','Status','Resumo'],failures.slice(0,20),{compact:true,empty:'Nenhuma falha na última execução das máquinas listadas.'});bindMachineRows();
 }
 function orgName(id){return state.organizations.find((x)=>x.id===id)?.name||id;}
 function clientName(id){return state.clients.find((x)=>x.id===id)?.name||id;}
 function renderClients(){const rows=state.clients.map((c)=>`<tr><td>${esc(orgName(c.organizationId))}</td><td>${esc(c.code||'')}</td><td>${esc(c.name)}</td><td>${status(c.status)}</td><td>${c.machinesTotal}</td><td>${c.agentsOnline}</td><td>${c.jobsTotal}</td><td><button class="small ghost copy" data-copy="${c.id}">ID</button></td></tr>`);$('#clientsTable').innerHTML=table(['Organização','Código','Cliente','Status','Máquinas','Online','Jobs',''],rows);$$('.copy').forEach((b)=>b.onclick=()=>navigator.clipboard.writeText(b.dataset.copy).then(()=>toast('ID copiado.')));}
-function renderMachines(){const rows=state.machines.map((m)=>`<tr class="clickable" data-machine="${m.id}"><td>${esc(clientName(m.clientId))}</td><td>${esc(m.displayName)}</td><td>${esc(m.hostname||'')}</td><td>${status(m.agent?.status||'offline')}</td><td>${esc(m.agent?.version||'')}</td><td>${m.sqlBackup?.present?esc(m.sqlBackup.appVersion||'Detectado'):'Não detectado'}</td><td>${m.jobs.length}</td><td>${m.lastExecution?status(m.lastExecution.status):'-'}</td></tr>`);$('#machinesTable').innerHTML=table(['Cliente','Máquina','Hostname','Agente','Versão','SQLBackup','Jobs','Último backup'],rows);bindMachineRows();}
-function bindMachineRows(){$$('[data-machine]').forEach((row)=>row.onclick=()=>openMachine(row.dataset.machine));}
+function renderMachines(){
+  const filter=$('#machineFilter').value.trim().toLocaleLowerCase('pt-BR');
+  const machines=state.machines.filter((machine)=>[machine.displayName,machine.hostname,clientName(machine.clientId)]
+    .some((value)=>String(value??'').toLocaleLowerCase('pt-BR').includes(filter)));
+  const rows=machines.map((m)=>`<tr class="clickable" data-machine="${esc(m.id)}"><td>${esc(clientName(m.clientId))}</td><td>${esc(m.displayName)}</td><td>${esc(m.hostname||'')}</td><td>${status(m.agent?.status||'offline')}</td><td>${esc(m.agent?.version||'')}</td><td>${m.sqlBackup?.present?esc(m.sqlBackup.appVersion||'Detectado'):'Não detectado'}</td><td>${m.jobs.length}</td><td>${m.lastExecution?status(m.lastExecution.status):'-'}</td></tr>`);
+  $('#machinesTable').innerHTML=table(['Cliente','Máquina','Host','Agente','Versão','SQLBackup','Jobs','Último backup'],rows,{empty:filter?'Nenhuma máquina corresponde ao filtro.':'Nenhuma máquina cadastrada.'});
+  bindMachineRows($('#machinesTable'));
+}
+function bindMachineRows(container=document){
+  container.querySelectorAll('[data-machine]').forEach((row)=>{
+    row.tabIndex=0;
+    row.onclick=()=>openMachine(row.dataset.machine);
+    row.onkeydown=(event)=>{if(event.key==='Enter'){event.preventDefault();row.click();}};
+  });
+}
 function populateSelectors(){
   const orgOptions=state.organizations.map((o)=>`<option value="${o.id}">${esc(o.name)}</option>`).join('');
   $('#enrollOrg').innerHTML=orgOptions;$('#integrationOrg').innerHTML=orgOptions;
@@ -66,7 +102,23 @@ async function command(url,payload){return json(url,{method:'POST',headers:{'Ide
 async function runJob(id,backupType){try{const r=await command(`/api/v1/jobs/${id}/executions`,{backupType});toast(`Comando ${r.commandId} enfileirado.`);$('#modal').classList.add('hidden');}catch(e){toast(e.message,6000);}}
 async function loadCommands(){try{const data=await gql(`query{executions(first:100){edges{node{id jobId machineId commandId source backupType status startedAt completedAt exitCode summary}}}}`);const rows=data.executions.edges.map(({node:e})=>`<tr><td>${esc(e.commandId||'-')}</td><td>${esc(e.backupType||'')}</td><td>${status(e.status)}</td><td>${esc(formatDate(e.startedAt))}</td><td>${esc(e.exitCode??'')}</td><td>${esc(e.summary||'')}</td></tr>`);$('#commandsTable').innerHTML=table(['Command','Tipo','Status','Início','Exit','Resumo'],rows);}catch(e){$('#commandsTable').innerHTML=`<div class="error">${esc(e.message)}</div>`;}}
 
-async function enrollment(event){event.preventDefault();try{const result=await json('/api/v1/agents/enrollments',{method:'POST',body:JSON.stringify({organizationId:$('#enrollOrg').value,clientId:$('#enrollClient').value,label:$('#enrollLabel').value,ttlSeconds:1800})});$('#enrollResult').textContent=`URL da Central: ${location.origin}\nToken: ${result.token}\n\nNo cliente: AutoRunner → Conectar à Central.\nCole esses dois valores.\n\nExpira: ${formatDate(result.expires_at||result.expiresAt)}`;toast('Token de enrollment criado.');}catch(error){toast(error.message,6000);}}
+async function enrollment(event){
+  event.preventDefault();
+  const button=event.currentTarget.querySelector('button');
+  button.disabled=true;
+  $('#copyEnrollment').classList.add('hidden');
+  state.enrollmentToken='';
+  try{
+    const result=await json('/api/v1/agents/enrollments',{method:'POST',body:JSON.stringify({organizationId:$('#enrollOrg').value,clientId:$('#enrollClient').value,label:$('#enrollLabel').value,ttlSeconds:1800})});
+    state.enrollmentToken=result.token;
+    $('#enrollResult').textContent=`${result.token}\n\nExpira em ${formatDate(result.expires_at||result.expiresAt)}`;
+    $('#copyEnrollment').classList.remove('hidden');
+    toast('Token de matrícula criado.');
+  }catch(error){
+    $('#enrollResult').textContent='Nenhum token disponível.';
+    toast(error.message,6000);
+  }finally{button.disabled=false;}
+}
 
 function formModal(title,html,onSubmit){
   $('#modalBody').innerHTML=`<h2>${esc(title)}</h2><form id="dynamicForm">${html}<div class="inline-actions"><button type="submit" class="primary">Salvar</button><button type="button" id="dynamicCancel" class="ghost">Cancelar</button></div></form>`;$('#modal').classList.remove('hidden');$('#dynamicCancel').onclick=()=>$('#modal').classList.add('hidden');$('#dynamicForm').onsubmit=async(event)=>{event.preventDefault();try{const close=await onSubmit(new FormData(event.currentTarget));if(close!==false)$('#modal').classList.add('hidden');await load();}catch(error){toast(error.message,6000);}};
@@ -91,13 +143,42 @@ async function loadIntegrations(){
 async function realtime(){
   try{
     const r=await json('/api/v1/realtime/token',{method:'POST',body:'{}'});const url=new URL(r.url,location.href);if(url.protocol==='ws:'&&location.protocol==='https:')url.protocol='wss:';url.searchParams.delete('token');const ws=new WebSocket(url,['autorunner-ui',`token.${r.token}`]);state.socket=ws;
-    ws.onopen=()=>{$('#connectionDot').classList.add('online');$('#connectionText').textContent='Realtime conectado';};
-    ws.onclose=()=>{$('#connectionDot').classList.remove('online');$('#connectionText').textContent='Reconectando...';if(state.socket===ws)setTimeout(realtime,3000);};
-    ws.onmessage=async(event)=>{try{const message=JSON.parse(event.data);if(message.type==='event'&&/^(agent\.|inventory\.|execution\.|command\.)/.test(message.payload?.event_type||''))await load();}catch{}};
+    ws.onclose=()=>{$('#connectionDot').classList.remove('online');$('#connectionText').textContent='Reconectando';if(state.socket===ws)setTimeout(realtime,3000);};
+    ws.onmessage=async(event)=>{
+      try{
+        const message=JSON.parse(event.data);
+        if(message.type==='welcome'){
+          $('#connectionDot').classList.add('online');
+          $('#connectionText').textContent='Ao vivo';
+          await load();
+        }else if(message.type==='event'&&/^(agent\.|inventory\.|execution\.|command\.)/.test(message.payload?.event_type||'')){
+          await load();
+          if(state.view==='commands')await loadCommands();
+        }
+      }catch{}
+    };
   }catch{setTimeout(realtime,5000);}
 }
 async function boot(){const s=await session();if(!s){$('#login').classList.remove('hidden');$('#app').classList.add('hidden');return;}state.me=s;$('#login').classList.add('hidden');$('#app').classList.remove('hidden');$('#userBadge').textContent=s.user.email||s.user.name;await load();realtime();}
 
-$('#loginForm').addEventListener('submit',login);$('#logout').onclick=logout;$('#refresh').onclick=()=>load().catch((e)=>toast(e.message));$('#modalClose').onclick=()=>$('#modal').classList.add('hidden');$('#modal').onclick=(e)=>{if(e.target===$('#modal'))$('#modal').classList.add('hidden');};$('#enrollForm').addEventListener('submit',enrollment);$('#enrollOrg').onchange=updateEnrollmentClients;$('#integrationOrg').onchange=()=>loadIntegrations();$('#newOrganization').onclick=openNewOrganization;$('#newClient').onclick=openNewClient;$('#newWebhook').onclick=openNewWebhook;$('#newApiKey').onclick=openNewApiKey;
-$$('.nav').forEach((button)=>button.onclick=async()=>{view(button.dataset.view);if(button.dataset.view==='commands')await loadCommands();if(button.dataset.view==='webhooks')await loadIntegrations();});
-boot();
+$('#loginForm').addEventListener('submit',login);
+$('#logout').onclick=logout;
+$('#refresh').onclick=async()=>{
+  const button=$('#refresh');
+  button.disabled=true;
+  try{await load();await view(state.view);}catch(error){toast(error.message,6000);}finally{button.disabled=false;}
+};
+$('#modalClose').onclick=()=>$('#modal').classList.add('hidden');
+$('#modal').onclick=(event)=>{if(event.target===$('#modal'))$('#modalClose').click();};
+document.addEventListener('keydown',(event)=>{if(event.key==='Escape'&&!$('#modal').classList.contains('hidden'))$('#modalClose').click();});
+$('#enrollForm').addEventListener('submit',enrollment);
+$('#enrollOrg').onchange=updateEnrollmentClients;
+$('#copyEnrollment').onclick=()=>navigator.clipboard.writeText(state.enrollmentToken).then(()=>toast('Token copiado.')).catch(()=>toast('Selecione e copie o token manualmente.'));
+$('#integrationOrg').onchange=loadIntegrations;
+$('#machineFilter').oninput=renderMachines;
+$('#newOrganization').onclick=openNewOrganization;
+$('#newClient').onclick=openNewClient;
+$('#newWebhook').onclick=openNewWebhook;
+$('#newApiKey').onclick=openNewApiKey;
+$$('.nav,[data-open-view]').forEach((button)=>button.onclick=()=>view(button.dataset.view||button.dataset.openView));
+boot().catch((error)=>toast(error.message,6000));

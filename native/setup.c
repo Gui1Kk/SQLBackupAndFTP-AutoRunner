@@ -74,6 +74,8 @@ __declspec(dllimport) NTSTATUS WINAPI BCryptGenRandom(HANDLE,BYTE*,DWORD,DWORD);
 
 static WCHAR g_self[32768],g_temp[32768],g_dir[32768],g_zip[32768],g_ps[32768],g_cmd[32768];
 static BYTE g_buffer[65536];
+static BOOL g_silent;
+static BOOL g_owns_temp;
 
 static unsigned int wlen(const WCHAR*s){unsigned int n=0;while(s&&s[n])n++;return n;}
 static int wcopy_s(WCHAR*d,DWORD cap,const WCHAR*s){unsigned int n=wlen(s);if(!d||!s||n>=cap)return 0;for(unsigned int i=0;i<=n;i++)d[i]=s[i];return 1;}
@@ -103,38 +105,41 @@ static int has_exact_arg(const WCHAR*command,const WCHAR*wanted){
 }
 static int bytes_equal(const BYTE*a,const BYTE*b,int n){for(int i=0;i<n;i++)if(a[i]!=b[i])return 0;return 1;}
 static int append_hex_s(WCHAR*d,DWORD cap,const BYTE*b,DWORD n){static const WCHAR h[]=L"0123456789abcdef";unsigned int a=wlen(d);if(!d||!b||a>=cap||n>(cap-a-1)/2)return 0;d+=a;for(DWORD i=0;i<n;i++){*d++=h[(b[i]>>4)&15];*d++=h[b[i]&15];}*d=0;return 1;}
-static void cleanup_temp(void){DeleteFileW(g_zip);RemoveDirectoryW(g_dir);}
-static void fail(DWORD code,LPCWSTR message){cleanup_temp();if(message)MessageBoxW(0,message,L"AutoRunner Setup",MB_OK|MB_ICONERROR);ExitProcess(code);}
+static void cleanup_temp(void){if(g_owns_temp){if(g_zip[0])DeleteFileW(g_zip);RemoveDirectoryW(g_dir);}}
+static void fail(DWORD code,LPCWSTR message){cleanup_temp();if(message&&!g_silent)MessageBoxW(0,message,L"AutoRunner Setup",MB_OK|MB_ICONERROR);ExitProcess(code);}
 static void append_cmd(LPCWSTR value){if(!wappend_s(g_cmd,32768,value))fail(29,L"O comando interno do instalador excedeu o limite seguro do Windows.");}
 
 void mainCRTStartup(void){
     WCHAR* self=g_self;WCHAR* temp=g_temp;WCHAR* dir=g_dir;WCHAR* zip=g_zip;WCHAR* ps=g_ps;WCHAR* cmd=g_cmd;
+    LPWSTR original=GetCommandLineW();
+    g_silent=has_exact_arg(original,L"/silent");
     DWORD selfLen=GetModuleFileNameW(0,self,32767);
     DWORD tempLen=GetEnvironmentVariableW(L"ProgramFiles",temp,32767);
-    if(!selfLen||selfLen>=32767||!tempLen||tempLen>=32767){MessageBoxW(0,L"Falha ao preparar o instalador.",L"AutoRunner Setup",MB_OK|MB_ICONERROR);ExitProcess(20);}
+    if(!selfLen||selfLen>=32767||!tempLen||tempLen>=32767)fail(20,L"Falha ao preparar o instalador.");
     {
         DWORD attrs=GetFileAttributesW(temp);
-        if(attrs==INVALID_FILE_ATTRIBUTES||!(attrs&FILE_ATTRIBUTE_DIRECTORY)||(attrs&FILE_ATTRIBUTE_REPARSE_POINT)){MessageBoxW(0,L"A pasta Program Files não passou na validação de segurança.",L"AutoRunner Setup",MB_OK|MB_ICONERROR);ExitProcess(28);}
+        if(attrs==INVALID_FILE_ATTRIBUTES||!(attrs&FILE_ATTRIBUTE_DIRECTORY)||(attrs&FILE_ATTRIBUTE_REPARSE_POINT))fail(28,L"A pasta Program Files não passou na validação de segurança.");
     }
 
     LPVOID securityDescriptor=0;
     if(!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)",SDDL_REVISION_1,&securityDescriptor,0)){
-        MessageBoxW(0,L"Não foi possível criar a ACL privada do instalador.",L"AutoRunner Setup",MB_OK|MB_ICONERROR);ExitProcess(28);
+        fail(28,L"Não foi possível criar a ACL privada do instalador.");
     }
     SECURITY_ATTRIBUTES securityAttributes={sizeof(SECURITY_ATTRIBUTES),securityDescriptor,0};
     BOOL created=0;
     for(DWORD attempt=0;attempt<32&&!created;attempt++){
         BYTE randomBytes[16];
         (void)attempt;
-        if(BCryptGenRandom(0,randomBytes,sizeof(randomBytes),BCRYPT_USE_SYSTEM_PREFERRED_RNG)<0){LocalFree(securityDescriptor);MessageBoxW(0,L"O gerador criptográfico do Windows falhou; a instalação foi cancelada com segurança.",L"AutoRunner Setup",MB_OK|MB_ICONERROR);ExitProcess(28);}
+        if(BCryptGenRandom(0,randomBytes,sizeof(randomBytes),BCRYPT_USE_SYSTEM_PREFERRED_RNG)<0){LocalFree(securityDescriptor);fail(28,L"O gerador criptográfico do Windows falhou; a instalação foi cancelada com segurança.");}
         /* The elevated bootstrap extracts directly under Program Files, whose parent
            ACL is not writable by the filtered interactive token. A private DACL on
            the random child then closes the replace/rename window that exists when
            an elevated payload is staged below the user's TEMP directory. */
-        if(!wcopy_s(dir,32768,temp)||!wappend_s(dir,32768,L"\\.AlphaAutoRunnerSetup-")||!append_hex_s(dir,32768,randomBytes,sizeof(randomBytes))){LocalFree(securityDescriptor);MessageBoxW(0,L"O caminho temporário é longo demais para uso seguro.",L"AutoRunner Setup",MB_OK|MB_ICONERROR);ExitProcess(28);}
+        if(!wcopy_s(dir,32768,temp)||!wappend_s(dir,32768,L"\\.AlphaAutoRunnerSetup-")||!append_hex_s(dir,32768,randomBytes,sizeof(randomBytes))){LocalFree(securityDescriptor);fail(28,L"O caminho temporário é longo demais para uso seguro.");}
         created=CreateDirectoryW(dir,&securityAttributes);
     }
-    if(!created){LocalFree(securityDescriptor);MessageBoxW(0,L"Não foi possível criar a pasta temporária privada do instalador.",L"AutoRunner Setup",MB_OK|MB_ICONERROR);ExitProcess(28);}
+    if(!created){LocalFree(securityDescriptor);fail(28,L"Não foi possível criar a pasta temporária privada do instalador.");}
+    g_owns_temp=1;
     if(!wcopy_s(zip,32768,dir)||!wappend_s(zip,32768,L"\\payload.zip")){LocalFree(securityDescriptor);fail(28,L"O caminho temporário do pacote é longo demais.");}
 
     HANDLE in=CreateFileW(self,GENERIC_READ,FILE_SHARE_READ,0,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,0);
@@ -165,11 +170,10 @@ void mainCRTStartup(void){
     SetEnvironmentVariableW(L"ALPHA_PAYLOAD_ZIP",zip);
     SetEnvironmentVariableW(L"ALPHA_PAYLOAD_DIR",dir);
     SetEnvironmentVariableW(L"ALPHA_SETUP_EXE",self);
-    LPWSTR original=GetCommandLineW();
     if(has_exact_arg(original,L"/uninstall"))SetEnvironmentVariableW(L"ALPHA_SETUP_MODE",L"Uninstall");
     else if(has_exact_arg(original,L"/repair"))SetEnvironmentVariableW(L"ALPHA_SETUP_MODE",L"Repair");
     else SetEnvironmentVariableW(L"ALPHA_SETUP_MODE",L"Auto");
-    SetEnvironmentVariableW(L"ALPHA_SETUP_SILENT",has_exact_arg(original,L"/silent")?L"1":L"0");
+    SetEnvironmentVariableW(L"ALPHA_SETUP_SILENT",g_silent?L"1":L"0");
     SetEnvironmentVariableW(L"ALPHA_SETUP_DESKTOP",has_exact_arg(original,L"/desktop")?L"1":L"0");
     SetEnvironmentVariableW(L"ALPHA_SETUP_LAUNCH",has_exact_arg(original,L"/nolaunch")?L"0":L"1");
     SetEnvironmentVariableW(L"ALPHA_SETUP_PRESERVE",has_exact_arg(original,L"/purgedata")?L"0":L"1");
@@ -179,7 +183,7 @@ void mainCRTStartup(void){
     DWORD systemLen=GetSystemDirectoryW(ps,32767);if(!systemLen||systemLen>=32767||!wappend_s(ps,32768,L"\\WindowsPowerShell\\v1.0\\powershell.exe"))fail(27,L"Não foi possível localizar o Windows PowerShell.");
     append_cmd(L"\"");append_cmd(ps);
     append_cmd(L"\" -NoProfile -STA -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -Command \"");
-    append_cmd(L"$ErrorActionPreference='Stop';$code=1;try{");
+    append_cmd(L"$ErrorActionPreference='Stop';$code=1;try{Import-Module (Join-Path $PSHOME 'Modules\\Microsoft.PowerShell.Utility\\Microsoft.PowerShell.Utility.psd1');");
     append_cmd(L"$root=[IO.Path]::GetFullPath($env:ALPHA_PAYLOAD_DIR).TrimEnd('\\');$prefix=$root+'\\';Add-Type -AssemblyName System.IO.Compression;Add-Type -AssemblyName System.IO.Compression.FileSystem;");
     append_cmd(L"$stream=[IO.File]::Open($env:ALPHA_PAYLOAD_ZIP,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read);try{$archive=[IO.Compression.ZipArchive]::new($stream,[IO.Compression.ZipArchiveMode]::Read,$false);try{$zipSeen=@{};$extract=New-Object System.Collections.Generic.List[object];foreach($entry in @($archive.Entries)){$name=([string]$entry.FullName).Replace('/','\\');if([string]::IsNullOrWhiteSpace($name)-or[string]::IsNullOrWhiteSpace([string]$entry.Name)-or$name.EndsWith('\\')){throw ('Entrada ZIP de diretório ou vazia recusada: '+$name)};if($name -match '^[\\/]' -or $name -match '^[A-Za-z]:' ){throw ('Caminho absoluto recusado no ZIP: '+$name)};$parts=$name.Split('\\');if($parts -contains '' -or $parts -contains '.' -or $parts -contains '..'){throw ('Componente inseguro no ZIP: '+$name)};foreach($part in $parts){if($part.EndsWith('.')-or$part.EndsWith(' ')-or$part.IndexOfAny([char[]]'<>:\"|?*')-ge 0){throw ('Nome Windows inválido no ZIP: '+$name)};$base=[IO.Path]::GetFileNameWithoutExtension($part);if($base -match '^(?i:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$'){throw ('Nome de dispositivo recusado no ZIP: '+$name)}};$key=$name.ToLowerInvariant();if($zipSeen.ContainsKey($key)){throw ('Entrada ZIP duplicada por caixa: '+$name)};$dest=[IO.Path]::GetFullPath((Join-Path $root $name));if(-not $dest.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)){throw ('Entrada ZIP escaparia da pasta privada: '+$name)};if(Test-Path -LiteralPath $dest){throw ('Destino ZIP já existe: '+$name)};$zipSeen[$key]=$true;$extract.Add([pscustomobject]@{Entry=$entry;Destination=$dest})};foreach($item in $extract){[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($item.Destination))|Out-Null;[IO.Compression.ZipFileExtensions]::ExtractToFile($item.Entry,$item.Destination,$false)}}finally{if($archive){$archive.Dispose()}}}finally{$stream.Dispose()};");
     append_cmd(L"Remove-Item -LiteralPath $env:ALPHA_PAYLOAD_ZIP -Force;");
@@ -188,9 +192,9 @@ void mainCRTStartup(void){
     append_cmd(L"foreach($line in @(Get-Content -LiteralPath $sum -Encoding UTF8)){if([string]::IsNullOrWhiteSpace($line)){continue};if($line -notmatch '^([A-Fa-f0-9]{64})\\s+\\*?(.+)$'){throw ('Linha de checksum inválida: '+$line)};$expected=$matches[1].ToUpperInvariant();$rel=$matches[2].Trim().Replace('/','\\');$parts=@($rel.Split('\\')|Where-Object{$_ -ne ''});if($rel -match '^[\\\\/]' -or $rel -match '^[A-Za-z]:' -or $parts -contains '..' -or [string]::IsNullOrWhiteSpace($rel)){throw ('Caminho inseguro no checksum: '+$rel)};if([IO.Path]::GetFileName($rel) -ieq 'SHA256SUMS.txt'){throw 'O checksum não pode declarar a si próprio.'};$key=$rel.ToLowerInvariant();if($seen.ContainsKey($key)){throw ('Caminho duplicado no checksum: '+$rel)};$full=[IO.Path]::GetFullPath((Join-Path $root $rel));if(-not($full.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase))){throw ('Arquivo fora do pacote: '+$rel)};if(-not(Test-Path -LiteralPath $full -PathType Leaf)){throw ('Arquivo ausente no pacote: '+$rel)};if((Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash -ne $expected){throw ('Hash divergente no pacote: '+$rel)};$seen[$key]=$true};");
     append_cmd(L"$files=@(Get-ChildItem -LiteralPath $root -Recurse -File -Force|Where-Object{$_.FullName -ine $sum});if($files.Count -ne $seen.Count){throw 'Quantidade de arquivos do pacote diverge do checksum.'};foreach($file in $files){$rel=$file.FullName.Substring($prefix.Length).ToLowerInvariant();if(-not $seen.ContainsKey($rel)){throw ('Arquivo não declarado no checksum: '+$rel)}};");
     append_cmd(L"$check=& (Join-Path $root 'scripts\\Setup-Wizard.ps1') -PayloadRoot $root -InstallerPath $env:ALPHA_SETUP_EXE -Mode $env:ALPHA_SETUP_MODE -Silent:($env:ALPHA_SETUP_SILENT-eq'1') -DesktopShortcut:($env:ALPHA_SETUP_DESKTOP-eq'1') -LaunchAfterInstall:($env:ALPHA_SETUP_LAUNCH-eq'1') -PreserveData:($env:ALPHA_SETUP_PRESERVE-eq'1') -Deferred:($env:ALPHA_SETUP_DEFERRED-eq'1') -DoNotShowTutorial:($env:ALPHA_SETUP_NOTUTORIAL-eq'1');$code=if($null-ne$LASTEXITCODE){$LASTEXITCODE}elseif($?){0}else{1}");
-    append_cmd(L"}catch{Add-Type -AssemblyName System.Windows.Forms;[Windows.Forms.MessageBox]::Show($_.Exception.Message,'AutoRunner Setup','OK','Error')|Out-Null;$code=1}finally{Remove-Item -LiteralPath $env:ALPHA_PAYLOAD_ZIP -Force -ErrorAction SilentlyContinue;Get-ChildItem -LiteralPath $env:ALPHA_PAYLOAD_DIR -Force -ErrorAction SilentlyContinue|Remove-Item -Recurse -Force -ErrorAction SilentlyContinue;Remove-Item -LiteralPath $env:ALPHA_PAYLOAD_DIR -Force -ErrorAction SilentlyContinue};exit $code\"");
+    append_cmd(L"}catch{if($env:ALPHA_SETUP_SILENT-eq'1'){[Console]::Error.WriteLine($_.Exception.Message)}else{Add-Type -AssemblyName System.Windows.Forms;[Windows.Forms.MessageBox]::Show($_.Exception.Message,'AutoRunner Setup','OK','Error')|Out-Null};$code=1}finally{Remove-Item -LiteralPath $env:ALPHA_PAYLOAD_ZIP -Force -ErrorAction SilentlyContinue;Get-ChildItem -LiteralPath $env:ALPHA_PAYLOAD_DIR -Force -ErrorAction SilentlyContinue|Remove-Item -Recurse -Force -ErrorAction SilentlyContinue;Remove-Item -LiteralPath $env:ALPHA_PAYLOAD_DIR -Force -ErrorAction SilentlyContinue};exit $code\"");
 
     STARTUPINFOW si={0};PROCESS_INFORMATION pi={0};si.cb=sizeof(si);si.dwFlags=STARTF_USESHOWWINDOW;si.wShowWindow=SW_HIDE;
-    if(!CreateProcessW(0,cmd,0,0,0,CREATE_NO_WINDOW,0,0,&si,&pi))fail(27,L"Não foi possível iniciar o instalador PowerShell.");
+    if(!CreateProcessW(0,cmd,0,0,0,CREATE_NO_WINDOW,0,temp,&si,&pi))fail(27,L"Não foi possível iniciar o instalador PowerShell.");
     WaitForSingleObject(pi.hProcess,INFINITE);DWORD code=1;GetExitCodeProcess(pi.hProcess,&code);CloseHandle(pi.hThread);CloseHandle(pi.hProcess);cleanup_temp();ExitProcess(code);
 }

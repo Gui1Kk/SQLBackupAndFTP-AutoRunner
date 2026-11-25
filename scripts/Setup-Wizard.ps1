@@ -435,7 +435,10 @@ function Uninstall-Application([bool]$KeepData){
     # uma falha de ACL/arquivo em uso não transforma uma instalação ainda existente
     # em uma instalação órfã e invisível em Aplicativos Instalados.
     $uninstaller=if($destination){Join-Path $destination 'scripts\Uninstall-SQLBackupAndFTP-Auto.ps1'}else{$null}
-    if($uninstaller -and (Test-Path -LiteralPath $uninstaller)){
+    $automationTask=Get-ScheduledTask -TaskName 'SQLBackupAndFTP AutoRunner' -TaskPath '\SQLBackupAndFTPAuto\' -ErrorAction SilentlyContinue
+    $hasAutomation=(Test-Path -LiteralPath (Join-Path $supportDir 'config.json')) -or $null -ne $automationTask
+    if($hasAutomation){
+        if(-not $uninstaller -or -not (Test-Path -LiteralPath $uninstaller -PathType Leaf)){throw 'Desinstalador da automação ausente. Repare o AutoRunner antes de desinstalar.'}
         $args=@('-NoProfile','-ExecutionPolicy','Bypass','-File',$uninstaller,'-SupportDir',$supportDir,'-Quiet')
         if($KeepData){$args+='-KeepDiagnostics'}
         $process=Start-Process -FilePath (Get-AutoRunnerWindowsPowerShellPath) -ArgumentList (Join-AutoRunnerProcessArguments -Arguments $args) -Wait -PassThru -WindowStyle Hidden
@@ -544,7 +547,7 @@ if($maintenanceRoot -and $InstallerPath){
             if(-not $LaunchAfterInstall){$deferredArgs+='/nolaunch'}
             if(-not $PreserveData){$deferredArgs+='/purgedata'}
             if($DoNotShowTutorial){$deferredArgs+='/notutorial'}
-            Start-Process -FilePath $deferredSetup -ArgumentList (Join-AutoRunnerProcessArguments -Arguments $deferredArgs) -ErrorAction Stop|Out-Null
+            Start-Process -FilePath $deferredSetup -ArgumentList (Join-AutoRunnerProcessArguments -Arguments $deferredArgs) -WorkingDirectory $env:ProgramFiles -ErrorAction Stop|Out-Null
         }catch{
             try{Remove-SetupTemporaryDirectorySafe -Path $deferredDirectory -AllowedPrefixes @('AlphaAutoRunner-Maintenance-')}catch{}
             throw
@@ -848,7 +851,7 @@ $optionsLayout=New-Object Windows.Forms.TableLayoutPanel;$optionsLayout.Dock='Fi
 $optionsTitle=New-Object Windows.Forms.Label;$optionsTitle.Text='Opções';$optionsTitle.Dock='Fill';$optionsTitle.ForeColor=$setupMuted;$optionsTitle.Font=New-Object Drawing.Font('Segoe UI Semibold',8.5);$optionsTitle.TextAlign='MiddleLeft';$optionsTitle.Margin=0
 [void]$optionsLayout.Controls.Add($optionsTitle,0,0);$optionsLayout.SetColumnSpan($optionsTitle,2)
 $desktop=New-Object Windows.Forms.CheckBox;$desktop.Text='Criar atalho na Área de Trabalho';$desktop.Dock='Fill';$desktop.AutoEllipsis=$true;$desktop.Margin=New-Object Windows.Forms.Padding(0,0,8,0);$desktop.Checked=if($installedApp.Installed){try{[bool](Get-ItemPropertyValue -LiteralPath $machineKey -Name DesktopShortcut -ErrorAction Stop)}catch{$false}}else{$true}
-$launch=New-Object Windows.Forms.CheckBox;$launch.Text='Executar ao concluir';$launch.Dock='Fill';$launch.AutoEllipsis=$true;$launch.Margin=0;$launch.Checked=$true
+$launch=New-Object Windows.Forms.CheckBox;$launch.Text='Abrir o AutoRunner ao concluir';$launch.Dock='Fill';$launch.AutoEllipsis=$true;$launch.Margin=0;$launch.Checked=$true
 $userSettings=Get-AutoRunnerUserSettings
 $tutorial=New-Object Windows.Forms.CheckBox;$tutorial.Text='Mostrar tutorial na primeira abertura';$tutorial.Dock='Fill';$tutorial.AutoEllipsis=$true;$tutorial.Margin=New-Object Windows.Forms.Padding(0,0,8,0);$tutorial.Checked=(-not [bool]$userSettings.TutorialDoNotShowAgain)
 $keep=New-Object Windows.Forms.CheckBox;$keep.Text='Exportar diagnóstico ao desinstalar';$keep.Dock='Fill';$keep.AutoEllipsis=$true;$keep.Margin=0;$keep.Checked=$true
@@ -908,7 +911,30 @@ $installBtn.Add_Click({
             $continue=[Windows.Forms.MessageBox]::Show('O SQLBackupAndFTP ainda não foi localizado. O aplicativo pode ser instalado, mas a automação só poderá ser configurada depois da localização. Continuar?','SQLBackupAndFTP não localizado','YesNo','Warning')
             if($continue -ne 'Yes'){return}
         }
-        $form.Enabled=$false;$progress.Visible=$true;$statusDot.ForeColor=$setupBlue;$lblStatus.Text='Instalando e protegendo os arquivos. Aguarde...';$selected=if($installedApp.Installed){'Repair'}else{'Install'};$script:SetupPostInstallWarning='';Invoke-SelectedMode $selected $txtPath.Text $desktop.Checked $launch.Checked (-not $tutorial.Checked) $keep.Checked;$script:SetupOperationSucceeded=$true;$progress.Visible=$false;if($script:SetupPostInstallWarning){$statusDot.ForeColor=[Drawing.Color]::FromArgb(220,145,20);$lblStatus.Text='Instalação concluída, mas a abertura precisa de atenção.';[Windows.Forms.MessageBox]::Show($script:SetupPostInstallWarning,'AutoRunner instalado com aviso','OK','Warning')|Out-Null}else{$statusDot.ForeColor=[Drawing.Color]::FromArgb(22,153,99);$lblStatus.Text='Instalação concluída com sucesso.';[Windows.Forms.MessageBox]::Show('Instalação concluída e a interface foi iniciada com sucesso.','AutoRunner','OK','Information')|Out-Null};$form.Close()
+        $form.Enabled=$false
+        $progress.Visible=$true
+        $statusDot.ForeColor=$setupBlue
+        $lblStatus.Text='Instalando e protegendo os arquivos. Aguarde...'
+        $selected=if($installedApp.Installed){'Repair'}else{'Install'}
+        $script:SetupPostInstallWarning=''
+        Invoke-SelectedMode $selected $txtPath.Text $desktop.Checked $launch.Checked (-not $tutorial.Checked) $keep.Checked
+        $script:SetupOperationSucceeded=$true
+        $progress.Visible=$false
+        $nextStep='No topo do painel do AutoRunner, use “Instalar automação” ou “Reconfigurar automação” para escolher os jobs.'
+        $paragraphBreak=[Environment]::NewLine*2
+        if($script:SetupPostInstallWarning){
+            $statusDot.ForeColor=[Drawing.Color]::FromArgb(220,145,20)
+            $lblStatus.Text='Instalação concluída, mas a abertura precisa de atenção.'
+            $message=$script:SetupPostInstallWarning+$paragraphBreak+'Abra o SQLBackupAndFTP AutoRunner pelo menu Iniciar. '+$nextStep
+            [Windows.Forms.MessageBox]::Show($message,'AutoRunner instalado com aviso','OK','Warning')|Out-Null
+        }else{
+            $statusDot.ForeColor=[Drawing.Color]::FromArgb(22,153,99)
+            $lblStatus.Text='Instalação concluída com sucesso.'
+            $message='Instalação concluída.'+$paragraphBreak
+            if(-not $launch.Checked){$message+='Abra o SQLBackupAndFTP AutoRunner pelo menu Iniciar. '}
+            [Windows.Forms.MessageBox]::Show(($message+$nextStep),'AutoRunner','OK','Information')|Out-Null
+        }
+        $form.Close()
     }
     catch{$form.Enabled=$true;$progress.Visible=$false;$statusDot.ForeColor=[Drawing.Color]::FromArgb(204,62,68);$lblStatus.Text='A instalação falhou. Consulte a mensagem e o log para detalhes.';[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Falha na instalação','OK','Error')|Out-Null}
 })

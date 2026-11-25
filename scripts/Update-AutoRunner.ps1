@@ -36,24 +36,8 @@ foreach($url in @($setupUrl,$sumUrl)){
     if($uri.Scheme -ne 'https' -or $uri.Host -ine 'github.com' -or -not $uri.AbsolutePath.StartsWith('/'+$repo+'/releases/download/',[StringComparison]::OrdinalIgnoreCase)){throw "URL de asset recusada: $url"}
 }
 
-# Never place an elevated update payload below the interactive user's writable
-# TEMP tree. A low-privilege process could otherwise rename/replace the child via
-# permissions on its parent between validation and execution. The operational
-# ProgramData root is already protected and is normalized again before use.
-$supportRoot=Get-AutoRunnerDefaultSupportDir
-if(-not(Test-AutoRunnerSupportPath -Path $supportRoot)){throw "Diretório de suporte inválido para atualização: $supportRoot"}
-[void](Protect-AutoRunnerDirectory -Path $supportRoot)
-if(Test-AutoRunnerPathHasReparsePoint -Path $supportRoot -StopAtPath ([IO.Path]::GetPathRoot($supportRoot))){throw "Diretório de suporte contém junction ou link simbólico: $supportRoot"}
-$work=Join-Path $supportRoot ('.update-'+[Guid]::NewGuid().ToString('N'))
-$security=New-Object Security.AccessControl.DirectorySecurity
-$security.SetAccessRuleProtection($true,$false)
-$inherit=[Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit
-foreach($sidText in @('S-1-5-18','S-1-5-32-544')){
-    $sid=New-Object Security.Principal.SecurityIdentifier($sidText)
-    $rule=New-Object Security.AccessControl.FileSystemAccessRule($sid,[Security.AccessControl.FileSystemRights]::FullControl,$inherit,[Security.AccessControl.PropagationFlags]::None,[Security.AccessControl.AccessControlType]::Allow)
-    [void]$security.AddAccessRule($rule)
-}
-[IO.Directory]::CreateDirectory($work,$security)|Out-Null
+# A pasta pai também precisa ser protegida contra substituição durante a atualização.
+$work=New-AutoRunnerPrivilegedScratchDirectory -Prefix 'AlphaAutoRunner-Update-'
 $setupPath=Join-Path $work $setupName
 $sumPath=Join-Path $work 'SHA256SUMS.txt'
 try{
@@ -86,5 +70,5 @@ try{
     exit $code
 }
 finally{
-    try{Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue}catch{}
+    try{Remove-AutoRunnerPrivilegedScratchDirectory -Path $work -AllowedPrefixes @('AlphaAutoRunner-Update-')}catch{Write-Warning $_.Exception.Message}
 }
