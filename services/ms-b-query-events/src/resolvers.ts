@@ -1,6 +1,6 @@
 import { GraphQLScalarType, Kind } from 'graphql';
 import { many, one } from '../../shared/src/db.ts';
-import { getPrincipal, resolveOrganizationScope } from '../../shared/src/authz.ts';
+import { requirePrincipal, resolveOrganizationScope } from '../../shared/src/authz.ts';
 import { DomainError } from '../../shared/src/problem.ts';
 import { decodeCursor, encodeCursor } from '../../shared/src/pagination.ts';
 import { listen } from '../../shared/src/events.ts';
@@ -80,10 +80,6 @@ const DateTime = new GraphQLScalarType({
 });
 
 async function principal(ctx, permission, orgId = null) {
-  const p = ctx.principal || await getPrincipal({ headers: ctx.request.headers });
-  if (!p) throw new DomainError('UNAUTHENTICATED', 'Autenticação obrigatória.', 401);
-  // Reuse REST authorization by comparing a virtual request only when necessary.
-  const { requirePrincipal } = await import('../../shared/src/authz.ts');
   return requirePrincipal({ headers: ctx.request.headers }, permission, orgId);
 }
 
@@ -91,13 +87,16 @@ function clampFirst(value, max = 250) { return Math.max(1, Math.min(Number(value
 function timeCursor(after) {
   if (!after) return null;
   const parsed = decodeCursor(after);
-  if (!parsed?.ts || !parsed?.id) throw new DomainError('CURSOR_INVALID', 'Cursor inválido.', 400);
+  if (!parsed?.createdAt || !parsed?.id) throw new DomainError('CURSOR_INVALID', 'Cursor inválido.', 400);
   return parsed;
 }
 function connection(rows, first) {
   const hasNextPage = rows.length > first;
   const slice = rows.slice(0, first);
-  const edges = slice.map((row) => ({ cursor: encodeCursor({ ts: row.created_at || row.started_at, id: row.id }), node: mapRow(row) }));
+  const edges = slice.map((row) => ({
+    cursor: encodeCursor({ createdAt: row.cursor_timestamp ?? row.cursorTimestamp, id: row.id }),
+    node: mapRow(row),
+  }));
   return { edges, pageInfo: { hasNextPage, endCursor: edges.at(-1)?.cursor || null } };
 }
 function mapRow(r) {
@@ -150,30 +149,30 @@ export const resolvers = {
     organizations: async (_r, _a, ctx) => { const p = await principal(ctx, 'clients:read'); if (p.role !== 'platform_owner') return (await many(`select * from ar_organizations where id=$1`, [p.organizationId])).map(mapRow); return (await many(`select * from ar_organizations order by name`)).map(mapRow); },
     clients: async (_r, { organizationId, first, after }, ctx) => {
       const p = await principal(ctx, 'clients:read'); const org = await resolveOrganizationScope(p, organizationId || null); const n = clampFirst(first); const c = timeCursor(after);
-      const rows = await many(`select c.*,count(distinct m.id)::int machines_total,count(distinct j.id) filter(where j.active)::int jobs_total,count(distinct a.id) filter(where a.status='online')::int agents_online
+      const rows = await many(`select c.*,c.created_at::text cursor_timestamp,count(distinct m.id)::int machines_total,count(distinct j.id) filter(where j.active)::int jobs_total,count(distinct a.id) filter(where a.status='online')::int agents_online
         from ar_clients c left join ar_machines m on m.client_id=c.id left join ar_agents a on a.machine_id=m.id left join ar_jobs j on j.machine_id=m.id
-        where ($1::uuid is null or c.organization_id=$1) and ($2::timestamptz is null or (c.created_at,c.id)<($2,$3::uuid)) group by c.id order by c.created_at desc,c.id desc limit $4`, [org, c?.ts || null, c?.id || null, n + 1]);
+        where ($1::uuid is null or c.organization_id=$1) and ($2::timestamptz is null or (c.created_at,c.id)<($2,$3::uuid)) group by c.id order by c.created_at desc,c.id desc limit $4`, [org, c?.createdAt || null, c?.id || null, n + 1]);
       return connection(rows, n);
     },
     client: async (_r, { id }, ctx) => { const row = await one(`select * from ar_clients where id=$1`, [id]); if (!row) return null; await principal(ctx, 'clients:read', row.organization_id); return mapRow(row); },
     machines: async (_r, { clientId, organizationId, first, after }, ctx) => {
       const p = await principal(ctx, 'machines:read'); const org = await resolveOrganizationScope(p, organizationId || null); const n = clampFirst(first); const c = timeCursor(after);
-      const rows = await many(`select m.*,c.organization_id from ar_machines m join ar_clients c on c.id=m.client_id where ($1::uuid is null or c.organization_id=$1) and ($2::uuid is null or m.client_id=$2) and ($3::timestamptz is null or (m.created_at,m.id)<($3,$4::uuid)) order by m.created_at desc,m.id desc limit $5`, [org, clientId || null, c?.ts || null, c?.id || null, n + 1]);
+      const rows = await many(`select m.*,m.created_at::text cursor_timestamp,c.organization_id from ar_machines m join ar_clients c on c.id=m.client_id where ($1::uuid is null or c.organization_id=$1) and ($2::uuid is null or m.client_id=$2) and ($3::timestamptz is null or (m.created_at,m.id)<($3,$4::uuid)) order by m.created_at desc,m.id desc limit $5`, [org, clientId || null, c?.createdAt || null, c?.id || null, n + 1]);
       const hydrated = await Promise.all(rows.map(hydrateMachine));
-      return connection(hydrated.map((x) => ({ ...x, created_at: x.createdAt, id: x.id })), n);
+      return connection(hydrated, n);
     },
     machine: async (_r, { id }, ctx) => { const row = await one(`select m.*,c.organization_id from ar_machines m join ar_clients c on c.id=m.client_id where m.id=$1`, [id]); if (!row) return null; await principal(ctx, 'machines:read', row.organization_id); return hydrateMachine(row); },
     job: async (_r, { id }, ctx) => { const row = await one(`select j.*,c.organization_id from ar_jobs j join ar_machines m on m.id=j.machine_id join ar_clients c on c.id=m.client_id where j.id=$1`, [id]); if (!row) return null; await principal(ctx, 'jobs:read', row.organization_id); return mapRow(row); },
     executions: async (_r, { machineId, jobId, first, after }, ctx) => {
       const org = machineId ? (await organizationForMachine(machineId))?.organization_id : jobId ? (await organizationForJob(jobId))?.organization_id : null;
       const p = await principal(ctx, 'executions:read', org || null); const scoped = await resolveOrganizationScope(p, org || null); const n = clampFirst(first, 500); const c = timeCursor(after);
-      const rows = await many(`select e.* from ar_executions e join ar_machines m on m.id=e.machine_id join ar_clients cl on cl.id=m.client_id where ($1::uuid is null or cl.organization_id=$1) and ($2::uuid is null or e.machine_id=$2) and ($3::uuid is null or e.job_id=$3) and ($4::timestamptz is null or (e.started_at,e.id)<($4,$5::uuid)) order by e.started_at desc,e.id desc limit $6`, [scoped, machineId || null, jobId || null, c?.ts || null, c?.id || null, n + 1]);
+      const rows = await many(`select e.*,e.started_at::text cursor_timestamp from ar_executions e join ar_machines m on m.id=e.machine_id join ar_clients cl on cl.id=m.client_id where ($1::uuid is null or cl.organization_id=$1) and ($2::uuid is null or e.machine_id=$2) and ($3::uuid is null or e.job_id=$3) and ($4::timestamptz is null or (e.started_at,e.id)<($4,$5::uuid)) order by e.started_at desc,e.id desc limit $6`, [scoped, machineId || null, jobId || null, c?.createdAt || null, c?.id || null, n + 1]);
       return connection(rows, n);
     },
     command: async (_r, { id }, ctx) => { const row = await one(`select * from ar_commands where id=$1`, [id]); if (!row) return null; await principal(ctx, 'executions:read', row.organization_id); return mapRow(row); },
     audit: async (_r, { organizationId, first, after }, ctx) => {
       const p = await principal(ctx, 'audit:read'); const org = await resolveOrganizationScope(p, organizationId || null); const n = clampFirst(first, 500); const c = timeCursor(after);
-      const rows = await many(`select * from ar_audit_events where ($1::uuid is null or organization_id=$1) and ($2::timestamptz is null or (created_at,id)<($2,$3::uuid)) order by created_at desc,id desc limit $4`, [org, c?.ts || null, c?.id || null, n + 1]);
+      const rows = await many(`select *,created_at::text cursor_timestamp from ar_audit_events where ($1::uuid is null or organization_id=$1) and ($2::timestamptz is null or (created_at,id)<($2,$3::uuid)) order by created_at desc,id desc limit $4`, [org, c?.createdAt || null, c?.id || null, n + 1]);
       return connection(rows, n);
     },
   },
