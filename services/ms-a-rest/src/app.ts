@@ -42,7 +42,11 @@ export async function buildRestApp() {
     const init={method:request.method,headers};
     if(request.body!==undefined && !['GET','HEAD'].includes(request.method)){init.body=JSON.stringify(request.body);if(!headers.get('content-type'))headers.set('content-type','application/json');}
     const response=await auth.handler(new Request(url,init));
-    reply.status(response.status);response.headers.forEach((v,k)=>reply.header(k,v));
+    reply.status(response.status);
+    response.headers.forEach((value, key) => {
+      if (key !== 'set-cookie') reply.header(key, value);
+    });
+    for (const cookie of response.headers.getSetCookie()) reply.header('set-cookie', cookie);
     const text=response.body?await response.text():'';return text?reply.send(text):reply.send();
   }});
 
