@@ -1,6 +1,6 @@
 ﻿Set-StrictMode -Version 2.0
 
-$script:AutoRunnerVersion = '3.0.1'
+$script:AutoRunnerVersion = '3.0.2'
 $script:AutoRunnerReleaseChannel = 'Stable'
 $script:ConfigSchemaVersion = 6
 $script:DefaultSupportDir = Join-Path $env:ProgramData 'SQLBackupAndFTPAuto'

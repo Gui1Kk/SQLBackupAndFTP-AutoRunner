@@ -19,5 +19,5 @@ jobs:
           python tests\V230-Regression-QA.py
           python tests\V235-Regression-QA.py
           python build\Build-Release.py --root . --output dist
-          python tests\Setup-Installer-QA.py dist\SQLBackupAndFTP-AutoRunner-Setup-v3.0.1.exe
-          python tests\Source-Package-QA.py dist\SQLBackupAndFTP-AutoRunner-v3.0.1-Source.zip dist\SQLBackupAndFTP-AutoRunner-v3.0.1-Source.zip.sha256.txt
+          python tests\Setup-Installer-QA.py dist\SQLBackupAndFTP-AutoRunner-Setup-v3.0.2.exe
+          python tests\Source-Package-QA.py dist\SQLBackupAndFTP-AutoRunner-v3.0.2-Source.zip dist\SQLBackupAndFTP-AutoRunner-v3.0.2-Source.zip.sha256.txt

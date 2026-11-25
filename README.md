@@ -6,11 +6,19 @@
   <img alt="Windows Agent" src="https://img.shields.io/badge/Agent-Windows%20x64-0078D4">
   <img alt="Control Plane" src="https://img.shields.io/badge/Control%20Plane-Docker-2496ED">
   <img alt="Node" src="https://img.shields.io/badge/Node-24%20LTS-339933">
-  <img alt="Version" src="https://img.shields.io/badge/version-3.0.1-1F6FEB">
+  <img alt="Version" src="https://img.shields.io/badge/version-3.0.2-1F6FEB">
 </p>
 
+## Instalar no Windows
+
+Baixe o [instalador 3.0.2 para Windows x64](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/download/v3.0.2/SQLBackupAndFTP-AutoRunner-Setup-v3.0.2.exe) ou consulte os pacotes e checksums na [relação de releases](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/latest).
+
+1. Execute o instalador e abra o AutoRunner.
+2. Use **Instalar automação** para selecionar os jobs existentes do SQLBackupAndFTP que devem rodar na inicialização do Windows.
+3. Para monitorar uma máquina na [Central AutoRunner](https://alpha-autorunner.vercel.app), gere um token em **Matrículas** e use **Conectar à Central** no aplicativo Windows.
+
 > [!IMPORTANT]
-> **3.0.1 é a linha Stable.** Ela incorpora as correções encontradas na homologação real da 3.0.0-RC. Os gates automatizados continuam obrigatórios e cada ambiente deve validar instalação, boot, backup e restauração reais antes de uso crítico.
+> O instalador distribuído nesta release não tem assinatura Authenticode. Em cada ambiente, valide instalação, reinicialização, backup no destino e restauração antes de uso crítico.
 
 ## O que é a 3.0
 
@@ -40,19 +48,19 @@ REST   GraphQL   WSS
 
 PostgreSQL é a fonte de verdade de comandos, inventário, auditoria e outbox. A entrega ao agente é assíncrona e tolera reconexão.
 
-## Artefatos 3.0.1
+## Artefatos 3.0.2
 
-- `SQLBackupAndFTP-AutoRunner-Setup-v3.0.1.exe`: instalação/update/reparo do aplicativo Windows.
-- `SQLBackupAndFTP-AutoRunner-v3.0.1-Portable.zip`: execução portátil.
-- `SQLBackupAndFTP-AutoRunner-v3.0.1-Source.zip`: fonte auditável completa.
-- `SQLBackupAndFTP-AutoRunner-v3.0.1-ControlPlane.zip`: pacote focado no deploy Docker da central.
-- `SQLBackupAndFTP-AutoRunner-v3.0.1-QA-Evidence.zip`: relatórios e evidências automatizadas.
+- `SQLBackupAndFTP-AutoRunner-Setup-v3.0.2.exe` para instalação, atualização e reparo no Windows x64.
+- `SQLBackupAndFTP-AutoRunner-v3.0.2-Portable.zip` para uso portátil.
+- `SQLBackupAndFTP-AutoRunner-v3.0.2-Source.zip` com o código-fonte empacotado.
+- `SQLBackupAndFTP-AutoRunner-v3.0.2-ControlPlane.zip` para deploy independente com Docker.
+- `SHA256SUMS.txt` para conferir o arquivo baixado antes de executá-lo.
 
 ## Control Plane
 
 ### MS-A: REST / OpenAPI / Better Auth
 
-Responsável por autenticação, RBAC, organizações, clientes, máquinas, enrollment, inventário, comandos, execuções, webhooks, API keys e tokens de realtime. Swagger/OpenAPI fica em `/docs`.
+Responsável por autenticação, RBAC, organizações, clientes, máquinas, matrícula, inventário, comandos, execuções, webhooks, chaves de API e tokens de tempo real. O contrato OpenAPI está em `/docs/json` e a referência Scalar em `/documentacaoapi`.
 
 ### MS-B: GraphQL / Webhooks
 
@@ -64,7 +72,13 @@ Gateway realtime. Agentes abrem conexão WSS de saída. Comandos duráveis podem
 
 ## Aplicativo central
 
-O dashboard web está em `apps/central-web`. É servido pela Vercel em produção e pelo Caddy no deploy com Docker. Inclui login, resumo da frota, organizações, clientes, máquinas, jobs, execução remota, histórico, matrícula, webhooks, chaves de API e atualizações em tempo real.
+O painel web está em `apps/central-web`. É servido pela Vercel em produção e pelo Caddy no deploy com Docker.
+
+- **Clientes, Máquinas e Execuções** têm busca e ordenação pelos cabeçalhos das tabelas. O painel também tem modo escuro e atualizações em tempo real.
+- **Organizações, Clientes e Máquinas** podem ser editados ou excluídos conforme as permissões da conta. A Central bloqueia a exclusão de organizações com clientes e de clientes com máquinas. A exclusão de uma máquina revoga seu agente e remove o inventário e o histórico associados.
+- **Integrações** permite renomear, renovar e remover webhooks e chaves de API, além de revogar chaves. A renovação troca o segredo. O painel exibe o novo valor uma vez.
+
+Consulte a [documentação da API em Scalar](https://alpha-autorunner.vercel.app/documentacaoapi) e o [guia de integrações e webhooks](https://alpha-autorunner.vercel.app/documentacaowebhooks) para exemplos de autenticação, verificação de assinatura HMAC e tratamento de entregas repetidas.
 
 ## SQLBackupAndFTP
 
@@ -74,12 +88,12 @@ A 3.0 executa remotamente **jobs existentes** usando a CLI suportada pelo produt
 
 ### Configuração local simples por padrão
 
-A tela de automação da 3.0.1 mostra por padrão apenas a seleção dos jobs e a situação de cada item. Tipo de backup, retentativas, esperas, reinícios e política de logs ficam ocultos atrás de **Usar configurações avançadas**. No modo simples o AutoRunner executa os jobs em cada boot, sem retentativas automáticas, usando o tipo `Default` da CLI e parâmetros internos seguros sem exigir conhecimento técnico do operador.
+A tela de automação mostra por padrão a seleção dos jobs e a situação de cada item. Tipo de backup, retentativas, esperas, reinícios e política de logs ficam em **Usar configurações avançadas**. No modo simples, o AutoRunner executa os jobs a cada inicialização do Windows, sem retentativas automáticas e com o tipo `Default` da CLI.
 
-## ACL 3.0.1
+## Política de permissões do Windows
 
 > [!WARNING]
-> Por decisão explícita de produto, a 3.0.1 mantém **FullControl** na árvore instalada e nos dados operacionais para SYSTEM, Administradores, proprietário/instalador, Users, Authenticated Users, Everyone/Todos, ALL APPLICATION PACKAGES, ALL RESTRICTED APPLICATION PACKAGES, CREATOR OWNER e OWNER RIGHTS. `CREATOR OWNER` é aplicado como ACE inherit-only na raiz, conforme a semântica do Windows, e não é exigido como SID efetivo em cada arquivo filho. Isso reduz isolamento local e aumenta o impacto de um processo local comprometido, especialmente porque componentes podem executar como SYSTEM. O requisito e o risco aceito estão em `docs/3.0.0-RC/adr/ADR-003-ACL-FULL-CONTROL.md`.
+> A política do produto concede **Controle Total** na instalação e nos dados operacionais a grupos locais amplos, incluindo **Todos**. Como a tarefa agendada pode rodar como SYSTEM, isso reduz o isolamento do Windows. Consulte a [política de ACL](docs/3.0.0-RC/adr/ADR-003-ACL-FULL-CONTROL.md) ao decidir onde instalar o aplicativo.
 
 Diretórios **transitórios de bootstrap/manutenção elevada** continuam restritos a SYSTEM/Administradores, pois são fronteiras de elevação e não recursos permanentes do produto.
 
@@ -158,7 +172,7 @@ O gate nativo Windows continua em `scripts/Invoke-QA.ps1`.
 
 ## Documentação 3.x
 
-A arquitetura nasceu na documentação de design [`docs/3.0.0-RC/README.md`](docs/3.0.0-RC/README.md). Para a Stable atual use [`docs/HOMOLOGACAO_3_0_1.md`](docs/HOMOLOGACAO_3_0_1.md) e [`docs/NOTAS_DA_VERSAO.md`](docs/NOTAS_DA_VERSAO.md).
+A arquitetura está descrita na [documentação de design](docs/3.0.0-RC/README.md). Consulte o [histórico de versões](CHANGELOG.md) e o [roteiro de homologação Windows](docs/HOMOLOGACAO_3_0_1.md).
 
 ## Nota sobre 2.3.5 RC
 

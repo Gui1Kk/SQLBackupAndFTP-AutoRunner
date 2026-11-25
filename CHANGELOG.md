@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.0.2
+
+- Exibe **Instalar automação** na janela principal, inclusive no tamanho mínimo, e corrige a desinstalação iniciada a partir da pasta instalada.
+- Fixa a Central de produção no aplicativo Windows e estabiliza a leitura de mensagens na conexão WebSocket do agente.
+- Corrige a atualização e a paginação do painel. Acrescenta busca, ordenação e modo escuro.
+- Permite editar e excluir organizações, clientes e máquinas com verificações de dependência, confirmação e auditoria.
+- Preenche códigos de clientes importados a partir do prefixo do nome e preserva códigos compartilhados por instalações distintas.
+- Adiciona renovação de segredos HMAC, rotação e revogação de chaves de API, documentação Scalar e guia de integração.
+
 ## 3.0.1
 
 Stable posterior à homologação real da 3.0.0-RC:

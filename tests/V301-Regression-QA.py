@@ -6,7 +6,7 @@ ROOT=Path(__file__).resolve().parents[1]; R=[]
 def rd(p): return (ROOT/p).read_text(encoding='utf-8-sig')
 def add(n,p,d): R.append({'name':n,'passed':bool(p),'detail':d}); print(f"[{'PASS' if p else 'FAIL'}] {n}: {d}")
 version=rd('VERSION').strip(); channel=rd('RELEASE_CHANNEL').strip()
-add('Versão estável 3.0.1',version=='3.0.1' and channel.upper()=='STABLE',f'{version}-{channel}')
+add('Versão estável da linha 3',tuple(map(int,version.split('.'))) >= (3,0,1) and version.startswith('3.') and channel.upper()=='STABLE',f'{version}-{channel}')
 manager=rd('scripts/Manager.ps1'); core=rd('modules/AutoRunner.Core.psm1'); runner=rd('scripts/Run-SQLBackupAndFTPJob.ps1'); setup=rd('scripts/Setup-Wizard.ps1'); winqa=rd('scripts/Invoke-QA.ps1')
 
 # Bootstrap must accept the current canonical config schema before importing the module.
