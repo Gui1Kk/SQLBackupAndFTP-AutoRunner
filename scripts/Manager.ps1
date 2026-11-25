@@ -185,13 +185,18 @@ function Get-RemoteAgentStatus {
     try{if(Test-Path -LiteralPath $cfgPath -PathType Leaf){$cfg=Read-AutoRunnerJson -Path $cfgPath}}catch{Write-ManagerLog ('Configuração do Remote Agent inválida: '+$_.Exception.Message) 'WARN'}
     $task=$null
     try{$task=Get-ScheduledTask -TaskName 'SQLBackupAndFTP AutoRunner Remote Agent' -TaskPath '\Alpha Software\' -ErrorAction Stop}catch{}
+    $agentId=[string](Get-AutoRunnerPropertyValue -InputObject $cfg -Name 'agentId')
+    $baseUrl=[string](Get-AutoRunnerPropertyValue -InputObject $cfg -Name 'baseUrl')
     return [pscustomobject]@{
-        IsEnrolled=($null -ne $cfg -and -not [string]::IsNullOrWhiteSpace([string]$cfg.agentId) -and [string]$cfg.baseUrl -ceq (Get-AutoRunnerControlPlaneUrl))
+        IsEnrolled=(-not [string]::IsNullOrWhiteSpace($agentId) -and $baseUrl -ceq (Get-AutoRunnerControlPlaneUrl))
         HasTask=($null -ne $task)
-        AgentId=if($cfg){[string]$cfg.agentId}else{''}
-        MachineId=if($cfg){[string]$cfg.machineId}else{''}
-        BaseUrl=if($cfg){[string]$cfg.baseUrl}else{''}
-        WsUrl=if($cfg){[string]$cfg.wsUrl}else{''}
+        NeedsRepair=($null -eq $task -or $task.State -ne 'Running')
+        AgentId=$agentId
+        MachineId=[string](Get-AutoRunnerPropertyValue -InputObject $cfg -Name 'machineId')
+        BaseUrl=$baseUrl
+        WsUrl=[string](Get-AutoRunnerPropertyValue -InputObject $cfg -Name 'wsUrl')
+        ClientName=[string](Get-AutoRunnerPropertyValue -InputObject $cfg -Name 'clientName')
+        OrganizationName=[string](Get-AutoRunnerPropertyValue -InputObject $cfg -Name 'organizationName')
         TaskState=if($task){[string]$task.State}else{'Ausente'}
     }
 }
@@ -1120,7 +1125,12 @@ public static class NativeUi {
             try{
                 if([string]::IsNullOrWhiteSpace($token.Text)){[Windows.Forms.MessageBox]::Show('Informe o token de matrícula.','Central AutoRunner','OK','Warning')|Out-Null;return}
                 $dialog.Enabled=$false;$code=Invoke-RemoteAgentEnrollmentCore -Token $token.Text;$dialog.Enabled=$true
-                if($code -ne 0){throw "Enrollment terminou com código $code."}
+                if($code -eq -1){
+                    $remote=Get-RemoteAgentStatus
+                    if($remote.IsEnrolled){$code=if($remote.NeedsRepair){25}else{0}}
+                }
+                if($code -eq 25){$dialog.DialogResult='Retry';$dialog.Close()}
+                if($code -ne 0){throw (Get-AutoRunnerEnrollmentErrorMessage $code)}
                 [Windows.Forms.MessageBox]::Show('Máquina matriculada. Confira se o agente aparece online no painel da Central.','Central AutoRunner','OK','Information')|Out-Null
                 $dialog.DialogResult='OK';$dialog.Close()
             }catch{$dialog.Enabled=$true;[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Control Plane','OK','Error')|Out-Null}
@@ -1146,6 +1156,10 @@ public static class NativeUi {
         }
         $remote=Get-RemoteAgentStatus
         $lines.Add('Central: ' + $(if($remote.IsEnrolled){('matriculada em '+$remote.BaseUrl+' | tarefa '+$remote.TaskState)}else{'não conectada'}))
+        if($remote.IsEnrolled){
+            $lines.Add('Organização: '+$(if($remote.OrganizationName){$remote.OrganizationName}else{'aguardando sincronização'}))
+            $lines.Add('Cliente: '+$(if($remote.ClientName){$remote.ClientName}else{'aguardando sincronização'}))
+        }
         $lines.Add('Automação: ' + $(if ($s.Installed.IsComplete) {'instalada e com tarefa registrada'} elseif($s.Installed.HasConfiguration -or $s.Installed.HasTask) {'instalação incompleta, reparo disponível'} else {'não instalada'}))
         if ($s.Installed.Config) {
             $lines.Add('Jobs configurados: ' + ((@($s.Installed.Config.Jobs) | ForEach-Object { $_.Name }) -join ', '))
@@ -1208,9 +1222,9 @@ public static class NativeUi {
         $btnRepairApp.Enabled=$maintenanceAvailable
         $btnUninstallApp.Enabled=$maintenanceAvailable
         $agentScriptAvailable=(-not [string]::IsNullOrWhiteSpace([string](Get-RemoteAgentScriptPath)))
-        $btnConnectCentral.Enabled=($agentScriptAvailable -and -not $remote.IsEnrolled)
+        $btnConnectCentral.Enabled=($agentScriptAvailable -and (-not $remote.IsEnrolled -or $remote.NeedsRepair))
         $btnDisconnectCentral.Enabled=($agentScriptAvailable -and ($remote.IsEnrolled -or $remote.HasTask))
-        $btnConnectCentral.Text=if($remote.IsEnrolled){'Central cadastrada'}else{'Conectar à Central'}
+        $btnConnectCentral.Text=if(!$remote.IsEnrolled){'Conectar à Central'}elseif($remote.NeedsRepair){'Reparar conexão'}else{'Central cadastrada'}
     }
 
     function Open-SqlBackupAndFTPDownload {
@@ -1658,7 +1672,18 @@ public static class NativeUi {
     $btnTask.Add_Click({Start-Process taskschd.msc})
     $btnHelp.Add_Click({try{Show-AutoRunnerTutorial -Force}catch{Write-ManagerLog $_.Exception.ToString() 'ERROR';[Windows.Forms.MessageBox]::Show(('Falha ao abrir a ajuda. Consulte o log do Manager.'+[Environment]::NewLine+[Environment]::NewLine+$_.Exception.Message),'Ajuda do AutoRunner','OK','Error')|Out-Null}})
     $btnUninstall.Add_Click({$answer=[Windows.Forms.MessageBox]::Show('Remover somente a automação de inicialização? O aplicativo continuará instalado e os jobs do SQLBackupAndFTP serão preservados.','Remover automação','YesNo','Warning');if($answer -eq 'Yes'){$code=Invoke-UninstallCore -Keep;if($code -eq 0){[Windows.Forms.MessageBox]::Show('Automação removida. O aplicativo permanece instalado.','Remover automação','OK','Information')|Out-Null;Refresh-StatusUi}else{[Windows.Forms.MessageBox]::Show("Falha na remoção. Código $code.",'Remover automação','OK','Error')|Out-Null}}})
-    $btnConnectCentral.Add_Click({Show-ControlPlaneEnrollmentDialog})
+    $btnConnectCentral.Add_Click({
+        $remote=Get-RemoteAgentStatus
+        if(!$remote.IsEnrolled){Show-ControlPlaneEnrollmentDialog;return}
+        try{
+            $code=Start-ChildPowerShell -ScriptPath (Get-RemoteAgentScriptPath) -Arguments @('-InstallTask') -Elevated
+            if($code -ne 0 -and ($code -ne -1 -or (Get-RemoteAgentStatus).NeedsRepair)){
+                throw (Get-AutoRunnerEnrollmentErrorMessage $code)
+            }
+            [Windows.Forms.MessageBox]::Show('Tarefa do agente reparada. Confira o status da máquina na Central.','Central AutoRunner','OK','Information')|Out-Null
+        }catch{[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Central AutoRunner','OK','Error')|Out-Null}
+        Refresh-StatusUi
+    })
     $btnDisconnectCentral.Add_Click({try{if([Windows.Forms.MessageBox]::Show('Desconectar este AutoRunner do Control Plane? A automação local de backups não será removida.','Control Plane','YesNo','Warning') -eq 'Yes'){$code=Invoke-RemoteAgentDisconnectCore;if($code -ne 0){throw "Desconexão terminou com código $code."};Refresh-StatusUi;[Windows.Forms.MessageBox]::Show('Remote Agent removido desta máquina.','Control Plane','OK','Information')|Out-Null}}catch{[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Control Plane','OK','Error')|Out-Null}})
     $btnRepairApp.Add_Click({try{[void](Start-AutoRunnerApplicationMaintenance -Action Repair);$form.Close()}catch{[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Reparar aplicativo','OK','Error')|Out-Null}})
     $btnUninstallApp.Add_Click({try{if([Windows.Forms.MessageBox]::Show('Desinstalar o aplicativo e remover a automação? Os jobs do SQLBackupAndFTP não serão apagados.','Desinstalar aplicativo','YesNo','Warning') -eq 'Yes'){[void](Start-AutoRunnerApplicationMaintenance -Action Uninstall);$form.Close()}}catch{[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Desinstalar aplicativo','OK','Error')|Out-Null}})

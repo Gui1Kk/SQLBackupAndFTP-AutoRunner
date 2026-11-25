@@ -102,7 +102,10 @@ async function updateInventory(agent, msg) {
   await tx(async (client) => {
     const machine = p.machine || {};
     await client.query(
-      `update ar_machines set display_name=coalesce($2,display_name),hostname=coalesce($3,hostname),os_name=coalesce($4,os_name),os_version=coalesce($5,os_version),architecture=coalesce($6,architecture),metadata=metadata||$7::jsonb,updated_at=now() where id=$1`,
+      `update ar_machines set display_name=case when metadata ? 'panelDisplayName' then display_name else coalesce($2,display_name) end,
+       hostname=case when metadata ? 'panelHostname' then hostname else coalesce($3,hostname) end,
+       os_name=coalesce($4,os_name),os_version=coalesce($5,os_version),architecture=coalesce($6,architecture),
+       metadata=metadata||($7::jsonb-ARRAY['panelDisplayName','panelHostname']),updated_at=now() where id=$1`,
       [agent.machine_id, machine.displayName || null, machine.hostname || null, machine.osName || null, machine.osVersion || null, machine.architecture || null, JSON.stringify(machine.metadata || {})],
     );
     const sql = p.sqlBackup || {};
@@ -223,16 +226,31 @@ async function diagnosticMessage(agent, msg) {
 export async function acceptAgentSocket(ws, request) {
   const agent = await authenticateAgent(request.headers.authorization);
   if (!agent) { ws.close(4401, 'unauthorized'); return; }
+  const connection = await tx(async (client) => {
+    const {rows:[row]}=await client.query(`update ar_agents set status='online',connected_at=clock_timestamp(),last_seen_at=now(),last_ip=$2,updated_at=now()
+      where id=$1 and revoked_at is null and status<>'blocked' returning connected_at::text as stamp`, [agent.id, request.socket.remoteAddress || null]);
+    if (!row) return null;
+    await appendEvent(client, { organizationId: agent.organization_id, type: 'agent.online', aggregateType: 'agent', aggregateId: agent.id, payload: { agentId: agent.id, machineId: agent.machine_id } });
+    return row.stamp;
+  });
+  if (!connection) {
+    ws.close(4403, 'revoked-or-blocked');
+    return;
+  }
   const previous = sessions.get(agent.id);
   if (previous?.ws && previous.ws !== ws) { try { previous.ws.close(4009, 'replaced'); } catch {} }
-  sessions.set(agent.id, { ws, connectedAt: Date.now() });
-  await tx(async (client) => {
-    await client.query(`update ar_agents set status='online',connected_at=now(),last_seen_at=now(),last_ip=$2,updated_at=now() where id=$1 and revoked_at is null`, [agent.id, request.socket.remoteAddress || null]);
-    await appendEvent(client, { organizationId: agent.organization_id, type: 'agent.online', aggregateType: 'agent', aggregateId: agent.id, payload: { agentId: agent.id, machineId: agent.machine_id } });
-  });
-  jsonSend(ws, envelope('welcome', { agentId: agent.id, machineId: agent.machine_id, protocolVersion: 1, heartbeatIntervalSeconds: config.heartbeatIntervalSeconds, serverTime: new Date().toISOString() }));
-  dispatchPending(agent.id).catch(() => {});
-
+  sessions.set(agent.id, { ws });
+  const disconnect=async()=>{
+    if (sessions.get(agent.id)?.ws !== ws) return;
+    sessions.delete(agent.id);
+    await tx(async (client) => {
+      const offline=await client.query(`update ar_agents set status='offline',disconnected_at=now(),updated_at=now()
+        where id=$1 and connected_at=$2 and status='online' and revoked_at is null`, [agent.id,connection]);
+      if(offline.rowCount)await appendEvent(client, { organizationId: agent.organization_id, type: 'agent.offline', aggregateType: 'agent', aggregateId: agent.id, payload: { agentId: agent.id, machineId: agent.machine_id } });
+    }).catch(() => {});
+  };
+  ws.once('close',disconnect);
+  if(ws.readyState!==1){await disconnect();return;}
   ws.on('message', async (raw) => {
     try {
       if (raw.length > config.maxAgentMessageBytes) { ws.close(4409, 'message-too-large'); return; }
@@ -241,10 +259,13 @@ export async function acceptAgentSocket(ws, request) {
       if (invalid) { ws.close(4400, 'bad-envelope'); return; }
       const heartbeat = await pool.query(
         `update ar_agents set last_seen_at=now(),status='online',version=coalesce($2,version),capabilities=coalesce($3::jsonb,capabilities),updated_at=now()
-         where id=$1 and status not in ('revoked','blocked') and revoked_at is null returning id`,
-        [agent.id, msg.type === 'hello' ? msg.payload?.version || null : null, msg.type === 'hello' ? JSON.stringify(msg.payload?.capabilities || {}) : null],
+         where id=$1 and status not in ('revoked','blocked') and revoked_at is null and connected_at=$4 returning id`,
+        [agent.id, msg.type === 'hello' ? msg.payload?.version || null : null, msg.type === 'hello' ? JSON.stringify(msg.payload?.capabilities || {}) : null,connection],
       );
       if (!heartbeat.rowCount) { ws.close(4403, 'revoked-or-blocked'); return; }
+      if (msg.type === 'heartbeat') {
+        jsonSend(ws, envelope('heartbeat.ack', { serverTime: new Date().toISOString() }));
+      }
       if (msg.type === 'hello' && msg.payload?.version) {
         await pool.query(`insert into ar_agent_version_history(agent_id,version,channel) values($1,$2,$3)`, [agent.id, msg.payload.version, msg.payload.channel || agent.channel]);
       }
@@ -256,14 +277,8 @@ export async function acceptAgentSocket(ws, request) {
       log('warn', 'agent_message_error', { agentId: agent.id, error: error.message });
     }
   });
-  ws.on('close', async () => {
-    if (sessions.get(agent.id)?.ws !== ws) return;
-    sessions.delete(agent.id);
-    await tx(async (client) => {
-      await client.query(`update ar_agents set status='offline',disconnected_at=now(),updated_at=now() where id=$1 and status<>'revoked' and revoked_at is null`, [agent.id]);
-      await appendEvent(client, { organizationId: agent.organization_id, type: 'agent.offline', aggregateType: 'agent', aggregateId: agent.id, payload: { agentId: agent.id, machineId: agent.machine_id } });
-    }).catch(() => {});
-  });
+  jsonSend(ws, envelope('welcome', { agentId: agent.id, machineId: agent.machine_id, clientName:agent.client_name, organizationName:agent.organization_name, protocolVersion: 1, heartbeatIntervalSeconds: config.heartbeatIntervalSeconds, serverTime: new Date().toISOString() }));
+  dispatchPending(agent.id).catch(() => {});
 }
 
 

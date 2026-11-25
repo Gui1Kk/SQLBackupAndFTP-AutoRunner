@@ -4,6 +4,7 @@ import { requirePrincipal, resolveOrganizationScope } from '../../shared/src/aut
 import { DomainError } from '../../shared/src/problem.ts';
 import { decodeCursor, encodeCursor } from '../../shared/src/pagination.ts';
 import { listen } from '../../shared/src/events.ts';
+import { config } from '../../shared/src/config.ts';
 
 export const typeDefs = /* GraphQL */ `
   scalar JSON
@@ -13,7 +14,7 @@ export const typeDefs = /* GraphQL */ `
   type FleetSummary { organizations: Int!, clients: Int!, machines: Int!, agentsOnline: Int!, agentsOffline: Int!, jobs: Int!, failures24h: Int!, pendingCommands: Int! }
   type Organization { id: ID!, name: String!, slug: String!, status: String!, createdAt: DateTime! }
   type Client { id: ID!, organizationId: ID!, code: String, name: String!, status: String!, machinesTotal: Int!, jobsTotal: Int!, agentsOnline: Int!, createdAt: DateTime! }
-  type Machine { id: ID!, clientId: ID!, displayName: String!, hostname: String, osName: String, osVersion: String, architecture: String, agent: Agent, sqlBackup: SqlBackupInstallation, jobs: [Job!]!, lastExecution: Execution }
+  type Machine { id: ID!, organizationId: ID!, clientId: ID!, displayName: String!, hostname: String, osName: String, osVersion: String, architecture: String, agent: Agent, sqlBackup: SqlBackupInstallation, jobs: [Job!]!, lastExecution: Execution }
   type Agent { id: ID!, status: String!, version: String!, channel: String!, protocolVersion: Int!, capabilities: JSON!, lastSeenAt: DateTime, connectedAt: DateTime, lastIp: String }
   type SqlBackupInstallation { present: Boolean!, installPath: String, appVersion: String, cliVersion: String, serviceName: String, serviceStatus: String, discoverySource: String, discoveryConfidence: Int, detectedAt: DateTime }
   type Job { id: ID!, machineId: ID!, nativeJobId: String, stableKey: String!, name: String!, jobType: String, isScheduled: Boolean, scheduleState: String, lastNativeRunAt: DateTime, source: String, confidence: Int, databases: JSON!, destinations: JSON!, active: Boolean!, lastSeenAt: DateTime! }
@@ -109,6 +110,8 @@ function mapRow(r) {
   return out;
 }
 
+const onlineAgent = `a.status='online' and coalesce(a.last_seen_at>now()-make_interval(secs=>${config.offlineAfterSeconds}),false)`;
+
 async function organizationForMachine(machineId) {
   return one(`select c.organization_id from ar_machines m join ar_clients c on c.id=m.client_id where m.id=$1`, [machineId]);
 }
@@ -119,7 +122,8 @@ async function organizationForJob(jobId) {
 async function hydrateMachine(row) {
   if (!row) return null;
   const [agent, sqlBackup, jobs, lastExecution] = await Promise.all([
-    one(`select * from ar_agents where machine_id=$1 order by created_at desc limit 1`, [row.id]),
+    one(`select a.*,case when a.status='online' and not (${onlineAgent}) then 'offline' else a.status end as status
+      from ar_agents a where machine_id=$1 order by (revoked_at is null) desc,created_at desc limit 1`, [row.id]),
     one(`select * from ar_sqlbackup_installations where machine_id=$1`, [row.id]),
     many(`select * from ar_jobs where machine_id=$1 and active=true order by name`, [row.id]),
     one(`select * from ar_executions where machine_id=$1 order by started_at desc limit 1`, [row.id]),
@@ -139,8 +143,8 @@ export const resolvers = {
         (select count(*) from ar_organizations where ($1::uuid is null or id=$1))::int organizations,
         (select count(*) from ar_clients where ($1::uuid is null or organization_id=$1))::int clients,
         (select count(*) from ar_machines m join ar_clients c on c.id=m.client_id where ($1::uuid is null or c.organization_id=$1))::int machines,
-        (select count(*) from ar_agents a join ar_machines m on m.id=a.machine_id join ar_clients c on c.id=m.client_id where a.status='online' and ($1::uuid is null or c.organization_id=$1))::int agents_online,
-        (select count(*) from ar_agents a join ar_machines m on m.id=a.machine_id join ar_clients c on c.id=m.client_id where a.status<>'online' and ($1::uuid is null or c.organization_id=$1))::int agents_offline,
+        (select count(*) from ar_agents a join ar_machines m on m.id=a.machine_id join ar_clients c on c.id=m.client_id where ${onlineAgent} and ($1::uuid is null or c.organization_id=$1))::int agents_online,
+        (select count(*) from ar_agents a join ar_machines m on m.id=a.machine_id join ar_clients c on c.id=m.client_id where not (${onlineAgent}) and ($1::uuid is null or c.organization_id=$1))::int agents_offline,
         (select count(*) from ar_jobs j join ar_machines m on m.id=j.machine_id join ar_clients c on c.id=m.client_id where j.active and ($1::uuid is null or c.organization_id=$1))::int jobs,
         (select count(*) from ar_executions e join ar_machines m on m.id=e.machine_id join ar_clients c on c.id=m.client_id where e.status='failed' and e.started_at>now()-interval '24 hours' and ($1::uuid is null or c.organization_id=$1))::int "failures24h",
         (select count(*) from ar_commands where status in ('queued','dispatched','accepted','running') and ($1::uuid is null or organization_id=$1))::int pending_commands`, [org]);
@@ -149,7 +153,7 @@ export const resolvers = {
     organizations: async (_r, _a, ctx) => { const p = await principal(ctx, 'clients:read'); if (p.role !== 'platform_owner') return (await many(`select * from ar_organizations where id=$1`, [p.organizationId])).map(mapRow); return (await many(`select * from ar_organizations order by name`)).map(mapRow); },
     clients: async (_r, { organizationId, first, after }, ctx) => {
       const p = await principal(ctx, 'clients:read'); const org = await resolveOrganizationScope(p, organizationId || null); const n = clampFirst(first); const c = timeCursor(after);
-      const rows = await many(`select c.*,c.created_at::text cursor_timestamp,count(distinct m.id)::int machines_total,count(distinct j.id) filter(where j.active)::int jobs_total,count(distinct a.id) filter(where a.status='online')::int agents_online
+      const rows = await many(`select c.*,c.created_at::text cursor_timestamp,count(distinct m.id)::int machines_total,count(distinct j.id) filter(where j.active)::int jobs_total,count(distinct a.id) filter(where ${onlineAgent})::int agents_online
         from ar_clients c left join ar_machines m on m.client_id=c.id left join ar_agents a on a.machine_id=m.id left join ar_jobs j on j.machine_id=m.id
         where ($1::uuid is null or c.organization_id=$1) and ($2::timestamptz is null or (c.created_at,c.id)<($2,$3::uuid)) group by c.id order by c.created_at desc,c.id desc limit $4`, [org, c?.createdAt || null, c?.id || null, n + 1]);
       return connection(rows, n);

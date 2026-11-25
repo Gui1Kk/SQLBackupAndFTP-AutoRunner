@@ -118,7 +118,11 @@ async function machineEdit(req, remove) {
     }
     const { displayName, hostname } = req.body;
     const { rows: [updated] } = await client.query(
-      'update ar_machines set display_name=coalesce($2,display_name),hostname=case when $3 then $4 else hostname end,updated_at=now() where id=$1 returning *',
+      `update ar_machines set display_name=coalesce($2,display_name),hostname=case when $3 then $4 else hostname end,
+       metadata=metadata
+         || case when $2::text is not null and display_name<>$2 then '{"panelDisplayName":true}'::jsonb else '{}'::jsonb end
+         || case when $3 and hostname is distinct from $4 then '{"panelHostname":true}'::jsonb else '{}'::jsonb end,
+       updated_at=now() where id=$1 returning *`,
       [row.id, displayName === undefined ? null : trimmedName(displayName), hostname !== undefined, hostname?.trim() || null],
     );
     await changeEntity(client, req, principal, row.organization_id, 'machine', 'updated', updated);

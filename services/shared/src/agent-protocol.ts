@@ -8,7 +8,7 @@ export const AGENT_MESSAGE_TYPES = new Set([
 ]);
 
 export const SERVER_MESSAGE_TYPES = new Set([
-  'welcome', 'ping', 'command.executeJob', 'command.refreshInventory',
+  'welcome', 'heartbeat.ack', 'ping', 'command.executeJob', 'command.refreshInventory',
   'command.collectDiagnostics', 'command.updateAgent', 'command.cancel', 'session.revoke'
 ]);
 

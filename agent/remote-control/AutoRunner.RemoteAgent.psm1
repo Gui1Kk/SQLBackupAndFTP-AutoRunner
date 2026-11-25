@@ -1,5 +1,6 @@
 ﻿Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Security
 
 $script:AgentRegistry = 'HKLM:\SOFTWARE\Alpha Software\SQLBackupAndFTP AutoRunner\RemoteAgent'
 $script:AgentTaskName = 'SQLBackupAndFTP AutoRunner Remote Agent'
@@ -20,22 +21,32 @@ function Get-RemoteAgentCommandCachePath { Join-Path (Get-RemoteAgentRoot) 'comm
 
 function Protect-RemoteAgentIdentityRegistry {
     if (-not (Test-Path -LiteralPath $script:AgentRegistry)) { New-Item -Path $script:AgentRegistry -Force | Out-Null }
-    $acl = Get-Acl -LiteralPath $script:AgentRegistry -ErrorAction Stop
-    $acl.SetAccessRuleProtection($true, $false)
-    try { $acl.SetOwner((New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544'))) } catch {}
-    foreach ($existing in @($acl.Access)) { try { [void]$acl.RemoveAccessRuleSpecific($existing) } catch {} }
-    foreach ($sidText in @('S-1-5-18', 'S-1-5-32-544')) {
-        $sid = New-Object Security.Principal.SecurityIdentifier($sidText)
-        $rule = New-Object Security.AccessControl.RegistryAccessRule(
-            $sid,
-            [Security.AccessControl.RegistryRights]::FullControl,
-            [Security.AccessControl.InheritanceFlags]::ContainerInherit,
-            [Security.AccessControl.PropagationFlags]::None,
-            [Security.AccessControl.AccessControlType]::Allow
-        )
-        [void]$acl.AddAccessRule($rule)
+    $subkey = $script:AgentRegistry.Substring('HKLM:\'.Length)
+    $rights = [Security.AccessControl.RegistryRights]::ReadPermissions -bor
+        [Security.AccessControl.RegistryRights]::ChangePermissions -bor [Security.AccessControl.RegistryRights]::TakeOwnership
+    $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($subkey, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, $rights)
+    if ($null -eq $key) { throw 'Não foi possível abrir a chave de identidade do agente.' }
+    try {
+        $acl = $key.GetAccessControl([Security.AccessControl.AccessControlSections]::Access -bor [Security.AccessControl.AccessControlSections]::Owner)
+        $acl.SetAccessRuleProtection($true, $false)
+        $acl.SetOwner([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
+        foreach ($existing in $acl.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier])) {
+            $acl.RemoveAccessRuleSpecific($existing)
+        }
+        foreach ($sidText in @('S-1-5-18', 'S-1-5-32-544')) {
+            $rule = [Security.AccessControl.RegistryAccessRule]::new(
+                [Security.Principal.SecurityIdentifier]::new($sidText),
+                [Security.AccessControl.RegistryRights]::FullControl,
+                [Security.AccessControl.InheritanceFlags]::ContainerInherit,
+                [Security.AccessControl.PropagationFlags]::None,
+                [Security.AccessControl.AccessControlType]::Allow
+            )
+            $acl.AddAccessRule($rule)
+        }
+        $key.SetAccessControl($acl)
+    } finally {
+        $key.Dispose()
     }
-    Set-Acl -LiteralPath $script:AgentRegistry -AclObject $acl -ErrorAction Stop
 }
 
 function Get-RemoteAgentWebSocketUrl {
@@ -85,7 +96,6 @@ function Get-RemoteAgentIdentity {
 }
 
 function Save-RemoteAgentIdentity($Identity) {
-    New-Item -Path $script:AgentRegistry -Force | Out-Null
     Protect-RemoteAgentIdentityRegistry
     $values = @{
         AgentId = [string]$Identity.AgentId
@@ -99,17 +109,17 @@ function Save-RemoteAgentIdentity($Identity) {
     Protect-RemoteAgentIdentityRegistry
 }
 
-function Get-OrCreateRemoteInstallId {
+function Get-OrCreateRemoteRegistryId([string]$Name) {
     try {
-        $row = Get-ItemProperty -Path $script:AgentRegistry -Name InstallId -ErrorAction Stop
-        if ($row.InstallId) { return [string]$row.InstallId }
+        $row = Get-ItemProperty -LiteralPath $script:AgentRegistry -Name $Name -ErrorAction Stop
+        if ($row.$Name) { return [string]$row.$Name }
     } catch {}
     $value = [Guid]::NewGuid().ToString()
-    New-Item -Path $script:AgentRegistry -Force | Out-Null
     Protect-RemoteAgentIdentityRegistry
-    New-ItemProperty -Path $script:AgentRegistry -Name InstallId -Value $value -PropertyType String -Force | Out-Null
+    New-ItemProperty -LiteralPath $script:AgentRegistry -Name $Name -Value $value -PropertyType String -Force | Out-Null
     return $value
 }
+function Get-OrCreateRemoteInstallId { Get-OrCreateRemoteRegistryId 'InstallId' }
 
 function Get-AgentStableMachineKey {
     try {
@@ -251,25 +261,83 @@ function Replay-CachedAgentCommand($Socket, $Cached) {
     return $true
 }
 
+function Stop-AgentEnrollment([int]$Code) {
+    $failure = [InvalidOperationException]::new((Get-AutoRunnerEnrollmentErrorMessage $Code))
+    $failure.Data['AutoRunnerEnrollmentCode'] = $Code
+    throw $failure
+}
+
+function Save-RemoteAgentLinkDetails($Identity, $Payload) {
+    $path = Get-RemoteAgentConfigPath
+    $previous = $null
+    try { $previous = Read-AutoRunnerJson -Path $path -AllowMissing } catch {}
+    $previousId = [string](Get-AutoRunnerPropertyValue -InputObject $previous -Name 'agentId' -Default '')
+    $previousClient = [string](Get-AutoRunnerPropertyValue -InputObject $previous -Name 'clientName' -Default '')
+    $previousOrg = [string](Get-AutoRunnerPropertyValue -InputObject $previous -Name 'organizationName' -Default '')
+    $client = [string](Get-AutoRunnerPropertyValue -InputObject $Payload -Name 'clientName' -Default $previousClient)
+    $organization = [string](Get-AutoRunnerPropertyValue -InputObject $Payload -Name 'organizationName' -Default $previousOrg)
+    if ($previousId -eq $Identity.AgentId -and $client -ceq $previousClient -and $organization -ceq $previousOrg) { return }
+    [void](Get-RemoteAgentRoot -Create)
+    $cfg = [ordered]@{
+        schemaVersion = 1; agentId = $Identity.AgentId; machineId = $Identity.MachineId
+        baseUrl = $Identity.BaseUrl; wsUrl = $Identity.WsUrl
+        clientName = $client; organizationName = $organization
+        enrolledAt = Get-AutoRunnerPropertyValue -InputObject $previous -Name 'enrolledAt' -Default ([DateTime]::UtcNow.ToString('o'))
+    }
+    Write-AutoRunnerJsonAtomic -Path $path -InputObject $cfg -Depth 6
+}
+
 function Invoke-AgentEnrollment {
     [CmdletBinding()] param([Parameter(Mandatory = $true)][string]$Token)
     Import-RemoteAgentCore
-    $installId = Get-OrCreateRemoteInstallId
+    $Token = $Token.Trim()
+    if ($Token -notmatch '^arenr_[A-Za-z0-9_-]{20,}$') { Stop-AgentEnrollment 20 }
+    try {
+        $installId = Get-OrCreateRemoteInstallId
+        $requestId = Get-OrCreateRemoteRegistryId 'EnrollmentRequestId'
+        $null = Protect-AgentSecret 'autorunner-dpapi-check'
+        [void](Get-RemoteAgentRoot -Create)
+        Ensure-AutoRunnerTaskFolder -TaskPath $script:AgentTaskPath
+    } catch { Stop-AgentEnrollment 24 }
     $base = Get-AutoRunnerControlPlaneUrl
     $wsUrl = Get-RemoteAgentWebSocketUrl
-    $body = [ordered]@{ token = $Token.Trim(); installId = $installId; agentVersion = (Get-AutoRunnerDisplayVersion).Replace(' ', '-'); channel = Get-AutoRunnerReleaseChannel; protocolVersion = $script:ProtocolVersion; machine = Get-AgentMachineInfo; capabilities = Get-AgentCapabilities }
-    $result = Invoke-RestMethod -Method Post -Uri ($base + '/api/v1/agent/enroll') -MaximumRedirection 0 -TimeoutSec 30 -ContentType 'application/json' -Body ($body | ConvertTo-Json -Depth 10 -Compress)
-    if ([string]$result.wsUrl -cne $wsUrl) { throw 'A Central retornou um endereço de WebSocket diferente do endereço oficial.' }
-    $identity = [pscustomobject]@{ AgentId = [string]$result.agentId; Secret = [string]$result.secret; InstallId = $installId; BaseUrl = $base; WsUrl = $wsUrl; MachineId = [string]$result.machineId }
-    Save-RemoteAgentIdentity $identity
-    $cfg = [ordered]@{ schemaVersion = 1; agentId = $identity.AgentId; machineId = $identity.MachineId; baseUrl = $base; wsUrl = $wsUrl; enrolledAt = (Get-Date).ToUniversalTime().ToString('o') }
-    [void](Get-RemoteAgentRoot -Create)
-    [IO.File]::WriteAllText((Get-RemoteAgentConfigPath), ($cfg | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding($false)))
+    $body = [ordered]@{ token = $Token; installId = $installId; requestId = $requestId; agentVersion = (Get-AutoRunnerDisplayVersion).Replace(' ', '-'); channel = Get-AutoRunnerReleaseChannel; protocolVersion = $script:ProtocolVersion; machine = Get-AgentMachineInfo; capabilities = Get-AgentCapabilities }
+    $json = $body | ConvertTo-Json -Depth 10 -Compress
+    $result = $null
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        try {
+            $result = Invoke-RestMethod -UseBasicParsing -Method Post -Uri ($base + '/api/v1/agent/enroll') -MaximumRedirection 0 -TimeoutSec 12 -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($json))
+            break
+        } catch {
+            $response = Get-AutoRunnerPropertyValue -InputObject $_.Exception -Name 'Response'
+            $status = if ($response) { [int]$response.StatusCode } else { 0 }
+            if ($status -in @(400,401,403)) { Stop-AgentEnrollment 20 }
+            if ($status -eq 409) { Stop-AgentEnrollment 21 }
+            if ($attempt -eq 3 -or ($status -ne 0 -and $status -lt 500 -and $status -ne 429)) { Stop-AgentEnrollment 22 }
+            Start-Sleep -Milliseconds (500 * $attempt)
+        }
+    }
+    $agentId = [string](Get-AutoRunnerPropertyValue -InputObject $result -Name 'agentId')
+    $machineId = [string](Get-AutoRunnerPropertyValue -InputObject $result -Name 'machineId')
+    $secret = [string](Get-AutoRunnerPropertyValue -InputObject $result -Name 'secret')
+    $responseUrl = [string](Get-AutoRunnerPropertyValue -InputObject $result -Name 'wsUrl')
+    $parsedAgentId = $parsedMachineId = [guid]::Empty
+    if ($responseUrl -cne $wsUrl -or
+        -not [guid]::TryParseExact($agentId, 'D', [ref]$parsedAgentId) -or
+        -not [guid]::TryParseExact($machineId, 'D', [ref]$parsedMachineId) -or
+        $secret -cnotmatch '^[A-Za-z0-9_-]{32,}$') { Stop-AgentEnrollment 23 }
+    $identity = [pscustomobject]@{ AgentId = $agentId; Secret = $secret; InstallId = $installId; BaseUrl = $base; WsUrl = $wsUrl; MachineId = $machineId }
+    try {
+        Save-RemoteAgentIdentity $identity
+        Save-RemoteAgentLinkDetails $identity $result
+    } catch { Stop-AgentEnrollment 24 }
     return $identity
 }
 
 function Install-RemoteAgentTask {
     [CmdletBinding()] param()
+    Import-RemoteAgentCore
+    Ensure-AutoRunnerTaskFolder -TaskPath $script:AgentTaskPath
     $scriptPath = Join-Path $PSScriptRoot 'AutoRunner.RemoteAgent.ps1'
     $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $action = New-ScheduledTaskAction -Execute $powershell -Argument ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $scriptPath + '" -Run')
@@ -277,7 +345,7 @@ function Install-RemoteAgentTask {
     $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
     $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -RestartCount 10 -RestartInterval (New-TimeSpan -Minutes 1)
     Register-ScheduledTask -TaskName $script:AgentTaskName -TaskPath $script:AgentTaskPath -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
-    Start-ScheduledTask -TaskName $script:AgentTaskName -TaskPath $script:AgentTaskPath -ErrorAction SilentlyContinue
+    Start-ScheduledTask -TaskName $script:AgentTaskName -TaskPath $script:AgentTaskPath -ErrorAction Stop
 }
 
 function Uninstall-RemoteAgentTask {
@@ -411,12 +479,18 @@ function Start-RemoteAgentLoop {
             $socket = New-Object Net.WebSockets.ClientWebSocket
             $socket.Options.SetRequestHeader('Authorization', ('Agent ' + $identity.AgentId + '.' + $identity.Secret))
             $socket.Options.KeepAliveInterval = [TimeSpan]::FromSeconds(20)
-            $socket.ConnectAsync($uri, [Threading.CancellationToken]::None).GetAwaiter().GetResult()
+            $dial = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(20))
+            try { $socket.ConnectAsync($uri, $dial.Token).GetAwaiter().GetResult() }
+            finally { $dial.Dispose() }
             $receiveState = New-AgentReceiveState
+            $welcome = Receive-AgentEnvelope $socket $receiveState 20000
+            if (!$welcome -or $welcome.type -ne 'welcome') { throw 'A Central não confirmou a abertura da conexão.' }
+            try { Save-RemoteAgentLinkDetails $identity $welcome.payload } catch {}
             $backoff = 2
             Send-AgentEnvelope $socket (New-AgentEnvelope 'hello' ([ordered]@{ version = (Get-AutoRunnerDisplayVersion).Replace(' ', '-'); channel = Get-AutoRunnerReleaseChannel; capabilities = Get-AgentCapabilities }))
-            Send-AgentEnvelope $socket (New-AgentEnvelope 'inventory.snapshot' (Get-RemoteAgentInventory))
+            try { Send-AgentEnvelope $socket (New-AgentEnvelope 'inventory.snapshot' (Get-RemoteAgentInventory)) } catch {}
             $lastHeartbeat = Get-Date
+            $lastResponse = $lastHeartbeat
             while ($socket.State -eq [Net.WebSockets.WebSocketState]::Open) {
                 if (((Get-Date) - $lastHeartbeat).TotalSeconds -ge 25) {
                     Send-AgentEnvelope $socket (New-AgentEnvelope 'heartbeat' ([ordered]@{ uptimeSeconds = [Environment]::TickCount / 1000 }))
@@ -424,7 +498,12 @@ function Start-RemoteAgentLoop {
                 }
                 Complete-RunningAgentJobs -Socket $socket -Running $running
                 $msg = Receive-AgentEnvelope $socket $receiveState 750
-                if ($msg -and ([string]$msg.type).StartsWith('command.')) { Process-AgentCommand -Socket $socket -Message $msg -Running $running }
+                if ($msg) {
+                    $lastResponse = Get-Date
+                    if ($msg.type -eq 'welcome') { try { Save-RemoteAgentLinkDetails $identity $msg.payload } catch {} }
+                    elseif (([string]$msg.type).StartsWith('command.')) { Process-AgentCommand -Socket $socket -Message $msg -Running $running }
+                }
+                if (((Get-Date) - $lastResponse).TotalSeconds -gt 90) { throw 'A Central deixou de confirmar a conexão.' }
             }
         } catch {
             Start-Sleep -Seconds ($backoff + (Get-Random -Minimum 0 -Maximum 3))

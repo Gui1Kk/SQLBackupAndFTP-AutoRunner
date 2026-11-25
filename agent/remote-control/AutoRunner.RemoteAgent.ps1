@@ -12,8 +12,6 @@ param(
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version 2.0
-Import-Module (Join-Path $PSScriptRoot 'AutoRunner.RemoteAgent.psm1') -Force -DisableNameChecking
-
 function Read-EnrollmentRequestPinned {
     param([string]$Path,[string]$ExpectedSha256)
     $full=[IO.Path]::GetFullPath($Path)
@@ -26,20 +24,39 @@ function Read-EnrollmentRequestPinned {
     try{return ($text|ConvertFrom-Json -ErrorAction Stop)}catch{throw 'Solicitação de enrollment inválida.'}
 }
 
-switch($PSCmdlet.ParameterSetName){
- 'Enroll'{
-   $identity=Invoke-AgentEnrollment -Token $Token
-   Install-RemoteAgentTask
-   $identity|Select-Object AgentId,MachineId,BaseUrl,WsUrl
- }
- 'EnrollFile'{
-   $request=Read-EnrollmentRequestPinned -Path $EnrollmentRequestPath -ExpectedSha256 $EnrollmentRequestSha256
-   if([string]::IsNullOrWhiteSpace([string]$request.Token)){throw 'Solicitação de matrícula sem token.'}
-   $identity=Invoke-AgentEnrollment -Token ([string]$request.Token)
-   Install-RemoteAgentTask
-   $identity|Select-Object AgentId,MachineId,BaseUrl,WsUrl
- }
- 'Install'{Install-RemoteAgentTask;Write-Host 'Tarefa do Remote Agent instalada.'}
+$mode=$PSCmdlet.ParameterSetName
+$modulePath=Join-Path $PSScriptRoot 'AutoRunner.RemoteAgent.psm1'
+if($mode -in @('Enroll','EnrollFile','Install')){
+    try {
+        Import-Module (Join-Path $PSScriptRoot '..\..\modules\AutoRunner.Core.psm1') -Force -DisableNameChecking
+        Import-Module $modulePath -Force -DisableNameChecking
+        if($mode -eq 'EnrollFile'){
+            $request=Read-EnrollmentRequestPinned -Path $EnrollmentRequestPath -ExpectedSha256 $EnrollmentRequestSha256
+            $Token=[string](Get-AutoRunnerPropertyValue -InputObject $request -Name 'Token')
+        }
+        if($mode -ne 'Install'){
+            if([string]::IsNullOrWhiteSpace($Token)){Write-Warning (Get-AutoRunnerEnrollmentErrorMessage 20);exit 20}
+            $identity=Invoke-AgentEnrollment -Token $Token
+        }
+    } catch {
+        $failureCode=$_.Exception.Data['AutoRunnerEnrollmentCode']
+        if(!$failureCode){$failureCode=26}
+        if(Get-Command Get-AutoRunnerEnrollmentErrorMessage -ErrorAction SilentlyContinue){
+            Write-Warning (Get-AutoRunnerEnrollmentErrorMessage $failureCode)
+        }
+        exit $failureCode
+    }
+    try { Install-RemoteAgentTask } catch {
+        Write-Warning (Get-AutoRunnerEnrollmentErrorMessage 25)
+        exit 25
+    }
+    if($mode -eq 'Install'){Write-Host 'Tarefa do Remote Agent instalada.'}
+    else{$identity|Select-Object AgentId,MachineId,BaseUrl,WsUrl}
+    exit 0
+}
+
+Import-Module $modulePath -Force -DisableNameChecking
+switch($mode){
  'Uninstall'{Uninstall-RemoteAgentTask;Write-Host 'Remote Agent removido.'}
  'Inventory'{Get-RemoteAgentInventory|ConvertTo-Json -Depth 12}
  default{Start-RemoteAgentLoop}

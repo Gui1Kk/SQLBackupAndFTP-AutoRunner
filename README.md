@@ -6,12 +6,12 @@
   <img alt="Windows Agent" src="https://img.shields.io/badge/Agent-Windows%20x64-0078D4">
   <img alt="Control Plane" src="https://img.shields.io/badge/Control%20Plane-Docker-2496ED">
   <img alt="Node" src="https://img.shields.io/badge/Node-24%20LTS-339933">
-  <img alt="Version" src="https://img.shields.io/badge/version-3.0.2-1F6FEB">
+  <img alt="Version" src="https://img.shields.io/badge/version-3.0.3-1F6FEB">
 </p>
 
 ## Instalar no Windows
 
-Baixe o [instalador 3.0.2 para Windows x64](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/download/v3.0.2/SQLBackupAndFTP-AutoRunner-Setup-v3.0.2.exe) ou consulte os pacotes e checksums na [relação de releases](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/latest).
+Baixe o [instalador 3.0.3 para Windows x64](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/download/v3.0.3/SQLBackupAndFTP-AutoRunner-Setup-v3.0.3.exe) ou consulte os pacotes e checksums na [relação de releases](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/latest).
 
 1. Execute o instalador e abra o AutoRunner.
 2. Use **Instalar automação** para selecionar os jobs existentes do SQLBackupAndFTP que devem rodar na inicialização do Windows.
@@ -23,6 +23,8 @@ Baixe o [instalador 3.0.2 para Windows x64](https://github.com/Gui1Kk/SQLBackupA
 ## O que é a 3.0
 
 A versão Windows usa o endereço fixo [Central AutoRunner](https://alpha-autorunner.vercel.app). Gere o token em **Matrículas** e cole-o em **Conectar à Central** no cliente.
+
+Depois da matrícula, **Detalhes de ambiente** mostra a organização e o cliente vinculados. Em **Máquinas**, acompanhe se o agente está online, quando fez o último contato e quais jobs o SQLBackupAndFTP publicou no inventário. O painel permite atualizar o inventário, disparar um job existente quando o agente está online e editar o nome ou o host cadastrado.
 
 A linha 3 transforma o AutoRunner em duas partes complementares:
 
@@ -48,12 +50,12 @@ REST   GraphQL   WSS
 
 PostgreSQL é a fonte de verdade de comandos, inventário, auditoria e outbox. A entrega ao agente é assíncrona e tolera reconexão.
 
-## Artefatos 3.0.2
+## Artefatos 3.0.3
 
-- `SQLBackupAndFTP-AutoRunner-Setup-v3.0.2.exe` para instalação, atualização e reparo no Windows x64.
-- `SQLBackupAndFTP-AutoRunner-v3.0.2-Portable.zip` para uso portátil.
-- `SQLBackupAndFTP-AutoRunner-v3.0.2-Source.zip` com o código-fonte empacotado.
-- `SQLBackupAndFTP-AutoRunner-v3.0.2-ControlPlane.zip` para deploy independente com Docker.
+- `SQLBackupAndFTP-AutoRunner-Setup-v3.0.3.exe` para instalação, atualização e reparo no Windows x64.
+- `SQLBackupAndFTP-AutoRunner-v3.0.3-Portable.zip` para uso portátil.
+- `SQLBackupAndFTP-AutoRunner-v3.0.3-Source.zip` com o código-fonte empacotado.
+- `SQLBackupAndFTP-AutoRunner-v3.0.3-ControlPlane.zip` para deploy independente com Docker.
 - `SHA256SUMS.txt` para conferir o arquivo baixado antes de executá-lo.
 
 ## Control Plane

@@ -1,6 +1,6 @@
 ﻿Set-StrictMode -Version 2.0
 
-$script:AutoRunnerVersion = '3.0.2'
+$script:AutoRunnerVersion = '3.0.3'
 $script:AutoRunnerReleaseChannel = 'Stable'
 $script:ConfigSchemaVersion = 6
 $script:DefaultSupportDir = Join-Path $env:ProgramData 'SQLBackupAndFTPAuto'
@@ -24,6 +24,18 @@ $script:MachineRegistryPath = 'HKLM:\Software\Alpha Software\SQLBackupAndFTP Aut
 function Get-AutoRunnerUserRegistryPath { return $script:UserRegistryPath }
 function Get-AutoRunnerMachineRegistryPath { return $script:MachineRegistryPath }
 function Get-AutoRunnerControlPlaneUrl { return 'https://alpha-autorunner.vercel.app' }
+
+function Get-AutoRunnerEnrollmentErrorMessage([int]$Code) {
+    switch ($Code) {
+        20 { 'Token inválido, expirado ou já utilizado. Gere um novo token na aba Matrículas da Central.' }
+        21 { 'Esta instalação já está vinculada à Central. Confira o cadastro da máquina no painel.' }
+        22 { 'A Central não respondeu após novas tentativas. Confira a conexão de internet e tente novamente com o mesmo token.' }
+        23 { 'A Central retornou uma resposta de matrícula inválida. Tente novamente com o mesmo token.' }
+        24 { 'O Windows não conseguiu preparar ou salvar a matrícula. Confira as permissões de administrador e tente novamente com o mesmo token.' }
+        25 { 'O Windows não conseguiu iniciar a tarefa do agente. Use Reparar conexão em Detalhes de ambiente.' }
+        default { 'O Windows não conseguiu iniciar a matrícula. Confirme a autorização de administrador e tente novamente.' }
+    }
+}
 
 function Get-AutoRunnerApplicationInstallDir {
     [CmdletBinding()]

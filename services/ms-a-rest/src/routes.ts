@@ -19,7 +19,7 @@ import {
 } from './domain.ts';
 
 const UUID={type:'string',format:'uuid'};
-const releaseVersion='3.0.2';
+const releaseVersion='3.0.3';
 function idempotency(request){return String(request.headers['idempotency-key']||'').trim();}
 function accepted(reply,row,existing=false){return reply.code(existing?200:202).send({...commandView(row),idempotentReplay:existing});}
 
@@ -50,9 +50,9 @@ export async function registerRoutes(app) {
     return reply.send(Readable.fromWeb(response.body));
   });
 
-  app.post('/api/v1/agent/enroll',{config:{public:true,rateLimit:{max:20,timeWindow:'1 minute'}},schema:{body:{type:'object',required:['token','installId','machine'],properties:{token:{type:'string',minLength:20},installId:{type:'string',minLength:8,maxLength:200},agentVersion:{type:'string',maxLength:50},channel:{type:'string',maxLength:20},protocolVersion:{type:'integer'},machine:{type:'object'},capabilities:{type:'object'}}}}},async(req,reply)=>{
+  app.post('/api/v1/agent/enroll',{config:{public:true,rateLimit:{max:20,timeWindow:'1 minute'}},schema:{body:{type:'object',required:['token','installId','machine'],properties:{token:{type:'string',minLength:20},installId:{type:'string',minLength:8,maxLength:200},requestId:UUID,agentVersion:{type:'string',maxLength:50},channel:{type:'string',maxLength:20},protocolVersion:{type:'integer'},machine:{type:'object'},capabilities:{type:'object'}}}}},async(req,reply)=>{
     const result=await enrollAgent({...req.body,sourceIp:req.ip});
-    return reply.code(201).send(result);
+    return reply.header('Cache-Control','no-store').code(201).send(result);
   });
 
   app.get('/api/v1/me',async(req)=>({principal:await requirePrincipal(req,'clients:read')}));

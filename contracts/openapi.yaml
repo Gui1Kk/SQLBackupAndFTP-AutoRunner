@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: SQLBackupAndFTP AutoRunner Control API
-  version: 3.0.2
+  version: 3.0.3
   description: |
     API REST do Control Plane do SQLBackupAndFTP AutoRunner.
     Operações remotas são assíncronas e retornam comandos duráveis.
@@ -559,7 +559,7 @@ components:
       required: [product, version, apiVersion]
       properties:
         product: {type: string}
-        version: {type: string, const: 3.0.2}
+        version: {type: string, const: 3.0.3}
         apiVersion: {type: string, const: v1}
     Problem:
       type: object
@@ -616,6 +616,10 @@ components:
       properties:
         token: {type: string, minLength: 20}
         installId: {type: string, minLength: 8, maxLength: 200}
+        requestId:
+          type: string
+          format: uuid
+          description: Reutilize o mesmo identificador ao repetir a mesma matrícula. O token ainda precisa estar válido e vinculado à instalação original.
         agentVersion: {type: string, maxLength: 50}
         channel: {type: string, maxLength: 20}
         protocolVersion: {type: integer, minimum: 1}
@@ -623,10 +627,12 @@ components:
         capabilities: {type: object, additionalProperties: true}
     AgentEnrollmentResponse:
       type: object
-      required: [agentId, machineId, secret, wsUrl, protocolVersion, heartbeatIntervalSeconds]
+      required: [agentId, machineId, clientName, organizationName, secret, wsUrl, protocolVersion, heartbeatIntervalSeconds]
       properties:
         agentId: {type: string, format: uuid}
         machineId: {type: string, format: uuid}
+        clientName: {type: string}
+        organizationName: {type: string}
         secret: {type: string, writeOnly: true}
         wsUrl: {type: string, format: uri}
         protocolVersion: {type: integer}

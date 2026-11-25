@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.0.3
+
+- Corrige a matrícula no Windows PowerShell 5.1 e exibe o motivo quando a conexão não pode ser concluída.
+- Permite repetir uma matrícula após falha de rede, repara a tarefa do agente e reconecta automaticamente à Central.
+- Exibe organização e cliente em **Detalhes de ambiente**. A Central mostra o último contato do agente e preserva as edições de nome e host após a sincronização.
+
 ## 3.0.2
 
 - Exibe **Instalar automação** na janela principal, inclusive no tamanho mínimo, e corrige a desinstalação iniciada a partir da pasta instalada.

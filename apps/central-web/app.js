@@ -2,7 +2,7 @@ const $=(q)=>document.querySelector(q);
 const $$=(q)=>[...document.querySelectorAll(q)];
 const state={me:null,summary:null,organizations:[],clients:[],machines:[],executions:[],socket:null,view:'dashboard',enrollmentToken:'',
   clientOrder:{key:'name',ascending:true},machineOrder:{key:'displayName',ascending:true},executionOrder:{key:'startedAt',ascending:false}};
-const statusNames={online:'Online',offline:'Offline',active:'Ativo',inactive:'Inativo',suspended:'Suspenso',archived:'Arquivado',succeeded:'Concluído',failed:'Falhou',running:'Executando',queued:'Em fila',dispatched:'Enviado',accepted:'Aceito',cancelled:'Cancelado',expired:'Expirado',revoked:'Revogado',dead_letter:'Falha definitiva'};
+const statusNames={online:'Online',offline:'Offline',unlinked:'Sem agente',blocked:'Bloqueado',active:'Ativo',inactive:'Inativo',suspended:'Suspenso',archived:'Arquivado',succeeded:'Concluído',failed:'Falhou',running:'Executando',queued:'Em fila',dispatched:'Enviado',accepted:'Aceito',cancelled:'Cancelado',expired:'Expirado',revoked:'Revogado',dead_letter:'Falha definitiva'};
 const number=new Intl.NumberFormat('pt-BR');
 const compare=new Intl.Collator('pt-BR',{numeric:true,sensitivity:'base'});
 const esc=(v)=>String(v??'').replace(/[&<>'"]/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c]));
@@ -62,7 +62,7 @@ async function load(){
     pageInfo{hasNextPage endCursor}
   }`;
   const machineFields=`{
-    edges{node{id clientId displayName hostname osName osVersion architecture agent{id status version channel capabilities lastSeenAt} sqlBackup{present appVersion cliVersion installPath serviceStatus} jobs{id name isScheduled scheduleState lastNativeRunAt source confidence} lastExecution{id status startedAt summary exitCode}}}
+    edges{node{id clientId organizationId displayName hostname osName osVersion architecture agent{id status version channel capabilities lastSeenAt} sqlBackup{present appVersion cliVersion installPath serviceStatus} jobs{id name isScheduled scheduleState lastNativeRunAt source confidence} lastExecution{id status startedAt summary exitCode}}}
     pageInfo{hasNextPage endCursor}
   }`;
   const query=`query Dashboard{
@@ -89,6 +89,7 @@ async function load(){
   state.machines=machines;
   render();
   populateSelectors();
+  refreshOpenMachinePresence();
 }
 function render(){
   const s=state.summary||{};
@@ -103,7 +104,7 @@ function render(){
     ['Organizações',s.organizations,''],
   ].map(([name,value,tone])=>`<div class="panel metric ${tone}"><small>${esc(name)}</small><b>${number.format(value??0)}</b></div>`).join('');
   renderOrganizations();renderClients();renderMachines();
-  const rows=state.machines.slice(0,10).map((m)=>`<tr class="clickable" data-machine="${m.id}"><td>${esc(m.displayName)}</td><td>${esc(m.hostname)}</td><td>${status(m.agent?.status||'offline')}</td><td>${m.sqlBackup?.present?'Sim':'Não'}</td><td>${m.jobs.length}</td></tr>`);
+  const rows=state.machines.slice(0,10).map((m)=>`<tr class="clickable" data-machine="${m.id}"><td>${esc(m.displayName)}</td><td>${esc(m.hostname)}</td><td>${status(machineStatus(m))}</td><td>${m.sqlBackup?.present?'Sim':'Não'}</td><td>${m.jobs.length}</td></tr>`);
   $('#dashboardMachines').innerHTML=table(['Máquina','Host','Agente','SQLBackup','Jobs'],rows,{compact:true,empty:'Nenhuma máquina cadastrada. Use Matricular máquina para começar.'});
   const failures=state.machines.filter((m)=>m.lastExecution?.status==='failed').map((m)=>`<tr class="clickable" data-machine="${m.id}"><td>${esc(m.displayName)}</td><td>${status('failed')}</td><td>${esc(m.lastExecution?.summary||'Sem resumo')}</td></tr>`);
   $('#failures').innerHTML=table(['Máquina','Status','Resumo'],failures.slice(0,20),{compact:true,empty:'Nenhuma falha na última execução das máquinas listadas.'});bindMachineRows();
@@ -170,11 +171,15 @@ function renderClients(){
   bindRowAction(container,'delete-client',clients,removeClient);
   bindRowAction(container,'copy-client',clients,c=>navigator.clipboard.writeText(c.id).then(()=>toast('ID copiado.')).catch(()=>toast('Não foi possível copiar o ID.')));
 }
-const machineStatus=machine=>statusNames[machine.agent?.status||'offline']||machine.agent?.status;
+const machineStatus=machine=>machine.agent?.status||'unlinked';
+const machineOrg=machine=>orgName(machine.organizationId||state.clients.find(client=>client.id===machine.clientId)?.organizationId);
+const canRunMachineJob=machine=>machine.agent?.status==='online'&&machine.agent.capabilities?.jobRun===true;
 const machineColumns=[
+  {key:'organizationId',label:'Organização',value:machineOrg},
   {key:'clientId',label:'Cliente',value:machine=>clientName(machine.clientId)},
   {key:'displayName',label:'Máquina'}, {key:'hostname',label:'Host'},
-  {key:'agent',label:'Agente',value:machineStatus},
+  {key:'agent',label:'Agente',value:machine=>statusNames[machineStatus(machine)]||machineStatus(machine)},
+  {key:'lastSeen',label:'Último contato',value:machine=>machine.agent?.lastSeenAt},
   {key:'version',label:'Versão',value:machine=>machine.agent?.version},
   {key:'sql',label:'SQLBackup',value:machine=>machine.sqlBackup?.present?(machine.sqlBackup.appVersion||'Detectado'):'Não detectado'},
   {key:'jobs',label:'Jobs',value:machine=>machine.jobs.length},
@@ -183,10 +188,10 @@ const machineColumns=[
 function renderMachines(){
   const filter=$('#machineFilter').value.trim();
   const machines=filterAndSort(state.machines,filter,machine=>[machine.displayName,machine.hostname,
-    clientName(machine.clientId),machine.agent?.version,machineStatus(machine)],machineColumns,state.machineOrder);
+    machineOrg(machine),clientName(machine.clientId),machine.agent?.version,statusNames[machineStatus(machine)]],machineColumns,state.machineOrder);
   $('#machineCount').textContent=`${number.format(machines.length)} de ${number.format(state.machines.length)} máquinas`;
   const container=$('#machinesTable');
-  const rows=machines.map(m=>`<tr class="clickable" data-machine="${esc(m.id)}"><td>${esc(clientName(m.clientId))}</td><td>${esc(m.displayName)}</td><td>${esc(m.hostname||'')}</td><td>${status(m.agent?.status||'offline')}</td><td>${esc(m.agent?.version||'')}</td><td>${m.sqlBackup?.present?esc(m.sqlBackup.appVersion||'Detectado'):'Não detectado'}</td><td>${m.jobs.length}</td><td>${m.lastExecution?status(m.lastExecution.status):'-'}</td><td>${rowActions('machine',m.id)}</td></tr>`);
+  const rows=machines.map(m=>`<tr class="clickable" data-machine="${esc(m.id)}"><td>${esc(machineOrg(m))}</td><td>${esc(clientName(m.clientId))}</td><td>${esc(m.displayName)}</td><td>${esc(m.hostname||'')}</td><td>${status(machineStatus(m))}</td><td>${esc(formatDate(m.agent?.lastSeenAt))}</td><td>${esc(m.agent?.version||'')}</td><td>${m.sqlBackup?.present?esc(m.sqlBackup.appVersion||'Detectado'):'Não detectado'}</td><td>${m.jobs.length}</td><td>${m.lastExecution?status(m.lastExecution.status):'-'}</td><td>${rowActions('machine',m.id)}</td></tr>`);
   container.innerHTML=table([...machineColumns,'Ações'],rows,{sort:state.machineOrder,empty:filter?'Nenhuma máquina corresponde à busca.':'Nenhuma máquina cadastrada.'});
   bindSort(container,state.machineOrder,renderMachines);
   bindMachineRows(container);
@@ -209,8 +214,34 @@ function updateEnrollmentClients(){const org=$('#enrollOrg').value;$('#enrollCli
 
 async function openMachine(id){
   const m=state.machines.find((x)=>x.id===id);if(!m)return;
-  $('#modalBody').innerHTML=`<h2>${esc(m.displayName)}</h2><p class="muted">${esc(m.hostname||'')} · Agent ${esc(m.agent?.version||'não conectado')} · ${esc(m.osName||'Windows')} ${esc(m.osVersion||'')}</p><div class="cards"><div class="panel metric"><small>Agente</small><b class="metric-small">${status(m.agent?.status||'offline')}</b></div><div class="panel metric"><small>SQLBackupAndFTP</small><b class="metric-small">${m.sqlBackup?.present?esc(m.sqlBackup.appVersion||'Detectado'):'Ausente'}</b></div></div><div class="panel-title"><h3>Jobs</h3><button id="refreshMachine" class="ghost small" ${m.agent?'':'disabled'}>Atualizar inventário</button></div><div class="job-list">${m.jobs.map((j)=>`<div class="job"><div><strong>${esc(j.name)}</strong><div class="muted">${j.isScheduled?'Agendado':'Manual/indeterminado'} · ${esc(j.source||'')}</div></div><div><select id="type-${j.id}"><option>Default</option><option>Full</option><option>FullCopy</option><option>Diff</option><option>TranLog</option><option>TranLogCopy</option></select><button class="primary small run-job" data-job="${j.id}" ${m.agent?.status==='online'?'':'disabled'}>Executar</button></div></div>`).join('')||'<div class="empty">Nenhum job inventariado.</div>'}</div>`;
-  $('#modal').classList.remove('hidden');$$('.run-job').forEach((b)=>b.onclick=()=>runJob(b.dataset.job,$(`#type-${b.dataset.job}`).value));if($('#refreshMachine'))$('#refreshMachine').onclick=()=>command(`/api/v1/agents/${m.agent.id}/inventory-refresh`,{}).then(()=>toast('Atualização de inventário enfileirada.')).catch((e)=>toast(e.message,6000));
+  const context=[machineOrg(m),clientName(m.clientId)].filter(Boolean).map(esc).join(' · ');
+  const environment=[m.hostname,m.agent?.version&&`Agente ${m.agent.version}`,[m.osName,m.osVersion].filter(Boolean).join(' ')].filter(Boolean).map(esc).join(' · ');
+  const jobs=m.jobs.map(j=>`<div class="job"><div><strong>${esc(j.name)}</strong><div class="muted">${j.isScheduled?'Agendado':'Manual/indeterminado'} · ${esc(j.source||'')}</div></div>
+    <div><select id="type-${j.id}" aria-label="Tipo de backup para ${esc(j.name)}"><option>Default</option><option>Full</option><option>FullCopy</option><option>Diff</option><option>TranLog</option><option>TranLogCopy</option></select>
+    <button class="primary small run-job" data-job="${j.id}" ${canRunMachineJob(m)?'':'disabled'}>Executar</button></div></div>`).join('');
+  $('#modalBody').innerHTML=`<h2>${esc(m.displayName)}</h2><p class="muted">${context}</p><p class="muted">${environment}</p>
+    <div class="cards" data-machine-details="${esc(m.id)}"><div class="panel metric"><small>Agente</small><b id="machineAgentStatus" class="metric-small">${status(machineStatus(m))}</b></div>
+    <div class="panel metric"><small>Último contato</small><b id="machineLastSeen" class="metric-small">${esc(formatDate(m.agent?.lastSeenAt))}</b></div>
+    <div class="panel metric"><small>SQLBackupAndFTP</small><b class="metric-small">${m.sqlBackup?.present?esc(m.sqlBackup.appVersion||'Detectado'):'Ausente'}</b></div></div>
+    <div class="panel-title"><h3>Jobs</h3><button id="refreshMachine" class="ghost small" ${m.agent?.capabilities?.inventoryRefresh?'':'disabled'}>Atualizar inventário</button></div>
+    <div class="job-list">${jobs||'<div class="empty">Nenhum job inventariado.</div>'}</div>`;
+  $('#modal').classList.remove('hidden');
+  $$('.run-job').forEach(b=>b.onclick=()=>runJob(b.dataset.job,$(`#type-${b.dataset.job}`).value));
+  $('#refreshMachine').onclick=()=>{
+    const agent=state.machines.find(machine=>machine.id===id)?.agent;
+    if(agent?.capabilities?.inventoryRefresh)command(`/api/v1/agents/${agent.id}/inventory-refresh`,{})
+      .then(()=>toast('Atualização de inventário enfileirada.')).catch(error=>toast(error.message,6000));
+  };
+}
+function refreshOpenMachinePresence(){
+  const details=$('#modal:not(.hidden) [data-machine-details]');
+  if(!details)return;
+  const machine=state.machines.find(item=>item.id===details.dataset.machineDetails);
+  if(!machine){$('#modal').classList.add('hidden');return;}
+  $('#machineAgentStatus').innerHTML=status(machineStatus(machine));
+  $('#machineLastSeen').textContent=formatDate(machine.agent?.lastSeenAt);
+  $('#refreshMachine').disabled=!machine.agent?.capabilities?.inventoryRefresh;
+  $$('.run-job').forEach(button=>{button.disabled=!canRunMachineJob(machine)||!machine.jobs.some(job=>job.id===button.dataset.job);});
 }
 async function command(url,payload){return json(url,{method:'POST',headers:{'Idempotency-Key':crypto.randomUUID()},body:JSON.stringify(payload)});}
 async function runJob(id,backupType){try{const r=await command(`/api/v1/jobs/${id}/executions`,{backupType});toast(`Comando ${r.commandId} enfileirado.`);$('#modal').classList.add('hidden');}catch(e){toast(e.message,6000);}}
@@ -407,6 +438,7 @@ let reconnectDelay=3000;
 let hasConnected=false;
 let realtimeRefreshTimer;
 let realtimeRefreshPending=false;
+let presenceRefreshTimer;
 function refreshAfterRealtimeEvent(){
   realtimeRefreshPending=true;
   if(realtimeRefreshTimer!==undefined)return;
@@ -474,6 +506,9 @@ async function boot(){
   $('#app').classList.remove('hidden');
   $('#userBadge').textContent=s.user.email||s.user.name;
   void realtime();
+  if(presenceRefreshTimer===undefined)presenceRefreshTimer=setInterval(()=>{
+    if(!document.hidden&&['dashboard','clients','machines'].includes(state.view))refreshAfterRealtimeEvent();
+  },60000);
   try{await load();}catch(error){toast(error.message,6000);}
 }
 

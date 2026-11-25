@@ -1,6 +1,6 @@
 import { pool, one, many, tx } from '../../shared/src/db.ts';
 import { id, normalizeSlug } from '../../shared/src/ids.ts';
-import { payloadHash, randomToken, hashAgentSecret, sha256 } from '../../shared/src/crypto.ts';
+import { payloadHash, randomToken, hashAgentSecret, sha256, hmacSha256, timingSafeHexEqual } from '../../shared/src/crypto.ts';
 import { config } from '../../shared/src/config.ts';
 import { DomainError } from '../../shared/src/problem.ts';
 import { appendEvent } from '../../shared/src/events.ts';
@@ -81,13 +81,31 @@ export async function createEnrollment({ organizationId, clientId, siteId = null
   return { ...row, token };
 }
 
-export async function enrollAgent({ token, installId, machine, agentVersion, channel='RC', protocolVersion=1, capabilities={}, sourceIp=null }) {
+function enrollmentResponse(agent, secret, enrollment) {
+  return { agentId:agent.id,machineId:agent.machine_id,clientName:enrollment.client_name,
+    organizationName:enrollment.organization_name,secret,wsUrl:config.publicWsUrl,
+    protocolVersion:agent.protocol_version,heartbeatIntervalSeconds:config.heartbeatIntervalSeconds };
+}
+
+export async function enrollAgent({ token, installId, requestId, machine, agentVersion, channel='RC', protocolVersion=1, capabilities={}, sourceIp=null }) {
   const tokenHash=sha256(token);
-  const agentSecret=randomToken(48);
+  const agentSecret=requestId
+    ? hmacSha256(JSON.stringify(['enrollment-retry-v1',token,installId,requestId]),config.agentSecretPepper)
+    : randomToken(48);
   return tx(async (client) => {
-    const tokenResult=await client.query(`select * from ar_enrollment_tokens where token_hash=$1 for update`,[tokenHash]);
+    const tokenResult=await client.query(`select t.*,c.name client_name,o.name organization_name from ar_enrollment_tokens t
+      join ar_clients c on c.id=t.client_id join ar_organizations o on o.id=t.organization_id
+      where t.token_hash=$1 for update of t`,[tokenHash]);
     const enrollment=tokenResult.rows[0];
-    if(!enrollment || enrollment.used_at || new Date(enrollment.expires_at).getTime() < Date.now()) {
+    const expired=!enrollment || new Date(enrollment.expires_at).getTime() < Date.now();
+    if(!expired && enrollment.used_at && requestId && enrollment.used_by_agent_id){
+      const previous=(await client.query(
+        'select id,machine_id,protocol_version,secret_hash from ar_agents where id=$1 and install_id=$2 and revoked_at is null and status<>\'blocked\'',
+        [enrollment.used_by_agent_id,installId],
+      )).rows[0];
+      if(previous && timingSafeHexEqual(previous.secret_hash,hashAgentSecret(agentSecret)))return enrollmentResponse(previous,agentSecret,enrollment);
+    }
+    if(expired || enrollment.used_at) {
       await client.query(`insert into ar_agent_enrollment_audit(install_id,source_ip,result,detail) values($1,$2,'rejected','token_invalid_or_expired')`,[installId,sourceIp]);
       throw new DomainError('ENROLLMENT_TOKEN_INVALID','Token de enrollment inválido, expirado ou já utilizado.',401);
     }
@@ -101,7 +119,9 @@ export async function enrollAgent({ token, installId, machine, agentVersion, cha
         values($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb) returning *`,[enrollment.client_id,enrollment.site_id,stableKey,displayName,machine?.hostname||null,machine?.osName||null,machine?.osVersion||null,machine?.architecture||null,JSON.stringify(redactObject(machine?.metadata||{}))]);
       machineRow=mr.rows[0];
     } else {
-      await client.query(`update ar_machines set display_name=$2,hostname=$3,os_name=$4,os_version=$5,architecture=$6,updated_at=now() where id=$1`,[machineRow.id,displayName,machine?.hostname||machineRow.hostname,machine?.osName||machineRow.os_name,machine?.osVersion||machineRow.os_version,machine?.architecture||machineRow.architecture]);
+      await client.query(`update ar_machines set display_name=case when metadata ? 'panelDisplayName' then display_name else $2 end,
+        hostname=case when metadata ? 'panelHostname' then hostname else $3 end,os_name=$4,os_version=$5,architecture=$6,updated_at=now() where id=$1`,
+        [machineRow.id,displayName,machine?.hostname||machineRow.hostname,machine?.osName||machineRow.os_name,machine?.osVersion||machineRow.os_version,machine?.architecture||machineRow.architecture]);
     }
     const existing=await client.query(`select * from ar_agents where install_id=$1 and revoked_at is null for update`,[installId]);
     if(existing.rowCount) throw new DomainError('INSTALL_ALREADY_ENROLLED','Esta instalação já possui identidade ativa.',409);
@@ -112,7 +132,7 @@ export async function enrollAgent({ token, installId, machine, agentVersion, cha
     await client.query(`insert into ar_agent_version_history(agent_id,version,channel) values($1,$2,$3)`,[agent.id,agent.version,agent.channel]);
     await client.query(`insert into ar_agent_enrollment_audit(token_id,agent_id,install_id,source_ip,result) values($1,$2,$3,$4,'accepted')`,[enrollment.id,agent.id,installId,sourceIp]);
     await appendEvent(client,{organizationId:enrollment.organization_id,type:'agent.enrolled',aggregateType:'agent',aggregateId:agent.id,payload:{agentId:agent.id,machineId:machineRow.id,version:agent.version}});
-    return { agentId:agent.id,machineId:machineRow.id,secret:agentSecret,wsUrl:config.publicWsUrl,protocolVersion:agent.protocol_version,heartbeatIntervalSeconds:config.heartbeatIntervalSeconds };
+    return enrollmentResponse(agent,agentSecret,enrollment);
   });
 }
 
