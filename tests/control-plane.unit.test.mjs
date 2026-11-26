@@ -294,8 +294,14 @@ test('Config & Contracts: frozen config defaults, tsconfig typecheck and GraphQL
   }
   if (graphqlPkg) {
     const schema = graphqlPkg.buildSchema(schemaText);
+    const { typeDefs: runtimeTypeDefs } = await import('../services/ms-b-query-events/src/resolvers.ts');
+    const runtimeSchema = graphqlPkg.buildSchema(runtimeTypeDefs);
     const validDoc = graphqlPkg.parse('{ fleetSummary { organizations machines agentsOnline } }');
     assert.deepEqual(graphqlPkg.validate(schema, validDoc), []);
+    assert.deepEqual(graphqlPkg.validate(runtimeSchema, validDoc), []);
+    const dashboardJobsQuery = graphqlPkg.parse('{ machines(first:10) { edges { node { id jobs { id nativeJobId name jobType metadata } } } } }');
+    assert.deepEqual(graphqlPkg.validate(schema, dashboardJobsQuery), []);
+    assert.deepEqual(graphqlPkg.validate(runtimeSchema, dashboardJobsQuery), []);
     const invalidDoc = graphqlPkg.parse('{ nonExistentRootField { id } }');
     assert.ok(graphqlPkg.validate(schema, invalidDoc).length > 0);
   }
