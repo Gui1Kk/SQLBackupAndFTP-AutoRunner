@@ -26,7 +26,7 @@ const FILES = new Map<string, PanelFileSpec>([
 
 const CACHE = new Map<string, CachedAsset>();
 
-const DEFAULT_CSP = "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self' wss:";
+const DEFAULT_CSP = "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self' wss://alpha-autorunner.vercel.app";
 const SCALAR_CSP = "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net/npm/@scalar/; font-src 'self' https://cdn.jsdelivr.net data:; script-src 'self' https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.84.0/dist/browser/standalone.js; connect-src 'self'";
 
 function matchesEtag(headerValue: string | string[] | undefined, etag: string): boolean {
