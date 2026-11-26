@@ -11,7 +11,7 @@
 
 ## Instalar no Windows
 
-Baixe o [instalador 3.0.3 para Windows x64](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/download/v3.0.3/SQLBackupAndFTP-AutoRunner-Setup-v3.0.3.exe) ou consulte os pacotes e checksums na [relação de releases](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/latest).
+Baixe o [instalador 3.0.3 para Windows x64](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/download/v3.0.3/SQLBackupAndFTP-AutoRunner-Setup-v3.0.3.exe), acesse `/download/windows` na Central (que redireciona dinamicamente para o instalador mais recente no GitHub Releases) ou consulte os pacotes e checksums na [relação de releases](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/latest).
 
 1. Execute o instalador e abra o AutoRunner.
 2. Use **Instalar automação** para selecionar os jobs existentes do SQLBackupAndFTP que devem rodar na inicialização do Windows.
@@ -54,8 +54,7 @@ PostgreSQL é a fonte de verdade de comandos, inventário, auditoria e outbox. A
 
 - `SQLBackupAndFTP-AutoRunner-Setup-v3.0.3.exe` para instalação, atualização e reparo no Windows x64.
 - `SQLBackupAndFTP-AutoRunner-v3.0.3-Portable.zip` para uso portátil.
-- `SQLBackupAndFTP-AutoRunner-v3.0.3-Source.zip` com o código-fonte empacotado.
-- `SQLBackupAndFTP-AutoRunner-v3.0.3-ControlPlane.zip` para deploy independente com Docker.
+- `SQLBackupAndFTP-AutoRunner-v3.0.3-Source.zip` com o código-fonte empacotado (incluindo `deploy/docker` e `deploy/windows` para deploy independente com Docker).
 - `SHA256SUMS.txt` para conferir o arquivo baixado antes de executá-lo.
 
 ## Control Plane
@@ -101,10 +100,9 @@ Diretórios **transitórios de bootstrap/manutenção elevada** continuam restri
 
 ## Central de produção na Vercel
 
-O mesmo projeto serve painel, API REST, GraphQL e WebSocket em `alpha-autorunner.vercel.app`.
+O mesmo projeto serve painel, API REST, GraphQL e WebSocket em `alpha-autorunner.vercel.app` (Node.js 24 LTS).
 As funções usam o PostgreSQL gerenciado pela Neon. Vincule o banco a Production para
-fornecer `DATABASE_URL` e `DATABASE_URL_UNPOOLED`. Configure `NODE_OPTIONS` como
-`--experimental-require-module` para a compatibilidade do Swagger UI com as dependências ESM.
+fornecer `DATABASE_URL` e `DATABASE_URL_UNPOOLED`.
 O build de produção aplica as migrações. Na configuração inicial, o build cria o primeiro
 administrador com `BOOTSTRAP_ADMIN_EMAIL` e `BOOTSTRAP_ADMIN_PASSWORD`. Remova essas duas
 variáveis de bootstrap após verificar o login.
@@ -158,12 +156,14 @@ python tests/Deep-Review.py
 python tests/Adversarial-Review.py
 python tests/V22-Regression-QA.py
 python tests/V221-Regression-QA.py
+python tests/V225-Regression-QA.py
 python tests/V230-Regression-QA.py
 python tests/V235-Regression-QA.py
 python tests/V300-Regression-QA.py
 python tests/V301-Regression-QA.py
 python tests/ControlPlane-Syntax-QA.py
 python tests/ControlPlane-Contract-QA.py
+node --test tests/control-plane.unit.test.mjs
 python tests/Behavioral-Model.py
 python tests/Upgrade-Transaction-Model.py
 python tests/State-Machine-Fuzz.py --iterations 100000 --seed 20260807
