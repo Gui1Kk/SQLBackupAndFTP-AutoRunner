@@ -56,7 +56,15 @@ function selectReleaseAsset(data) {
   };
 }
 
-export function createLatestReleaseResolver(options = {}) {
+type ReleaseResolverOptions = {
+  ttlMs?: number;
+  timeoutMs?: number;
+  now?: () => number;
+  githubToken?: string | null;
+  fetchImpl?: typeof fetch;
+};
+
+export function createLatestReleaseResolver(options: ReleaseResolverOptions = {}) {
   const ttlMs = options.ttlMs ?? DEFAULT_TTL_MS;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const now = options.now || (() => Date.now());
@@ -67,7 +75,7 @@ export function createLatestReleaseResolver(options = {}) {
 
   async function refresh() {
     const fetchImpl = options.fetchImpl || globalThis.fetch;
-    const headers = {
+    const headers: Record<string, string> = {
       accept: 'application/vnd.github+json',
       'user-agent': 'AutoRunner-ControlPlane',
       'x-github-api-version': '2022-11-28',

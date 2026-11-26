@@ -13,6 +13,12 @@ import { DomainError } from '../../shared/src/problem.ts';
 import { log } from '../../shared/src/logger.ts';
 import { drainWebhookQueue } from '../../ms-b-query-events/src/serverless-webhooks.ts';
 
+declare module 'fastify' {
+  interface FastifyRequest {
+    startedAt?: number;
+  }
+}
+
 let cachedWaitUntil;
 async function getWaitUntil() {
   if (cachedWaitUntil !== undefined) return cachedWaitUntil;
@@ -48,6 +54,7 @@ export async function buildRestApp() {
     mode: 'static',
     specification: {
       path: './contracts/openapi.yaml',
+      baseDir: path.resolve('contracts'),
       postProcessor: (document) => ({ ...document, servers: [{ url: config.publicBaseUrl }] }),
     },
   });
@@ -119,7 +126,7 @@ export async function buildRestApp() {
         });
       }
       const headers = fromNodeHeaders(request.headers);
-      const init = { method: request.method, headers };
+      const init: RequestInit = { method: request.method, headers };
       if (request.body !== undefined && !['GET', 'HEAD'].includes(request.method)) {
         init.body = JSON.stringify(request.body);
         headers.delete('content-length');
@@ -147,7 +154,7 @@ export async function buildRestApp() {
         code: 'NOT_FOUND',
       })
   );
-  app.setErrorHandler(async (error, req, reply) => {
+  app.setErrorHandler(async (error: any, req, reply) => {
     if (error instanceof DomainError) {
       return reply.code(error.status).type('application/problem+json').send({
         type: `urn:autorunner:problem:${error.code}`,

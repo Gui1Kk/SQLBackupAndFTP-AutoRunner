@@ -295,7 +295,8 @@ const yoga = createYoga({
           );
           return new GraphQLError(clean, {
             nodes: (error as GraphQLError).nodes,
-            locations: (error as GraphQLError).locations,
+            source: (error as GraphQLError).source,
+            positions: (error as GraphQLError).positions,
             path: (error as GraphQLError).path,
             extensions: (error as GraphQLError).extensions,
           });

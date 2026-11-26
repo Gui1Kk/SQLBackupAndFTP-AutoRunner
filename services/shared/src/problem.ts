@@ -11,6 +11,10 @@ export function problem(reply, status, code, title, detail, extra = {}) {
 }
 
 export class DomainError extends Error {
+  code: string;
+  status: number;
+  meta: Record<string, unknown>;
+
   constructor(code, message, status = 400, meta = {}) {
     super(message);
     this.name = 'DomainError';

@@ -471,8 +471,8 @@ export async function registerRoutes(app) {
     const agent = await agentById(req.params.agentId, orgScope);
     assertAgentActive(agent);
     requireCapability(agent, 'diagnostics');
-    const body = req.body || {};
-    const payload = {};
+    const body: { includeLogs?: boolean; reason?: string } = req.body || {};
+    const payload: { includeLogs?: boolean; reason?: string } = {};
     if (body.includeLogs !== undefined) payload.includeLogs = body.includeLogs;
     if (body.reason !== undefined) payload.reason = body.reason;
     const result = await createCommand({ agent, type: 'collectDiagnostics', payload, idempotencyKey: idempotency(req), principal: p, request: req });
@@ -897,7 +897,7 @@ export async function registerRoutes(app) {
       metadata: { organizationId: orgId, purpose: String(req.body.purpose || 'integration').trim().slice(0, 100) },
       permissions,
     };
-    if (req.body.expiresIn !== undefined) keyBody.expiresIn = req.body.expiresIn;
+    if (req.body.expiresIn !== undefined) (keyBody as typeof keyBody & { expiresIn?: number }).expiresIn = req.body.expiresIn;
 
     const result = await auth.api.createApiKey({ body: keyBody });
     try {
