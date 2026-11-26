@@ -76,6 +76,17 @@ hb_start=gateway.find("if (msg.type === 'heartbeat') {"); hb=gateway[hb_start:ga
 add('Heartbeat redespacha comandos pendentes','dispatchPending(agent.id)' in hb,'fallback quando o NOTIFY caiu em outra instância')
 add('Socket fecha antes do maxDuration da Vercel',"socketMaxLifetimeSeconds: envInt('SOCKET_MAX_LIFETIME_SECONDS', process.env.VERCEL ? 270 : 0)" in rd('services/shared/src/config.ts') and "ws.close(1012, 'max-lifetime')" in realtime,'270 s < maxDuration 300 s')
 
+# 3.5.2 (#38, parte 2): Execuções REST/GraphQL/UI, fast-path de descoberta, Manager async e RemoteAgent background/cache.
+routes_ts=rd('services/ms-a-rest/src/routes.ts'); domain_ts=rd('services/ms-a-rest/src/domain.ts'); resolvers_ts=rd('services/ms-b-query-events/src/resolvers.ts')
+app_js=rd('apps/central-web/app.js'); app_css=rd('apps/central-web/app.css'); index_html=rd('apps/central-web/index.html'); remote_agent=rd('agent/remote-control/AutoRunner.RemoteAgent.psm1')
+add('A3: rota /api/v1/executions/:executionId/log com escopo e redactText','/api/v1/executions/:executionId/log' in routes_ts and 'executionLogView' in routes_ts and 'redactText(String(row.cli_output))' in domain_ts,'cliOutput sob demanda redigido')
+add('A3: GraphQL executions expõe filtros e completedAt/durationSeconds/errorCategory','executions(organizationId: ID, clientId: ID, machineId: ID, jobId: ID, status: String' in resolvers_ts and 'Execution: {' in resolvers_ts,'filtros + cliOutput resolver')
+add('B: Tela de Execuções usa 3 selects, colunas e Ver log sem busca livre','executionFilter' not in index_html and all(x in index_html for x in ('executionOrgFilter','executionClientFilter','executionStatusFilter')) and 'openExecutionLog' in app_js and 'summary-ellipsis' in app_css,'filtros dropdown + modal de log')
+add('B: Cache busting central-web-6 em todos os HTMLs','/app.js?v=central-web-6' in index_html and all('/app.css?v=central-web-6' in rd(p) for p in ('apps/central-web/index.html','apps/central-web/scalar.html','apps/central-web/webhook-guide.html')),'app.js + app.css v6')
+add('C3: Find-SqlBackupAndFTPInstallations tem fast-path antes de CIM/WMI',0 < core.find('if (-not $DeepSearch)') < core.find('Win32_Service',core.find('function Find-SqlBackupAndFTPInstallations')) and 'Get-SqlBackupAndFTPServiceFast' in core,'retorna antes de WMI/Registro completo')
+add('C4: Show-ConfigurationDialog usa -Quick e Runspace async sem travar UI','Get-SqlBackupAndFTPInstall -AllowNotFound -Quick' in manager and '$dialog.Add_Shown({' in manager and 'Get-SqlBakJobs -InstallInfo $InstallObj' in manager,'descoberta em background')
+add('C5: RemoteAgent cache TTL, background tasks, poda de cache e Resolve-AgentNativeJobId','Start-AsyncJobCommandTask' in remote_agent and 'Start-AsyncJobEnvironmentPrewarmTask' in remote_agent and 'Optimize-AgentCacheRecord' in remote_agent and 'JOB_NOT_FOUND' in remote_agent[remote_agent.find('function Resolve-AgentNativeJobId'):remote_agent.find('function Start-AgentBackgroundTask')],'60s TTL + AGT-13 + compactação + CLI fallback')
+
 report={'tool':'V301-Regression-QA.py','passed':sum(x['passed'] for x in R),'failed':sum(not x['passed'] for x in R),'results':R}
 (ROOT/'test-results').mkdir(exist_ok=True); (ROOT/'test-results/v301-regression.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
 sys.exit(1 if report['failed'] else 0)

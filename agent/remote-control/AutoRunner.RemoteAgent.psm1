@@ -11,13 +11,23 @@ $script:AgentUpdateTaskName = 'SQLBackupAndFTP AutoRunner SelfUpdate'
 $script:AgentTaskPath = '\Alpha Software\'
 $script:ProtocolVersion = 1
 $script:MaxMessageBytes = 1024 * 1024
-$script:CommandCacheLimit = 200
+$script:CommandCacheLimit = 50
+$script:DiscoveryCacheTtlSeconds = 60
 $script:MaxSummaryBytes = 4096
 $script:MaxErrorSummaryChars = 2000
 $script:MaxCliOutputBytes = 65536
 $script:CoreModuleImported = $false
 $script:CommandCache = $null
 $script:CommandCacheLoadedPath = $null
+$script:LastPersistedCacheHash = ''
+$script:InstallCache = $null
+$script:InstallCacheExpiresUtc = [DateTime]::MinValue
+$script:JobsCache = $null
+$script:JobsCacheInstallDir = ''
+$script:JobsCacheExpiresUtc = [DateTime]::MinValue
+$script:JobEnvCache = $null
+$script:JobEnvCacheInstallDir = ''
+$script:JobEnvCacheExpiresUtc = [DateTime]::MinValue
 $script:ActiveRunnerMutex = $null
 $script:AgentStartedUtc = [DateTime]::UtcNow
 
@@ -553,12 +563,70 @@ function Initialize-AgentCommandCache {
     $script:CommandCacheLoadedPath = $path
 }
 
+function Optimize-AgentCacheRecord($Record) {
+    if ($null -eq $Record) { return $null }
+    $isPending = [bool](Get-AutoRunnerPropertyValue -InputObject $Record -Name 'pendingDelivery' -Default $false)
+    if ($isPending) { return $Record }
+    $recType = [string](Get-AutoRunnerPropertyValue -InputObject $Record -Name 'type' -Default '')
+    $completed = Get-AutoRunnerPropertyValue -InputObject $Record -Name 'completedPayload'
+    $compactCompleted = $completed
+    if ($null -ne $completed) {
+        $compStatus = [string](Get-AutoRunnerPropertyValue -InputObject $completed -Name 'status' -Default 'succeeded')
+        $compSuccess = [bool](Get-AutoRunnerPropertyValue -InputObject $completed -Name 'success' -Default ($compStatus -eq 'succeeded'))
+        $compErrCode = Get-AutoRunnerPropertyValue -InputObject $completed -Name 'errorCode'
+        $compErrSum = [string](Get-AutoRunnerPropertyValue -InputObject $completed -Name 'errorSummary' -Default '')
+        if ($compErrSum.Length -gt 512) { $compErrSum = $compErrSum.Substring(0, 512) }
+        $compactResult = $null
+        $origResult = Get-AutoRunnerPropertyValue -InputObject $completed -Name 'result'
+        if ($null -ne $origResult) {
+            if ($recType -in @('getJobLogs', 'getJobConfig', 'getJobEnvironment', 'command.getJobLogs', 'command.getJobConfig', 'command.getJobEnvironment')) {
+                $compactResult = [ordered]@{ pruned = $true }
+            } else {
+                $serializedLen = 0
+                try { $serializedLen = ($origResult | ConvertTo-Json -Depth 6 -Compress).Length } catch { $serializedLen = 4096 }
+                if ($serializedLen -gt 2048) {
+                    $compactResult = [ordered]@{ pruned = $true }
+                } else {
+                    $compactResult = $origResult
+                }
+            }
+        }
+        $compactCompleted = [ordered]@{
+            commandId = [string](Get-AutoRunnerPropertyValue -InputObject $completed -Name 'commandId' -Default '')
+            status = $compStatus
+            success = $compSuccess
+            result = $compactResult
+            errorCode = $compErrCode
+            errorSummary = if ([string]::IsNullOrWhiteSpace($compErrSum)) { $null } else { $compErrSum }
+        }
+    }
+    return [pscustomobject]@{
+        commandId = [string](Get-AutoRunnerPropertyValue -InputObject $Record -Name 'commandId' -Default '')
+        type = $recType
+        completedPayload = $compactCompleted
+        executionPayload = $null
+        extraEnvelope = $null
+        pendingDelivery = $false
+        completedAt = [string](Get-AutoRunnerPropertyValue -InputObject $Record -Name 'completedAt' -Default '')
+    }
+}
+
 function Persist-AgentCommandCache {
     [void](Get-RemoteAgentRoot -Create)
     $path = Get-RemoteAgentCommandCachePath
     Assert-RemoteAgentSafePath -Path $path
-    Write-AutoRunnerJsonAtomic -InputObject @($script:CommandCache.ToArray()) -Path $path -Depth 15
+    $items = @($script:CommandCache.ToArray())
+    $jsonPayload = ConvertTo-Json -InputObject $items -Depth 15 -Compress
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($jsonPayload)))).Replace('-', '')
+    } finally { $sha.Dispose() }
+    if ($hash -ceq $script:LastPersistedCacheHash -and (Test-Path -LiteralPath $path -PathType Leaf)) {
+        return
+    }
+    Write-AutoRunnerJsonAtomic -InputObject $items -Path $path -Depth 15
     if (Test-AutoRunnerAdministrator) { Protect-RemoteAgentFileSystemAcl -Path $path }
+    $script:LastPersistedCacheHash = $hash
 }
 
 function Read-AgentCommandCache {
@@ -590,7 +658,7 @@ function Save-CachedAgentCommand {
     $next = [System.Collections.Generic.List[object]]::new()
     foreach ($item in $script:CommandCache) {
         if ([string](Get-AutoRunnerPropertyValue -InputObject $item -Name 'commandId' -Default '') -ne $CommandId) {
-            [void]$next.Add($item)
+            [void]$next.Add((Optimize-AgentCacheRecord $item))
         }
     }
     $record = [pscustomobject]@{
@@ -602,8 +670,17 @@ function Save-CachedAgentCommand {
         pendingDelivery = $PendingDelivery
         completedAt = ([DateTime]::UtcNow.ToString('o'))
     }
-    [void]$next.Add($record)
-    while ($next.Count -gt $script:CommandCacheLimit) { $next.RemoveAt(0) }
+    [void]$next.Add((Optimize-AgentCacheRecord $record))
+    $deliveredCount = 0
+    for ($idx = $next.Count - 1; $idx -ge 0; $idx--) {
+        $isPend = [bool](Get-AutoRunnerPropertyValue -InputObject $next[$idx] -Name 'pendingDelivery' -Default $false)
+        if (-not $isPend) {
+            $deliveredCount++
+            if ($deliveredCount -gt $script:CommandCacheLimit) {
+                $next.RemoveAt($idx)
+            }
+        }
+    }
     $script:CommandCache = $next
     Persist-AgentCommandCache
 }
@@ -611,13 +688,13 @@ function Save-CachedAgentCommand {
 function Set-CachedAgentCommandDelivered([string]$CommandId) {
     Initialize-AgentCommandCache
     $changed = $false
-    foreach ($item in $script:CommandCache) {
+    for ($i = 0; $i -lt $script:CommandCache.Count; $i++) {
+        $item = $script:CommandCache[$i]
         if ([string](Get-AutoRunnerPropertyValue -InputObject $item -Name 'commandId' -Default '') -eq $CommandId) {
-            if ($item.PSObject.Properties['pendingDelivery']) {
-                if ([bool]$item.pendingDelivery) {
-                    $item.pendingDelivery = $false
-                    $changed = $true
-                }
+            if ($item.PSObject.Properties['pendingDelivery'] -and [bool]$item.pendingDelivery) {
+                $item.pendingDelivery = $false
+                $script:CommandCache[$i] = Optimize-AgentCacheRecord $item
+                $changed = $true
             }
         }
     }
@@ -1105,8 +1182,30 @@ function Complete-RunningAgentJobs($Socket, $Running) {
     }
 }
 
+function Clear-AgentDiscoveryCache {
+    param([switch]$IncludeInstall)
+    if ($IncludeInstall) {
+        $script:InstallCache = $null
+        $script:InstallCacheExpiresUtc = [DateTime]::MinValue
+    }
+    $script:JobsCache = $null
+    $script:JobsCacheInstallDir = ''
+    $script:JobsCacheExpiresUtc = [DateTime]::MinValue
+    $script:JobEnvCache = $null
+    $script:JobEnvCacheInstallDir = ''
+    $script:JobEnvCacheExpiresUtc = [DateTime]::MinValue
+}
+
 function Resolve-AgentSqlBakInstall {
+    param([switch]$ForceRefresh)
     Import-RemoteAgentCore
+    $now = [DateTime]::UtcNow
+    if (-not $ForceRefresh -and $null -ne $script:InstallCache -and $now -lt $script:InstallCacheExpiresUtc) {
+        $cachedCli = [string](Get-AutoRunnerPropertyValue -InputObject $script:InstallCache -Name 'CliPath' -Default '')
+        if ($cachedCli -and (Test-Path -LiteralPath $cachedCli -PathType Leaf)) {
+            return $script:InstallCache
+        }
+    }
     $all = @(Find-SqlBackupAndFTPInstallations -Quick)
     if ($all.Count -eq 0) { $all = @(Find-SqlBackupAndFTPInstallations -DeepSearch) }
     if ($all.Count -eq 0) { throw (New-AgentCommandException 'SQLBackupAndFTP não encontrado.' 'SQLBACKUP_NOT_FOUND') }
@@ -1116,7 +1215,11 @@ function Resolve-AgentSqlBakInstall {
         if (-not $cli -or -not (Test-Path -LiteralPath $cli -PathType Leaf)) { continue }
         # Job commands run SqlBak.Job.Cli.exe as SYSTEM: same trust check as executeJob (AGT-04).
         $sec = Test-AutoRunnerExecutionPathSecurity -ExecutablePath $cli
-        if ($sec.IsSafe) { return $candidate }
+        if ($sec.IsSafe) {
+            $script:InstallCache = $candidate
+            $script:InstallCacheExpiresUtc = [DateTime]::UtcNow.AddSeconds($script:DiscoveryCacheTtlSeconds)
+            return $candidate
+        }
         $issues += @($sec.Issues)
     }
     if ($issues.Count -gt 0) {
@@ -1125,8 +1228,38 @@ function Resolve-AgentSqlBakInstall {
     throw (New-AgentCommandException 'SqlBak.Job.Cli.exe não encontrado.' 'CLI_NOT_FOUND')
 }
 
+function Get-AgentCachedJobs {
+    param([Parameter(Mandatory = $true)]$Install, [switch]$ForceRefresh)
+    Import-RemoteAgentCore
+    $installDir = [string](Get-AutoRunnerPropertyValue -InputObject $Install -Name 'InstallDir' -Default '')
+    $now = [DateTime]::UtcNow
+    if (-not $ForceRefresh -and $null -ne $script:JobsCache -and $script:JobsCacheInstallDir -ceq $installDir -and $now -lt $script:JobsCacheExpiresUtc) {
+        return $script:JobsCache
+    }
+    $disc = Get-SqlBakJobs -InstallInfo $Install
+    $script:JobsCache = $disc
+    $script:JobsCacheInstallDir = $installDir
+    $script:JobsCacheExpiresUtc = [DateTime]::UtcNow.AddSeconds($script:DiscoveryCacheTtlSeconds)
+    return $disc
+}
+
+function Get-AgentCachedJobEnvironment {
+    param([Parameter(Mandatory = $true)]$Install, [switch]$ForceRefresh)
+    Import-RemoteAgentCore
+    $installDir = [string](Get-AutoRunnerPropertyValue -InputObject $Install -Name 'InstallDir' -Default '')
+    $now = [DateTime]::UtcNow
+    if (-not $ForceRefresh -and $null -ne $script:JobEnvCache -and $script:JobEnvCacheInstallDir -ceq $installDir -and $now -lt $script:JobEnvCacheExpiresUtc) {
+        return $script:JobEnvCache
+    }
+    $envData = Get-SqlBakJobEnvironment -InstallDir $installDir -CliPath ([string]$Install.CliPath)
+    $script:JobEnvCache = $envData
+    $script:JobEnvCacheInstallDir = $installDir
+    $script:JobEnvCacheExpiresUtc = [DateTime]::UtcNow.AddSeconds($script:DiscoveryCacheTtlSeconds)
+    return $envData
+}
+
 function Test-AgentNativeJobAvailable($Install, [int]$NativeJobId) {
-    $discovery = Get-SqlBakJobs -InstallInfo $Install
+    $discovery = Get-AgentCachedJobs -Install $Install
     foreach ($job in @($discovery.Jobs)) {
         $jid = 0
         if ([int]::TryParse([string]$job.Id, [ref]$jid) -and $jid -eq $NativeJobId) {
@@ -1140,19 +1273,49 @@ function Test-AgentNativeJobAvailable($Install, [int]$NativeJobId) {
 
 function Resolve-AgentNativeJobId($Install, $Payload) {
     $rawId = [string](Get-AutoRunnerPropertyValue -InputObject $Payload -Name 'nativeJobId' -Default '')
+    $jobName = ([string](Get-AutoRunnerPropertyValue -InputObject $Payload -Name 'jobName' -Default '')).Trim()
     $parsedId = 0
-    if ([int]::TryParse($rawId, [ref]$parsedId) -and $parsedId -gt 0) { return $parsedId }
-    $jobName = [string](Get-AutoRunnerPropertyValue -InputObject $Payload -Name 'jobName' -Default '')
-    if (-not [string]::IsNullOrWhiteSpace($jobName)) {
-        $discovery = Get-SqlBakJobs -InstallInfo $Install
-        foreach ($job in @($discovery.Jobs)) {
-            if ([string]$job.Name -ceq $jobName -and $job.Id) {
-                $idVal = 0
-                if ([int]::TryParse([string]$job.Id, [ref]$idVal) -and $idVal -gt 0) { return $idVal }
+    $hasParsedId = ([int]::TryParse($rawId, [ref]$parsedId) -and $parsedId -gt 0)
+
+    function Find-LiveJobMatch($JobsList, [int]$TargetId, [string]$TargetName) {
+        $byId = $null
+        $byNameExact = $null
+        $byNameInsensitive = $null
+        foreach ($job in @($JobsList)) {
+            $jid = 0
+            $jName = ([string](Get-AutoRunnerPropertyValue -InputObject $job -Name 'Name' -Default '')).Trim()
+            if ([int]::TryParse([string]$job.Id, [ref]$jid) -and $jid -gt 0) {
+                if ($TargetId -gt 0 -and $jid -eq $TargetId) { $byId = [pscustomobject]@{ Id = $jid; Name = $jName } }
+                if (-not [string]::IsNullOrWhiteSpace($TargetName)) {
+                    if ($null -eq $byNameExact -and $jName -ceq $TargetName) { $byNameExact = $jid }
+                    if ($null -eq $byNameInsensitive -and $jName -ieq $TargetName) { $byNameInsensitive = $jid }
+                }
             }
         }
+        if ($null -ne $byId -and ([string]::IsNullOrWhiteSpace($TargetName) -or $byId.Name -ieq $TargetName)) {
+            return $byId.Id
+        }
+        if ($null -ne $byNameExact) { return $byNameExact }
+        if ($null -ne $byNameInsensitive) { return $byNameInsensitive }
+        return $null
     }
-    throw 'Identificador nativo do job (nativeJobId) não localizado.'
+
+    $discovery = Get-AgentCachedJobs -Install $Install
+    $resolved = Find-LiveJobMatch -JobsList $discovery.Jobs -TargetId $parsedId -TargetName $jobName
+    if ($null -ne $resolved) { return [int]$resolved }
+
+    $freshDiscovery = Get-AgentCachedJobs -Install $Install -ForceRefresh
+    $resolved = Find-LiveJobMatch -JobsList $freshDiscovery.Jobs -TargetId $parsedId -TargetName $jobName
+    if ($null -ne $resolved) { return [int]$resolved }
+
+    try {
+        $cliJobs = @(Get-SqlBakJobsFromCli -CliPath ([string]$Install.CliPath))
+        $resolved = Find-LiveJobMatch -JobsList $cliJobs -TargetId $parsedId -TargetName $jobName
+        if ($null -ne $resolved) { return [int]$resolved }
+    } catch {}
+
+    $detailLabel = if ($hasParsedId -and -not [string]::IsNullOrWhiteSpace($jobName)) { "#$parsedId ('$jobName')" } elseif (-not [string]::IsNullOrWhiteSpace($jobName)) { "'$jobName'" } elseif ($hasParsedId) { "#$parsedId" } else { '(desconhecido)' }
+    throw (New-AgentCommandException "Job $detailLabel não encontrado no SQLBackupAndFTP." 'JOB_NOT_FOUND')
 }
 
 function Start-AgentBackgroundTask {
@@ -1201,6 +1364,199 @@ function Start-AsyncInventoryTask([string]$CommandId) {
         Import-Module $CorePath -Force -DisableNameChecking
         Import-Module $ModulePath -Force -DisableNameChecking
         return (Get-RemoteAgentInventory)
+    }
+}
+
+function Start-AsyncJobEnvironmentPrewarmTask([string]$CommandId) {
+    $modulePath = Join-Path $PSScriptRoot 'AutoRunner.RemoteAgent.psm1'
+    $corePath = Get-RemoteAgentCoreModule
+    return Start-AgentBackgroundTask -CommandId $CommandId -TaskType 'prewarmJobEnv' -Parameters @{
+        ModulePath = $modulePath
+        CorePath = $corePath
+    } -ScriptBlock {
+        param([string]$ModulePath, [string]$CorePath)
+        Set-StrictMode -Version 2.0
+        $ErrorActionPreference = 'Stop'
+        Import-Module $CorePath -Force -DisableNameChecking
+        Import-Module $ModulePath -Force -DisableNameChecking
+        $install = Resolve-AgentSqlBakInstall
+        $jobs = Get-SqlBakJobs -InstallInfo $install
+        $envData = Get-SqlBakJobEnvironment -InstallDir ([string]$install.InstallDir) -CliPath ([string]$install.CliPath)
+        return [pscustomobject]@{
+            Install = $install
+            Jobs = $jobs
+            Environment = $envData
+        }
+    }
+}
+
+function Start-AsyncJobCommandTask {
+    param(
+        [Parameter(Mandatory = $true)][string]$CommandId,
+        [Parameter(Mandatory = $true)][string]$TaskType,
+        [Parameter(Mandatory = $true)]$Cmd,
+        $CachedInstall = $null,
+        $CachedJobs = $null,
+        $CachedEnv = $null
+    )
+    $modulePath = Join-Path $PSScriptRoot 'AutoRunner.RemoteAgent.psm1'
+    $corePath = Get-RemoteAgentCoreModule
+    $cmdJson = $Cmd | ConvertTo-Json -Depth 20 -Compress
+    return Start-AgentBackgroundTask -CommandId $CommandId -TaskType $TaskType -Parameters @{
+        ModulePath = $modulePath
+        CorePath = $corePath
+        CommandId = $CommandId
+        TaskType = $TaskType
+        CmdJson = $cmdJson
+        MaxMessageBytes = $script:MaxMessageBytes
+        MaxErrorSummaryChars = $script:MaxErrorSummaryChars
+        CachedInstall = $CachedInstall
+        CachedJobs = $CachedJobs
+        CachedEnv = $CachedEnv
+    } -ScriptBlock {
+        param(
+            [string]$ModulePath,
+            [string]$CorePath,
+            [string]$CommandId,
+            [string]$TaskType,
+            [string]$CmdJson,
+            [int]$MaxMessageBytes,
+            [int]$MaxErrorSummaryChars,
+            $CachedInstall,
+            $CachedJobs,
+            $CachedEnv
+        )
+        Set-StrictMode -Version 2.0
+        $ErrorActionPreference = 'Stop'
+        Import-Module $CorePath -Force -DisableNameChecking
+        Import-Module $ModulePath -Force -DisableNameChecking
+        try {
+            $cmdObj = $CmdJson | ConvertFrom-Json
+            $cmdPayload = Get-AutoRunnerPropertyValue -InputObject $cmdObj -Name 'payload'
+            $cmdJobId = Get-AutoRunnerPropertyValue -InputObject $cmdObj -Name 'jobId' -Default $null
+
+            $install = if ($null -ne $CachedInstall -and [string](Get-AutoRunnerPropertyValue -InputObject $CachedInstall -Name 'CliPath' -Default '') -and (Test-Path -LiteralPath ([string]$CachedInstall.CliPath) -PathType Leaf)) {
+                $CachedInstall
+            } else {
+                Resolve-AgentSqlBakInstall
+            }
+            if ($null -ne $install) {
+                $script:InstallCache = $install
+                $script:InstallCacheExpiresUtc = [DateTime]::UtcNow.AddSeconds(60)
+            }
+            if ($null -ne $CachedJobs -and $null -ne $install) {
+                $script:JobsCache = $CachedJobs
+                $script:JobsCacheInstallDir = [string]$install.InstallDir
+                $script:JobsCacheExpiresUtc = [DateTime]::UtcNow.AddSeconds(60)
+            }
+
+            $resultObj = $null
+            $inventorySnapshot = $null
+            $invalidateCache = $false
+            $freshEnv = $null
+
+            switch ($TaskType) {
+                'getJobConfig' {
+                    $nativeJobId = Resolve-AgentNativeJobId $install $cmdPayload
+                    Test-AgentNativeJobAvailable $install $nativeJobId
+                    $cfg = Get-SqlBakJobConfigExport -CliPath ([string]$install.CliPath) -JobId $nativeJobId
+                    $resultObj = @{ jobId = $cmdJobId; nativeJobId = $nativeJobId; config = $cfg }
+                }
+                'getJobEnvironment' {
+                    $envData = if ($null -ne $CachedEnv) {
+                        $CachedEnv
+                    } else {
+                        Get-SqlBakJobEnvironment -InstallDir ([string]$install.InstallDir) -CliPath ([string]$install.CliPath)
+                    }
+                    $freshEnv = $envData
+                    $donePreview = [ordered]@{ commandId = $CommandId; status = 'succeeded'; success = $true; result = @{ environment = $envData } }
+                    $envPreview = New-AgentEnvelope 'command.completed' $donePreview $CommandId
+                    $byteLen = [Text.Encoding]::UTF8.GetByteCount(($envPreview | ConvertTo-Json -Depth 16 -Compress))
+                    if ($byteLen -gt ($MaxMessageBytes - 16384) -and $donePreview.result.environment.initialDatabases -and $donePreview.result.environment.initialDatabases.databases) {
+                        $donePreview.result.environment.initialDatabases.databases = @($donePreview.result.environment.initialDatabases.databases | Select-Object -First 200)
+                    }
+                    $resultObj = $donePreview.result
+                }
+                'testJobConnection' {
+                    $connSpec = Get-AutoRunnerPropertyValue -InputObject $cmdPayload -Name 'connection' -Default $cmdPayload
+                    if ($null -eq $connSpec) {
+                        throw (New-AgentCommandException 'Configuração de conexão ausente.' 'INVALID_ARGS')
+                    }
+                    $resultObj = Test-SqlBakDatabaseConnection -CliPath ([string]$install.CliPath) -Connection $connSpec -ConnectTimeoutSeconds 8
+                }
+                'createJob' {
+                    $spec = Get-AutoRunnerPropertyValue -InputObject $cmdPayload -Name 'spec' -Default $cmdPayload
+                    if ($null -eq $spec) { throw (New-AgentCommandException 'Especificação do job ausente.' 'INVALID_ARGS') }
+                    $saved = Save-SqlBakJobConfig -CliPath ([string]$install.CliPath) -Config $spec
+                    $invalidateCache = $true
+                    try { $inventorySnapshot = Get-RemoteAgentInventory } catch {}
+                    $resultObj = @{ created = $true; jobName = $saved.JobName; output = $saved.Output }
+                }
+                'updateJob' {
+                    $nativeJobId = Resolve-AgentNativeJobId $install $cmdPayload
+                    Test-AgentNativeJobAvailable $install $nativeJobId
+                    $spec = Get-AutoRunnerPropertyValue -InputObject $cmdPayload -Name 'spec' -Default $cmdPayload
+                    if ($null -eq $spec) { throw (New-AgentCommandException 'Especificação do job ausente.' 'INVALID_ARGS') }
+                    $saved = Save-SqlBakJobConfig -CliPath ([string]$install.CliPath) -Config $spec -ExistingJobId $nativeJobId
+                    $invalidateCache = $true
+                    try { $inventorySnapshot = Get-RemoteAgentInventory } catch {}
+                    $resultObj = @{ updated = $true; nativeJobId = $nativeJobId; jobName = $saved.JobName; output = $saved.Output }
+                }
+                'deleteJob' {
+                    $nativeJobId = Resolve-AgentNativeJobId $install $cmdPayload
+                    Test-AgentNativeJobAvailable $install $nativeJobId
+                    $removed = Remove-SqlBakJob -CliPath ([string]$install.CliPath) -JobId $nativeJobId
+                    $invalidateCache = $true
+                    try { $inventorySnapshot = Get-RemoteAgentInventory } catch {}
+                    $resultObj = @{ deleted = $true; nativeJobId = $nativeJobId; output = $removed.Output }
+                }
+                'getJobLogs' {
+                    $nativeJobId = Resolve-AgentNativeJobId $install $cmdPayload
+                    $reqRuns = [int](Get-AutoRunnerPropertyValue -InputObject $cmdPayload -Name 'limitRuns' -Default 15)
+                    $reqLogs = [int](Get-AutoRunnerPropertyValue -InputObject $cmdPayload -Name 'limitLogEntriesPerRun' -Default 100)
+                    if ($reqRuns -le 0) { $reqRuns = 15 }
+                    if ($reqLogs -le 0) { $reqLogs = 100 }
+                    $selectedResult = $null
+                    foreach ($capRuns in @($reqRuns, [Math]::Min($reqRuns, 5), [Math]::Min($reqRuns, 2), 1)) {
+                        $logs = Get-SqlBakJobNativeLogs -InstallDir ([string]$install.InstallDir) -JobId $nativeJobId -LimitRuns $capRuns -LimitLogEntriesPerRun $reqLogs
+                        $candidateRes = @{ jobId = $cmdJobId; nativeJobId = $nativeJobId; nativeLogs = $logs }
+                        $candidate = [ordered]@{ commandId = $CommandId; status = 'succeeded'; success = $true; result = $candidateRes }
+                        $envPreview = New-AgentEnvelope 'command.completed' $candidate $CommandId
+                        $byteLen = [Text.Encoding]::UTF8.GetByteCount(($envPreview | ConvertTo-Json -Depth 15 -Compress))
+                        $selectedResult = $candidateRes
+                        if ($byteLen -le ($MaxMessageBytes - 16384)) { break }
+                    }
+                    $resultObj = $selectedResult
+                }
+                default {
+                    throw (New-AgentCommandException "TaskType não suportado: $TaskType" 'UNSUPPORTED_COMMAND')
+                }
+            }
+
+            return [pscustomobject]@{
+                Ok = $true
+                CompletedPayload = [ordered]@{ commandId = $CommandId; status = 'succeeded'; success = $true; result = $resultObj }
+                InventorySnapshot = $inventorySnapshot
+                InvalidateCache = $invalidateCache
+                CacheInstall = $install
+                CacheJobs = $script:JobsCache
+                CacheEnv = $freshEnv
+            }
+        } catch {
+            $errCode = [string](Get-AutoRunnerPropertyValue -InputObject $_.Exception.Data -Name 'AgentCommandErrorCode' -Default '')
+            if ([string]::IsNullOrWhiteSpace($errCode) -and $_.Exception.Data -and $_.Exception.Data.Contains('AgentCommandErrorCode')) {
+                $errCode = [string]$_.Exception.Data['AgentCommandErrorCode']
+            }
+            if ([string]::IsNullOrWhiteSpace($errCode)) { $errCode = 'AGENT_COMMAND_ERROR' }
+            $errSummary = Format-AgentUtf8Truncated -Text $_.Exception.Message -MaxBytes $MaxErrorSummaryChars
+            if ($errSummary.Length -gt $MaxErrorSummaryChars) { $errSummary = $errSummary.Substring(0, $MaxErrorSummaryChars) }
+            return [pscustomobject]@{
+                Ok = $false
+                ErrorCode = $errCode
+                ErrorSummary = $errSummary
+                InvalidateCache = $false
+            }
+        }
     }
 }
 
@@ -1680,6 +2036,87 @@ function Complete-AgentBackgroundTasks {
                     }
                 }
             }
+            'prewarmJobEnv' {
+                if ($errMsg) {
+                    Write-RemoteAgentLog ("Pré-aquecimento do ambiente de jobs falhou: $errMsg") 'WARN'
+                } elseif ($result) {
+                    $nowPre = [DateTime]::UtcNow
+                    $preInst = Get-AutoRunnerPropertyValue -InputObject $result -Name 'Install'
+                    $preJobs = Get-AutoRunnerPropertyValue -InputObject $result -Name 'Jobs'
+                    $preEnv = Get-AutoRunnerPropertyValue -InputObject $result -Name 'Environment'
+                    if ($preInst) {
+                        $script:InstallCache = $preInst
+                        $script:InstallCacheExpiresUtc = $nowPre.AddSeconds($script:DiscoveryCacheTtlSeconds)
+                        $preDir = [string](Get-AutoRunnerPropertyValue -InputObject $preInst -Name 'InstallDir' -Default '')
+                        if ($preJobs) {
+                            $script:JobsCache = $preJobs
+                            $script:JobsCacheInstallDir = $preDir
+                            $script:JobsCacheExpiresUtc = $nowPre.AddSeconds($script:DiscoveryCacheTtlSeconds)
+                        }
+                        if ($preEnv) {
+                            $script:JobEnvCache = $preEnv
+                            $script:JobEnvCacheInstallDir = $preDir
+                            $script:JobEnvCacheExpiresUtc = $nowPre.AddSeconds($script:DiscoveryCacheTtlSeconds)
+                        }
+                    }
+                }
+            }
+            { $_ -in @('getJobConfig', 'getJobEnvironment', 'testJobConnection', 'createJob', 'updateJob', 'deleteJob', 'getJobLogs') } {
+                $tType = [string]$task.TaskType
+                $ok = ($null -eq $errMsg) -and ($null -ne $result) -and [bool](Get-AutoRunnerPropertyValue -InputObject $result -Name 'Ok' -Default $false)
+                if ($ok) {
+                    $done = Get-AutoRunnerPropertyValue -InputObject $result -Name 'CompletedPayload'
+                    $invSnap = Get-AutoRunnerPropertyValue -InputObject $result -Name 'InventorySnapshot'
+                    $needInvalidate = [bool](Get-AutoRunnerPropertyValue -InputObject $result -Name 'InvalidateCache' -Default $false)
+                    if ($needInvalidate) {
+                        Clear-AgentDiscoveryCache
+                    } else {
+                        $nowUpd = [DateTime]::UtcNow
+                        $cInst = Get-AutoRunnerPropertyValue -InputObject $result -Name 'CacheInstall'
+                        $cJobs = Get-AutoRunnerPropertyValue -InputObject $result -Name 'CacheJobs'
+                        $cEnv = Get-AutoRunnerPropertyValue -InputObject $result -Name 'CacheEnv'
+                        if ($cInst) {
+                            $script:InstallCache = $cInst
+                            $script:InstallCacheExpiresUtc = $nowUpd.AddSeconds($script:DiscoveryCacheTtlSeconds)
+                            $cDir = [string](Get-AutoRunnerPropertyValue -InputObject $cInst -Name 'InstallDir' -Default '')
+                            if ($cJobs) {
+                                $script:JobsCache = $cJobs
+                                $script:JobsCacheInstallDir = $cDir
+                                $script:JobsCacheExpiresUtc = $nowUpd.AddSeconds($script:DiscoveryCacheTtlSeconds)
+                            }
+                            if ($cEnv) {
+                                $script:JobEnvCache = $cEnv
+                                $script:JobEnvCacheInstallDir = $cDir
+                                $script:JobEnvCacheExpiresUtc = $nowUpd.AddSeconds($script:DiscoveryCacheTtlSeconds)
+                            }
+                        }
+                    }
+                    $extra = if ($null -ne $invSnap) { @{ type = 'inventory.snapshot'; payload = $invSnap } } else { $null }
+                    Save-CachedAgentCommand -CommandId $key -Type $tType -CompletedPayload $done -ExtraEnvelope $extra -PendingDelivery $true
+                    if ($null -ne $Socket -and $Socket.State -eq [Net.WebSockets.WebSocketState]::Open) {
+                        try {
+                            if ($null -ne $invSnap) {
+                                Send-AgentEnvelope $Socket (New-AgentEnvelope 'inventory.snapshot' $invSnap $key)
+                            }
+                            Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.completed' $done $key)
+                            Set-CachedAgentCommandDelivered -CommandId $key
+                        } catch {}
+                    }
+                } else {
+                    $code = if ($errMsg) { 'AGENT_COMMAND_ERROR' } else { [string](Get-AutoRunnerPropertyValue -InputObject $result -Name 'ErrorCode' -Default 'AGENT_COMMAND_ERROR') }
+                    $sum = if ($errMsg) { Format-AgentUtf8Truncated -Text $errMsg -MaxBytes $script:MaxErrorSummaryChars } else { [string](Get-AutoRunnerPropertyValue -InputObject $result -Name 'ErrorSummary' -Default 'Erro ao executar comando.') }
+                    if ($sum.Length -gt $script:MaxErrorSummaryChars) { $sum = $sum.Substring(0, $script:MaxErrorSummaryChars) }
+                    $done = [ordered]@{ commandId = $key; status = 'failed'; success = $false; errorCode = $code; errorSummary = $sum }
+                    Save-CachedAgentCommand -CommandId $key -Type $tType -CompletedPayload $done -PendingDelivery $true
+                    Write-RemoteAgentLog ("Comando $key falhou ($code): $sum") 'WARN'
+                    if ($null -ne $Socket -and $Socket.State -eq [Net.WebSockets.WebSocketState]::Open) {
+                        try {
+                            Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.completed' $done $key)
+                            Set-CachedAgentCommandDelivered -CommandId $key
+                        } catch {}
+                    }
+                }
+            }
             'autoUpdateCheck' {
                 if ($errMsg) {
                     Write-RemoteAgentLog ("Verificação automática de atualização falhou: $errMsg") 'WARN'
@@ -1745,126 +2182,18 @@ function Process-AgentCommand($Socket, $Message, $Running, $BackgroundTasks) {
                 }
             }
             'command.refreshInventory' {
+                Clear-AgentDiscoveryCache -IncludeInstall
                 Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.accepted' @{ commandId = $commandId } $commandId)
                 $BackgroundTasks[$commandId] = Start-AsyncInventoryTask -CommandId $commandId
             }
-            'command.getJobConfig' {
+            { $_ -in @('command.getJobConfig', 'command.getJobEnvironment', 'command.testJobConnection', 'command.createJob', 'command.updateJob', 'command.deleteJob', 'command.getJobLogs') } {
+                $tType = $cmdType.Substring('command.'.Length)
                 Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.accepted' @{ commandId = $commandId } $commandId)
-                $install = Resolve-AgentSqlBakInstall
-                $nativeJobId = Resolve-AgentNativeJobId $install $cmd.payload
-                Test-AgentNativeJobAvailable $install $nativeJobId
-                $cfg = Get-SqlBakJobConfigExport -CliPath ([string]$install.CliPath) -JobId $nativeJobId
-                $done = [ordered]@{
-                    commandId = $commandId; status = 'succeeded'; success = $true
-                    result = @{ jobId = $cmd.jobId; nativeJobId = $nativeJobId; config = $cfg }
-                }
-                Save-CachedAgentCommand -CommandId $commandId -Type 'getJobConfig' -CompletedPayload $done -PendingDelivery $true
-                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.completed' $done $commandId)
-                Set-CachedAgentCommandDelivered -CommandId $commandId
-            }
-            'command.getJobEnvironment' {
-                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.accepted' @{ commandId = $commandId } $commandId)
-                $install = Resolve-AgentSqlBakInstall
-                $envData = Get-SqlBakJobEnvironment -InstallDir ([string]$install.InstallDir) -CliPath ([string]$install.CliPath)
-                $done = [ordered]@{
-                    commandId = $commandId; status = 'succeeded'; success = $true
-                    result = @{ environment = $envData }
-                }
-                $envPreview = New-AgentEnvelope 'command.completed' $done $commandId
-                $byteLen = [Text.Encoding]::UTF8.GetByteCount(($envPreview | ConvertTo-Json -Depth 16 -Compress))
-                if ($byteLen -gt ($script:MaxMessageBytes - 16384) -and $done.result.environment.initialDatabases -and $done.result.environment.initialDatabases.databases) {
-                    $done.result.environment.initialDatabases.databases = @($done.result.environment.initialDatabases.databases | Select-Object -First 200)
-                }
-                Save-CachedAgentCommand -CommandId $commandId -Type 'getJobEnvironment' -CompletedPayload $done -PendingDelivery $true
-                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.completed' $done $commandId)
-                Set-CachedAgentCommandDelivered -CommandId $commandId
-            }
-            'command.testJobConnection' {
-                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.accepted' @{ commandId = $commandId } $commandId)
-                $install = Resolve-AgentSqlBakInstall
-                $connSpec = Get-AutoRunnerPropertyValue -InputObject $cmd.payload -Name 'connection' -Default $cmd.payload
-                if ($null -eq $connSpec) {
-                    throw (New-AgentCommandException 'Configuração de conexão ausente.' 'INVALID_ARGS')
-                }
-                $testResult = Test-SqlBakDatabaseConnection -CliPath ([string]$install.CliPath) -Connection $connSpec -ConnectTimeoutSeconds 8
-                $done = [ordered]@{
-                    commandId = $commandId; status = 'succeeded'; success = $true
-                    result = $testResult
-                }
-                Save-CachedAgentCommand -CommandId $commandId -Type 'testJobConnection' -CompletedPayload $done -PendingDelivery $true
-                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.completed' $done $commandId)
-                Set-CachedAgentCommandDelivered -CommandId $commandId
-            }
-            'command.createJob' {
-                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.accepted' @{ commandId = $commandId } $commandId)
-                $install = Resolve-AgentSqlBakInstall
-                $spec = Get-AutoRunnerPropertyValue -InputObject $cmd.payload -Name 'spec' -Default $cmd.payload
-                if ($null -eq $spec) { throw 'Especificação do job ausente.' }
-                $saved = Save-SqlBakJobConfig -CliPath ([string]$install.CliPath) -Config $spec
-                try { Send-AgentEnvelope $Socket (New-AgentEnvelope 'inventory.snapshot' (Get-RemoteAgentInventory) $commandId) } catch {}
-                $done = [ordered]@{
-                    commandId = $commandId; status = 'succeeded'; success = $true
-                    result = @{ created = $true; jobName = $saved.JobName; output = $saved.Output }
-                }
-                Save-CachedAgentCommand -CommandId $commandId -Type 'createJob' -CompletedPayload $done -PendingDelivery $true
-                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.completed' $done $commandId)
-                Set-CachedAgentCommandDelivered -CommandId $commandId
-            }
-            'command.updateJob' {
-                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.accepted' @{ commandId = $commandId } $commandId)
-                $install = Resolve-AgentSqlBakInstall
-                $nativeJobId = Resolve-AgentNativeJobId $install $cmd.payload
-                Test-AgentNativeJobAvailable $install $nativeJobId
-                $spec = Get-AutoRunnerPropertyValue -InputObject $cmd.payload -Name 'spec' -Default $cmd.payload
-                if ($null -eq $spec) { throw 'Especificação do job ausente.' }
-                $saved = Save-SqlBakJobConfig -CliPath ([string]$install.CliPath) -Config $spec -ExistingJobId $nativeJobId
-                try { Send-AgentEnvelope $Socket (New-AgentEnvelope 'inventory.snapshot' (Get-RemoteAgentInventory) $commandId) } catch {}
-                $done = [ordered]@{
-                    commandId = $commandId; status = 'succeeded'; success = $true
-                    result = @{ updated = $true; nativeJobId = $nativeJobId; jobName = $saved.JobName; output = $saved.Output }
-                }
-                Save-CachedAgentCommand -CommandId $commandId -Type 'updateJob' -CompletedPayload $done -PendingDelivery $true
-                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.completed' $done $commandId)
-                Set-CachedAgentCommandDelivered -CommandId $commandId
-            }
-            'command.deleteJob' {
-                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.accepted' @{ commandId = $commandId } $commandId)
-                $install = Resolve-AgentSqlBakInstall
-                $nativeJobId = Resolve-AgentNativeJobId $install $cmd.payload
-                Test-AgentNativeJobAvailable $install $nativeJobId
-                $removed = Remove-SqlBakJob -CliPath ([string]$install.CliPath) -JobId $nativeJobId
-                try { Send-AgentEnvelope $Socket (New-AgentEnvelope 'inventory.snapshot' (Get-RemoteAgentInventory) $commandId) } catch {}
-                $done = [ordered]@{
-                    commandId = $commandId; status = 'succeeded'; success = $true
-                    result = @{ deleted = $true; nativeJobId = $nativeJobId; output = $removed.Output }
-                }
-                Save-CachedAgentCommand -CommandId $commandId -Type 'deleteJob' -CompletedPayload $done -PendingDelivery $true
-                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.completed' $done $commandId)
-                Set-CachedAgentCommandDelivered -CommandId $commandId
-            }
-            'command.getJobLogs' {
-                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.accepted' @{ commandId = $commandId } $commandId)
-                $install = Resolve-AgentSqlBakInstall
-                $nativeJobId = Resolve-AgentNativeJobId $install $cmd.payload
-                $reqRuns = [int](Get-AutoRunnerPropertyValue -InputObject $cmd.payload -Name 'limitRuns' -Default 15)
-                $reqLogs = [int](Get-AutoRunnerPropertyValue -InputObject $cmd.payload -Name 'limitLogEntriesPerRun' -Default 100)
-                if ($reqRuns -le 0) { $reqRuns = 15 }
-                if ($reqLogs -le 0) { $reqLogs = 100 }
-                $done = $null
-                foreach ($capRuns in @($reqRuns, [Math]::Min($reqRuns, 5), [Math]::Min($reqRuns, 2), 1)) {
-                    $logs = Get-SqlBakJobNativeLogs -InstallDir ([string]$install.InstallDir) -JobId $nativeJobId -LimitRuns $capRuns -LimitLogEntriesPerRun $reqLogs
-                    $candidate = [ordered]@{
-                        commandId = $commandId; status = 'succeeded'; success = $true
-                        result = @{ jobId = $cmd.jobId; nativeJobId = $nativeJobId; nativeLogs = $logs }
-                    }
-                    $envPreview = New-AgentEnvelope 'command.completed' $candidate $commandId
-                    $byteLen = [Text.Encoding]::UTF8.GetByteCount(($envPreview | ConvertTo-Json -Depth 15 -Compress))
-                    $done = $candidate
-                    if ($byteLen -le ($script:MaxMessageBytes - 16384)) { break }
-                }
-                Save-CachedAgentCommand -CommandId $commandId -Type 'getJobLogs' -CompletedPayload $done -PendingDelivery $true
-                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.completed' $done $commandId)
-                Set-CachedAgentCommandDelivered -CommandId $commandId
+                $nowCmd = [DateTime]::UtcNow
+                $cInstall = if ($null -ne $script:InstallCache -and $nowCmd -lt $script:InstallCacheExpiresUtc) { $script:InstallCache } else { $null }
+                $cJobs = if ($null -ne $script:JobsCache -and $nowCmd -lt $script:JobsCacheExpiresUtc) { $script:JobsCache } else { $null }
+                $cEnv = if ($tType -eq 'getJobEnvironment' -and $null -ne $script:JobEnvCache -and $nowCmd -lt $script:JobEnvCacheExpiresUtc) { $script:JobEnvCache } else { $null }
+                $BackgroundTasks[$commandId] = Start-AsyncJobCommandTask -CommandId $commandId -TaskType $tType -Cmd $cmd -CachedInstall $cInstall -CachedJobs $cJobs -CachedEnv $cEnv
             }
             'command.collectDiagnostics' {
                 Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.accepted' @{ commandId = $commandId } $commandId)
@@ -2048,6 +2377,9 @@ function Start-RemoteAgentLoop {
             $initInvTask = Start-AsyncInventoryTask -CommandId $initInvKey
             $initInvTask.TaskType = 'initialInventory'
             $backgroundTasks[$initInvKey] = $initInvTask
+
+            $prewarmKey = '__prewarm_jobenv_' + [Guid]::NewGuid().ToString('N')
+            $backgroundTasks[$prewarmKey] = Start-AsyncJobEnvironmentPrewarmTask -CommandId $prewarmKey
 
             $heartbeatTimer = [Diagnostics.Stopwatch]::StartNew()
             $responseTimer = [Diagnostics.Stopwatch]::StartNew()

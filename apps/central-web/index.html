@@ -7,7 +7,7 @@
   <title>Central AutoRunner</title>
   <link rel="icon" href="/assets/AutoRunner.png">
   <script src="/docs-theme.js?v=central-web-2"></script>
-  <link rel="stylesheet" href="/app.css?v=central-web-4">
+  <link rel="stylesheet" href="/app.css?v=central-web-6">
 </head>
 <body>
   <a class="skip-link" href="#main">Pular para o conteúdo</a>
@@ -105,8 +105,18 @@
         </div><div id="machinesTable"></div></div>
       </section>
       <section id="commandsView" class="view hidden" aria-label="Execuções">
-        <div class="panel"><div class="panel-title"><h2>Histórico de execuções</h2></div><div class="list-tools">
-          <label class="search-label">Buscar execução<input id="executionFilter" type="search" placeholder="ID, máquina, job, status ou resumo"></label>
+        <div class="panel"><div class="panel-title"><h2>Histórico de execuções</h2></div><div class="list-tools execution-filters">
+          <label>Organização<select id="executionOrgFilter"><option value="">Todas as organizações</option></select></label>
+          <label>Cliente<select id="executionClientFilter"><option value="">Todos os clientes</option></select></label>
+          <label>Status<select id="executionStatusFilter">
+            <option value="">Todos os status</option>
+            <option value="succeeded">Concluído</option>
+            <option value="failed">Falhou</option>
+            <option value="running">Executando</option>
+            <option value="queued">Em fila</option>
+            <option value="cancelled">Cancelado</option>
+            <option value="unknown">Desconhecido</option>
+          </select></label>
           <p id="executionCount" class="muted" aria-live="polite"></p>
         </div><div id="commandsTable"></div></div>
       </section>
@@ -154,6 +164,6 @@
     <div id="modalCard" class="modal-card"><button type="button" id="modalClose" class="modal-x" aria-label="Fechar">×</button><div id="modalBody"></div></div>
   </div>
   <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
-  <script type="module" src="/app.js?v=central-web-5"></script>
+  <script type="module" src="/app.js?v=central-web-6"></script>
 </body>
 </html>

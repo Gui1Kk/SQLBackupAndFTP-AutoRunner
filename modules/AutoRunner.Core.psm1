@@ -1299,9 +1299,98 @@ function Get-AutoRunnerFileVersion {
     catch { return $null }
 }
 
+function Get-SqlBackupAndFTPServiceFast {
+    [CmdletBinding()]
+    param([string]$InstallDir)
+    if (-not (Test-AutoRunnerIsWindows)) { return $null }
+    $normalizedInstall = $null
+    if (-not [string]::IsNullOrWhiteSpace($InstallDir)) {
+        try { $normalizedInstall = [IO.Path]::GetFullPath($InstallDir).TrimEnd('\') } catch {}
+    }
+    $servicesKey = $null
+    try {
+        $servicesKey = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SYSTEM\CurrentControlSet\Services')
+        if ($null -eq $servicesKey) { return $null }
+        $subKeyNames = @($servicesKey.GetSubKeyNames())
+        function Find-BestServiceMatch {
+            param([string[]]$KeyNames)
+            $matchBest = $null
+            foreach ($serviceName in @($KeyNames)) {
+                if ([string]::IsNullOrWhiteSpace($serviceName)) { continue }
+                $sub = $null
+                try {
+                    $sub = $servicesKey.OpenSubKey($serviceName)
+                    if ($null -eq $sub) { continue }
+                    $rawImage = $sub.GetValue('ImagePath', '')
+                    $pathName = if ($null -eq $rawImage) { '' } else { [string]$rawImage }
+                    if ([string]::IsNullOrWhiteSpace($pathName)) { continue }
+                    $path = Get-AutoRunnerExecutablePathFromCommandLine -CommandLine $pathName
+                    if ([string]::IsNullOrWhiteSpace($path)) { continue }
+                    $rawDisplay = $sub.GetValue('DisplayName', $serviceName)
+                    $displayName = if ($null -eq $rawDisplay -or [string]::IsNullOrWhiteSpace([string]$rawDisplay)) { $serviceName } else { [string]$rawDisplay }
+                    $fileName = [IO.Path]::GetFileName($path)
+                    $parent = $null
+                    try { $parent = [IO.Path]::GetFullPath((Split-Path -Parent $path)).TrimEnd('\') } catch {}
+                    $exactExecutable = ($fileName -ieq 'SqlBak.Service.exe')
+                    $sameInstall = ($normalizedInstall -and $parent -and $parent -ieq $normalizedInstall)
+                    $named = ($serviceName -match '(?i)SqlBak|SQLBackupAndFTP') -or ($displayName -match '(?i)SqlBak|SQLBackupAndFTP')
+                    if (-not $exactExecutable -and -not ($sameInstall -and $named)) { continue }
+                    $score = 0
+                    if ($exactExecutable) { $score += 100 }
+                    if ($sameInstall) { $score += 80 }
+                    if ($named) { $score += 20 }
+                    if ($null -eq $matchBest -or $score -gt [int]$matchBest.Score) {
+                        $startNum = $sub.GetValue('Start', $null)
+                        $startMode = switch ([string]$startNum) {
+                            '2' { 'Auto' }
+                            '3' { 'Manual' }
+                            '4' { 'Disabled' }
+                            default { '' }
+                        }
+                        $matchBest = [pscustomobject]@{
+                            Score = $score
+                            Name = $serviceName
+                            DisplayName = $displayName
+                            State = ''
+                            StartMode = $startMode
+                            PathName = $pathName
+                            ExecutablePath = $path
+                        }
+                    }
+                } catch {}
+                finally {
+                    if ($null -ne $sub) { try { $sub.Dispose() } catch {} }
+                }
+            }
+            return $matchBest
+        }
+
+        $targetedKeys = @($subKeyNames | Where-Object { $_ -match '(?i)SqlBak|SQLBackupAndFTP|Pranas' })
+        $best = Find-BestServiceMatch -KeyNames $targetedKeys
+        if ($null -eq $best) {
+            $remainingKeys = @($subKeyNames | Where-Object { $_ -notmatch '(?i)SqlBak|SQLBackupAndFTP|Pranas' })
+            $best = Find-BestServiceMatch -KeyNames $remainingKeys
+        }
+        if ($null -ne $best) {
+            try {
+                Add-Type -AssemblyName System.ServiceProcess -ErrorAction SilentlyContinue
+                $sc = [System.ServiceProcess.ServiceController]::new([string]$best.Name)
+                try { $best.State = [string]$sc.Status } finally { $sc.Dispose() }
+            } catch {}
+        }
+        return $best
+    } catch {
+        return $null
+    } finally {
+        if ($null -ne $servicesKey) { try { $servicesKey.Dispose() } catch {} }
+    }
+}
+
 function Get-SqlBackupAndFTPService {
     [CmdletBinding()]
     param([string]$InstallDir)
+    $fast = Get-SqlBackupAndFTPServiceFast -InstallDir $InstallDir
+    if ($fast) { return $fast }
     if (-not (Test-AutoRunnerIsWindows)) { return $null }
     $normalizedInstall = $null
     if (-not [string]::IsNullOrWhiteSpace($InstallDir)) {
@@ -1443,6 +1532,47 @@ function Find-SqlBackupAndFTPInstallations {
     if (-not [string]::IsNullOrWhiteSpace($PreferredPath)) { Add-SqlBakCandidate -Path $PreferredPath -Source 'Caminho informado' -Score 1200 }
     $settings = Get-AutoRunnerUserSettings
     if (-not [string]::IsNullOrWhiteSpace($settings.PreferredSqlBackupPath)) { Add-SqlBakCandidate -Path $settings.PreferredSqlBackupPath -Source 'Preferência salva' -Score 1150 }
+
+    $roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
+    foreach ($root in $roots) {
+        foreach ($name in @('SQLBackupAndFTP','SQL Backup And FTP','Pranas.NET\SQLBackupAndFTP')) {
+            Add-SqlBakCandidate -Path (Join-Path $root $name) -Source 'Pasta padrão' -Score 300
+        }
+    }
+
+    if (-not $DeepSearch) {
+        foreach ($fastCand in $candidateDirs) {
+            $fastValidated = Test-SqlBackupAndFTPDirectory -Path ([string]$fastCand.Path)
+            if (-not $fastValidated) { continue }
+            $cliRoot = [IO.Path]::GetPathRoot([string]$fastValidated.CliPath)
+            $hasReparse = $false
+            try { $hasReparse = Test-AutoRunnerPathHasReparsePoint -Path ([string]$fastValidated.CliPath) -StopAtPath $cliRoot } catch { $hasReparse = $true }
+            if ($hasReparse) { continue }
+            $fastService = if ($Quick) { $null } else { Get-SqlBackupAndFTPServiceFast -InstallDir ([string]$fastValidated.InstallDir) }
+            $fastScore = [int]$fastCand.Score
+            if ($fastService) { $fastScore += 100 }
+            if ($fastValidated.AppPath) { $fastScore += 25 }
+            $fastVersion = [version]'0.0.0.0'
+            try {
+                $m = [regex]::Match([string]$fastValidated.CliVersion, '\d+(?:\.\d+){1,3}')
+                if ($m.Success) { $fastVersion = [version]$m.Value }
+            } catch {}
+            return @([pscustomobject][ordered]@{
+                Score = $fastScore
+                SortableVersion = $fastVersion
+                InstallDir = $fastValidated.InstallDir
+                CliPath = $fastValidated.CliPath
+                CliVersion = $fastValidated.CliVersion
+                AppPath = $fastValidated.AppPath
+                AppVersion = $fastValidated.AppVersion
+                ServiceName = if ($fastService) { $fastService.Name } else { $null }
+                ServiceDisplayName = if ($fastService) { $fastService.DisplayName } else { $null }
+                ServiceState = if ($fastService) { $fastService.State } else { $null }
+                ServicePath = if ($fastService) { $fastService.ExecutablePath } else { $fastValidated.ServiceExecutable }
+                DetectionSources = @([string]$fastCand.Source)
+            })
+        }
+    }
 
     $registryPaths = @(
         'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
