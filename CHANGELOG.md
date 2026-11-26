@@ -1,5 +1,19 @@
 # Changelog
 
+## 3.5.3
+
+Hotfix crítico preservando a conexão do Remote Agent entre atualizações e destravando **Instalar automação** em pacotes de produção (`PR #48`):
+
+### Windows / Instalador & Remote Agent
+- Corrigidas chamadas `New-Item -Path ... -Force` sem `Test-Path` em `Write-ApplicationRegistry` (`scripts/Setup-Wizard.ps1`), `Set-AutoRunnerUserSettings` e `Register-AutoRunnerUninstallEntry` (`modules/AutoRunner.Core.psm1`), que recriavam a chave pai no Registro e apagavam a subchave `RemoteAgent` (`AgentId` + `SecretProtected` DPAPI) durante upgrades.
+- Estendido o reparo/reinício automático da tarefa `\Alpha Software\SQLBackupAndFTP AutoRunner Remote Agent` em `Install-Application` (`scripts/Setup-Wizard.ps1`) para todo upgrade/reparo (não apenas auto-update), além de parada preventiva antes de mover a pasta em `Move-ApplicationDirectoryForUpgrade`.
+- `Install-RemoteAgentTask` (`agent/remote-control/AutoRunner.RemoteAgent.psm1`) agora valida `Get-RemoteAgentIdentity` antes de registrar e verifica se a tarefa permaneceu em execução; `Start-RemoteAgentLoop` grava erro explícito em `agent.log` quando a identidade estiver ausente.
+- `scripts/Manager.ps1` detecta divergência entre `agent.json` e a identidade `HKLM` quando elevado e dispara reparo silencioso em segundo plano na abertura quando o agente matriculado estiver parado.
+- Removido `scripts/Invoke-QA.ps1` dos caminhos obrigatórios de `Test-AutoRunnerManifest` (`modules/AutoRunner.Core.psm1`), corrigindo a falha código `1` (`Arquivo crítico não declarado no manifesto`) em **Instalar automação** nos pacotes de produção.
+
+### QA & CI
+- Novas asserções estáticas em `tests/V301-Regression-QA.py` e novo caso integrado `Manifesto de produção aceita ausência de Invoke-QA.ps1` em `scripts/Invoke-QA.ps1` (`33 PASS / 0 FAIL / 0 SKIP`).
+
 ## 3.5.2
 
 Entrega das correções da issue `#38` (`PRs #43` e `#44`), melhorias de UX/limpeza de execuções na Central Web (`PR #45`) e ativação do gate `PSScriptAnalyzer` no QA Windows:
