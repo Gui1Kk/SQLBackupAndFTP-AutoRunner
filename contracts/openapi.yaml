@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: SQLBackupAndFTP AutoRunner Control API
-  version: 3.5.1
+  version: 3.5.2
   description: |
     API REST do Control Plane do SQLBackupAndFTP AutoRunner.
     Operações remotas são assíncronas e retornam comandos duráveis.
@@ -817,7 +817,7 @@ components:
       required: [product, version, apiVersion]
       properties:
         product: {type: string}
-        version: {type: string, const: 3.5.1}
+        version: {type: string, const: 3.5.2}
         apiVersion: {type: string, const: v1}
         latestInstallerVersion: {type: [string, 'null']}
         downloadUrl: {type: string}

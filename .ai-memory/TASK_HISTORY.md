@@ -63,3 +63,10 @@
   - **C5 (`agent/remote-control/AutoRunner.RemoteAgent.psm1`):** cache em memória TTL 60 s para instalação/jobs/ambiente, prewarm assíncrono após `welcome`, execução assíncrona em Runspace para `getJobConfig`, `getJobEnvironment`, `testJobConnection`, `createJob`, `updateJob`, `deleteJob` e `getJobLogs` com persistência antes do envio (AGT-13), invalidação em mutações, `Optimize-AgentCacheRecord` + SHA-256 skip no `command-cache.json`, e fallback por `jobName` com `JOB_NOT_FOUND` em `Resolve-AgentNativeJobId`.
 - **Evidências:** `SUPORTE-05` (`Get-SqlBackupAndFTPInstall` de `21.066,3 ms` para `192,6 ms` / `-Quick` de `7.878,7 ms` para `55,0 ms`; cache frio `6.720,1 ms` -> quente `33,0 ms`; `Resolve-AgentNativeJobId`; `Optimize-AgentCacheRecord` `13.555` -> `141`), todas as 15 suítes Python, `npm test`, `npm run typecheck`, `Invoke-QA.ps1 -Integration`, `GuiSmoke` e `TutorialSmoke`.
 - **Não verificado nesta etapa:** rodada E2E interativa no navegador autenticado e agente `v3.5.2` instalado em `Program Files` falando com a Vercel (requer deploy da Central e build/instalação do pacote `3.5.2`).
+
+## 2026-11-26 — Ajustes de Execuções, PSScriptAnalyzer e Release v3.5.2 Stable (`PR #45` + `release/3.5.2`)
+
+- **Objetivo:** simplificar os resumos de execução por job na Central Web, formatar logs remotos em Máquinas com **Ver log**, adicionar exclusão em lote exclusiva de logs remotos (`POST /api/v1/executions/delete`), ativar `PSScriptAnalyzer` no `Invoke-QA.ps1` e publicar os artefatos `3.5.2` Stable.
+- **Entregas:**
+  - `PR #45` (`4aea7d4`): permissão `executions:delete`, endpoint `POST /api/v1/executions/delete` restrito a `source='remote'`, `shortExecutionSummary` enxuto em **Visão geral**, **Execuções** e **Máquinas → Logs**, seleção múltipla com checkboxes em **Execuções**, `?v=central-web-7`, e instalação/ativação do `PSScriptAnalyzer 1.25.0` no host com correção da variável `$error` em `scripts/Invoke-QA.ps1`.
+  - `release/3.5.2`: bump de versão para `3.5.2`, build LLVM + `Build-Release.py` + `ControlPlane.zip`, checksums em `downloads/` e documentação atualizada.

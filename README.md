@@ -6,12 +6,12 @@
   <img alt="Windows Agent" src="https://img.shields.io/badge/Agent-Windows%20x64-0078D4">
   <img alt="Control Plane" src="https://img.shields.io/badge/Control%20Plane-Docker-2496ED">
   <img alt="Node" src="https://img.shields.io/badge/Node-24%20LTS-339933">
-  <img alt="Version" src="https://img.shields.io/badge/version-3.5.1-1F6FEB">
+  <img alt="Version" src="https://img.shields.io/badge/version-3.5.2-1F6FEB">
 </p>
 
 ## Instalar no Windows
 
-Baixe o [instalador 3.5.1 para Windows x64](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/download/v3.5.1/SQLBackupAndFTP-AutoRunner-Setup-v3.5.1.exe), acesse `/download/windows` na Central (que redireciona dinamicamente para o instalador mais recente no GitHub Releases) ou consulte os pacotes e checksums na [relação de releases](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/latest).
+Baixe o [instalador 3.5.2 para Windows x64](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/download/v3.5.2/SQLBackupAndFTP-AutoRunner-Setup-v3.5.2.exe), acesse `/download/windows` na Central (que redireciona dinamicamente para o instalador mais recente no GitHub Releases) ou consulte os pacotes e checksums na [relação de releases](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/latest).
 
 1. Execute o instalador e abra o AutoRunner.
 2. Use **Instalar automação** para selecionar os jobs existentes do SQLBackupAndFTP que devem rodar na inicialização do Windows.
@@ -22,15 +22,12 @@ Baixe o [instalador 3.5.1 para Windows x64](https://github.com/Gui1Kk/SQLBackupA
 
 ## O que há na 3.5
 
-A versão **3.5.1 (Stable)** consolida a gestão remota completa de jobs e o ciclo autônomo de atualização do agente, corrigindo a descoberta de jobs SQLite/CLI, filtrando jobs de `Restore`, adicionando criação/edição inteligente de jobs pela Central Web e incluindo toda a rodada de hardening dos PRs `#20`–`#34`:
+A versão **3.5.2 (Stable)** corrige o despacho de comandos em produção na Vercel, acelera a descoberta local e o agente remoto, refina a tela **Execuções** e o histórico remoto por job na Central Web e ativa o gate `PSScriptAnalyzer` no QA Windows, mantendo todas as entregas da série `3.5.x`:
 
-- **Descoberta corrigida + filtro de `Restore`**: corrige a leitura SQLite (`DataSource` e `JobInfo`) e o parser da CLI `-listJobs`, exclui jobs do tipo `Restore` tanto em **Instalar automação** quanto no painel web e bloqueia execuções/alterações de jobs não-backup (`JOB_UNAVAILABLE`).
-- **Criação inteligente na Central Web**: descobre instâncias SQL Server da máquina (`getJobEnvironment`), testa conexões e lista bancos (`testJobConnection`), pré-preenche conexão, destinos e opções a partir de jobs de backup existentes herdando segredos localmente no agente (sempre com o agendamento desligado por padrão) e alinha o JSON enviado ao `--import-job` real do SQLBackupAndFTP.
-
-- **Gestão remota de jobs pela Central Web**: além de acompanhar status e disparar jobs existentes, a Central passa a permitir **criar, editar e excluir jobs** e consultar **logs nativos por job** (via snapshots read-only do `routines.db` e CLI oficial `SqlBak.Job.Cli.exe` com `--export-job`, `--import-job` e `--delete-job`), preservando a regra invariante de zero escrita direta nos bancos internos do SQLBackupAndFTP.
-- **Auto-update silencioso a cada 2–6 horas**: o aplicativo Windows e o agente verificam automaticamente o GitHub Releases na inicialização e em intervalos criptograficamente aleatórios entre **2 e 6 horas** (`RNGCryptoServiceProvider`), validam a release e os checksums de `SHA256SUMS.txt` e aplicam atualizações sem intervenção do usuário.
-- **Download dinâmico da última release**: `/download/windows` e `/api/v1/version` consultam dinamicamente a release mais recente publicada no GitHub Releases (sem hardcode de versão no frontend), redirecionando com `302` direto para o Setup atual.
-- **Hardening de segurança e confiabilidade**: isolamento rigoroso de organização antes de consultas SQL, payloads selados por comando, webhooks `v2.` com HKDF + AES-GCM AAD e DNS pinning, WebSockets sem compressão (`perMessageDeflate: false`), limites de profundidade/campos/taxa e correção de cursores `timestamptz::text` no GraphQL, headers de segurança e CSP endurecidos na Vercel e no Caddy, tipagem TypeScript zerando erros no `tsc`, e build/staging/desinstalação mais seguros.
+- **Agente remoto e Control Plane sem bloqueios (`#38` / `PRs #43` e `#44`)**: dispatcher sob demanda no servidor WebSocket da Vercel (`ensureCommandDispatcher`), redespacho a cada heartbeat e fechamento gracioso do socket aos `270 s` antes do `maxDuration` de `300 s`; execução em background via Runspaces para comandos de job com cache em memória (TTL `60 s`), compactação e skip por SHA-256 no `command-cache.json`, e fallback de resolução de `jobName` em `Resolve-AgentNativeJobId`.
+- **Descoberta rápida e Manager responsivo**: fast-path de descoberta (`Get-SqlBackupAndFTPServiceFast` via `HKLM\SYSTEM\CurrentControlSet\Services` e validação de reparse point) e carregamento assíncrono em **Instalar automação** (`-Quick` + Runspace + `Timer`) evitando congelamentos da interface WinForms, além da correção de StrictMode 2.0 em `Test-AutoRunnerInstallation` e no timer de atualização.
+- **Execuções, logs sob demanda e exclusão seletiva (`PRs #44` e `#45`)**: endpoint `GET /api/v1/executions/:executionId/log` sob demanda com `redactText`, endpoint `POST /api/v1/executions/delete` com escopo de organização para remoção em lote exclusiva de logs remotos (`source='remote'`), filtros em cascata (**Organização**, **Cliente**, **Status**), resumo conciso por job em **Visão geral**, **Execuções** e **Máquinas → Logs**, e modal estruturado em **Ver log** sem alterar o histórico nativo local do SQLBackupAndFTP.
+- **Gestão remota de jobs, auto-update silencioso e hardening (`3.5.0`–`3.5.1`)**: criação/edição inteligente de jobs (`getJobEnvironment`, `testJobConnection`), exclusão/bloqueio de jobs `Restore` (`409 JOB_UNAVAILABLE`), leitura segura de `routines.db` / `--import-job` / `--delete-job`, auto-update silencioso a cada 2–6 horas validado via `SHA256SUMS.txt`, download dinâmico em `/download/windows` e blindagem de REST, GraphQL, webhooks `v2.` e CSP.
 
 ## O que é a 3.0
 
@@ -62,12 +59,12 @@ REST   GraphQL   WSS
 
 PostgreSQL é a fonte de verdade de comandos, inventário, auditoria e outbox. A entrega ao agente é assíncrona e tolera reconexão.
 
-## Artefatos 3.5.1
+## Artefatos 3.5.2
 
-- `SQLBackupAndFTP-AutoRunner-Setup-v3.5.1.exe` para instalação, atualização e reparo no Windows x64.
-- `SQLBackupAndFTP-AutoRunner-v3.5.1-Portable.zip` para uso portátil.
-- `SQLBackupAndFTP-AutoRunner-v3.5.1-Source.zip` com o código-fonte empacotado (incluindo `deploy/docker` e `deploy/windows` para deploy independente com Docker).
-- `SQLBackupAndFTP-AutoRunner-v3.5.1-ControlPlane.zip` com o pacote pronto de deploy do Control Plane e da Central Web.
+- `SQLBackupAndFTP-AutoRunner-Setup-v3.5.2.exe` para instalação, atualização e reparo no Windows x64.
+- `SQLBackupAndFTP-AutoRunner-v3.5.2-Portable.zip` para uso portátil.
+- `SQLBackupAndFTP-AutoRunner-v3.5.2-Source.zip` com o código-fonte empacotado (incluindo `deploy/docker` e `deploy/windows` para deploy independente com Docker).
+- `SQLBackupAndFTP-AutoRunner-v3.5.2-ControlPlane.zip` com o pacote pronto de deploy do Control Plane e da Central Web.
 - `RELEASE-MANIFEST.json`, `SHA256SUMS.txt` e arquivos `*.sha256.txt` para conferir a integridade dos binários antes de executá-los.
 
 ## Control Plane

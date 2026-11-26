@@ -1,5 +1,9 @@
 # Histórico de versões
 
+## 3.5.2 — Stable
+
+Despacho confiável de comandos em produção na Vercel, fast-path de descoberta local, interface não bloqueante no Manager, fila assíncrona com cache em Runspaces no Remote Agent, consultas sob demanda de logs (`/api/v1/executions/:executionId/log`), filtros e resumo conciso por job em Execuções/Visão geral/Máquinas, exclusão em lote exclusiva de execuções remotas (`POST /api/v1/executions/delete`) e ativação do gate `PSScriptAnalyzer` no QA Windows (`PRs #43`, `#44`, `#45`).
+
 ## 3.5.1 — Stable
 
 Correção da descoberta de jobs SQLite/CLI no SQLBackupAndFTP real, exclusão e bloqueio de jobs `Restore` no aplicativo Windows e na Central Web, e criação/edição inteligente de jobs pela Central Web (descoberta de instâncias SQL Server, teste de conexão e listagem de bancos, presets por destino, herança local de segredos e agendamento desligado por padrão).
