@@ -33,10 +33,15 @@ paths:
     get:
       security: []
       tags: [System]
-      summary: Baixa o instalador do AutoRunner para Windows x64
+      summary: Redireciona para ou entrega o instalador mais recente do AutoRunner para Windows x64
       responses:
+        '302':
+          description: Redirecionamento para o instalador Windows x64 mais recente no GitHub Releases.
+          headers:
+            Location: {schema: {type: string, format: uri}}
+            X-AutoRunner-Release-Version: {schema: {type: string}}
         '200':
-          description: Arquivo executável servido como anexo.
+          description: Arquivo executável servido como anexo quando entregue diretamente.
           content: {application/octet-stream: {schema: {type: string, format: binary}}}
         '503': {$ref: '#/components/responses/Problem'}
   /health/live:
@@ -142,16 +147,26 @@ paths:
       tags: [Organizations]
       summary: Lista organizações visíveis
       responses:
-        '200': {description: Organizações}
+        '200':
+          description: Organizações
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Organization'}
     post:
       tags: [Organizations]
+      security: [{sessionCookie: []}]
       summary: Cria organização
       description: Restrito a platform_owner autenticado por sessão.
       requestBody:
         required: true
         content: {application/json: {schema: {$ref: '#/components/schemas/OrganizationCreate'}}}
       responses:
-        '201': {description: Organização criada}
+        '201':
+          description: Organização criada
+          content: {application/json: {schema: {$ref: '#/components/schemas/Organization'}}}
+        '400': {$ref: '#/components/responses/Problem'}
         '403': {$ref: '#/components/responses/Problem'}
         '409': {$ref: '#/components/responses/Problem'}
   /api/v1/organizations/{organizationId}:
@@ -167,10 +182,18 @@ paths:
           application/json:
             schema:
               type: object
+              minProperties: 1
+              additionalProperties: false
               properties:
                 name: {type: string, minLength: 2, maxLength: 200}
                 status: {type: string, enum: [active, suspended, archived]}
-      responses: {'200': {description: Organização atualizada}, '404': {$ref: '#/components/responses/Problem'}}
+      responses:
+        '200':
+          description: Organização atualizada
+          content: {application/json: {schema: {$ref: '#/components/schemas/Organization'}}}
+        '400': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
     delete:
       tags: [Organizations]
       security: [{sessionCookie: []}]
@@ -242,10 +265,15 @@ paths:
           application/json:
             schema:
               type: object
+              minProperties: 1
+              additionalProperties: false
               properties:
                 displayName: {type: string, minLength: 2, maxLength: 200}
                 hostname: {type: [string, 'null'], maxLength: 253}
-      responses: {'200': {description: Máquina atualizada}}
+      responses:
+        '200': {description: Máquina atualizada}
+        '400': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
     delete:
       tags: [Machines]
       summary: Exclui máquina e revoga seu agente
@@ -294,20 +322,53 @@ paths:
     post:
       tags: [Agents, Commands]
       summary: Solicita novo inventário
-      responses: {'202': {description: Comando enfileirado, content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}}}
+      responses:
+        '202': {description: Comando enfileirado, content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}}
+        '200': {description: Replay idempotente de comando já existente, content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
   /api/v1/agents/{agentId}/diagnostics:
     parameters: [{$ref: '#/components/parameters/AgentId'}, {$ref: '#/components/parameters/IdempotencyKey'}]
     post:
       tags: [Agents, Commands]
       summary: Solicita diagnóstico sanitizado
-      responses: {'202': {description: Comando enfileirado}}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                includeLogs: {type: boolean}
+                reason: {type: [string, 'null'], maxLength: 500}
+      responses:
+        '202': {description: Comando enfileirado, content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}}
+        '200': {description: Replay idempotente de comando já existente, content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
   /api/v1/agents/{agentId}/updates:
     parameters: [{$ref: '#/components/parameters/AgentId'}, {$ref: '#/components/parameters/IdempotencyKey'}]
     post:
       tags: [Agents, Commands]
-      summary: Reserva comando de atualização do agente
-      description: A capability agentUpdate é false nesta RC; chamada é rejeitada até o fluxo de update remoto ser homologado.
-      responses: {'202': {description: Comando aceito quando capability disponível}, '409': {$ref: '#/components/responses/Problem'}}
+      summary: Enfileira comando de atualização remota do agente
+      description: Aceito quando o agente declara a capability agentUpdate e a tag corresponde à versão aprovada.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [tag]
+              properties:
+                tag: {type: string, minLength: 5, maxLength: 64, pattern: '^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$'}
+      responses:
+        '202': {description: Comando enfileirado, content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}}
+        '200': {description: Replay idempotente de comando já existente, content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}}
+        '400': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
   /api/v1/jobs/{jobId}:
     parameters:
       - {$ref: '#/components/parameters/JobId'}
@@ -318,17 +379,36 @@ paths:
     patch:
       tags: [Jobs]
       summary: Contrato reservado para edição futura
-      responses: {'501': {$ref: '#/components/responses/Problem'}}
+      responses:
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '501': {$ref: '#/components/responses/Problem'}
     delete:
       tags: [Jobs]
       summary: Contrato reservado para exclusão futura
-      responses: {'501': {$ref: '#/components/responses/Problem'}}
+      responses:
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '501': {$ref: '#/components/responses/Problem'}
   /api/v1/jobs:
     post:
       tags: [Jobs]
       summary: Contrato reservado para criação futura
       description: Não escreve diretamente no context.db do SQLBackupAndFTP.
-      responses: {'501': {$ref: '#/components/responses/Problem'}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [machineId]
+              properties:
+                machineId: {type: string, format: uuid}
+      responses:
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+        '501': {$ref: '#/components/responses/Problem'}
   /api/v1/jobs/{jobId}/executions:
     parameters:
       - {$ref: '#/components/parameters/JobId'}
@@ -342,6 +422,7 @@ paths:
           application/json:
             schema:
               type: object
+              additionalProperties: false
               properties:
                 backupType: {type: string, enum: [Default, Full, FullCopy, Diff, TranLog, TranLogCopy], default: Default}
       responses:
@@ -351,19 +432,25 @@ paths:
         '200':
           description: Replay idempotente de comando já existente
           content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}
+        '400': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
         '409': {$ref: '#/components/responses/Problem'}
   /api/v1/commands/{commandId}:
     parameters: [{$ref: '#/components/parameters/CommandId'}]
     get:
       tags: [Commands]
       summary: Consulta estado de comando
-      responses: {'200': {description: Comando}}
+      responses: {'200': {description: Comando}, '404': {$ref: '#/components/responses/Problem'}}
   /api/v1/commands/{commandId}/cancel:
     parameters: [{$ref: '#/components/parameters/CommandId'}, {$ref: '#/components/parameters/IdempotencyKey'}]
     post:
       tags: [Commands]
       summary: Solicita cancelamento de comando em execução
-      responses: {'202': {description: Solicitação enfileirada}}
+      responses:
+        '202': {description: Solicitação enfileirada, content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}}
+        '200': {description: Replay idempotente de comando já existente, content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
   /api/v1/executions/{executionId}:
     parameters: [{$ref: '#/components/parameters/ExecutionId'}]
     get:
@@ -409,17 +496,24 @@ paths:
   /api/v1/integrations/api-keys:
     get:
       tags: [Integrations]
+      security: [{sessionCookie: []}]
       summary: Lista credenciais da organização
       parameters: [{$ref: '#/components/parameters/OrganizationId'}]
-      responses: {'200': {description: Chaves sem segredo}}
+      responses:
+        '200': {description: Chaves sem segredo}
+        '403': {$ref: '#/components/responses/Problem'}
     post:
       tags: [Integrations]
+      security: [{sessionCookie: []}]
       summary: Cria API key de integração
       description: Exige sessão humana; a chave em claro só é mostrada uma vez.
       requestBody:
         required: true
         content: {application/json: {schema: {$ref: '#/components/schemas/ApiKeyCreate'}}}
-      responses: {'201': {description: Credencial criada}}
+      responses:
+        '201': {description: Credencial criada}
+        '400': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
   /api/v1/integrations/api-keys/{keyId}:
     parameters:
       - name: keyId
@@ -467,14 +561,22 @@ paths:
   /ws/ui:
     get:
       tags: [Realtime]
+      security: []
       summary: WebSocket para eventos do painel
       description: Conecte via WSS usando os subprotocolos autorunner-ui e token.<token> emitido pela API de realtime.
+      parameters:
+        - name: Sec-WebSocket-Protocol
+          in: header
+          required: true
+          schema: {type: string, example: "autorunner-ui, token.<realtime-token>"}
+          description: Lista de subprotocolos contendo autorunner-ui e token.<token> emitido por POST /api/v1/realtime/token.
       responses: {'101': {description: Conexão WebSocket estabelecida}}
   /ws/agent:
     get:
       tags: [Realtime, Agents]
+      security: [{agentBearer: []}]
       summary: WebSocket usado pelo agente matriculado
-      description: Conexão WSS autenticada pela identidade individual do agente. O aplicativo Windows implementa o protocolo.
+      description: Conexão WSS autenticada pelo segredo individual do agente via cabeçalho Authorization Bearer. O aplicativo Windows implementa o protocolo.
       responses: {'101': {description: Conexão WebSocket estabelecida}}
 webhooks:
   autorunnerEvent:
@@ -514,6 +616,10 @@ components:
       type: apiKey
       in: header
       name: x-api-key
+    agentBearer:
+      type: http
+      scheme: bearer
+      description: Segredo individual do agente matriculado enviado no cabeçalho Authorization Bearer.
   parameters:
     RequiredOrganizationId:
       name: organizationId
@@ -550,6 +656,7 @@ components:
         application/json:
           schema:
             type: object
+            additionalProperties: false
             required: [name]
             properties:
               name: {type: string, minLength: 1, maxLength: 100}
@@ -561,6 +668,18 @@ components:
         product: {type: string}
         version: {type: string, const: 3.0.3}
         apiVersion: {type: string, const: v1}
+        latestInstallerVersion: {type: [string, 'null']}
+        downloadUrl: {type: string}
+    Organization:
+      type: object
+      required: [id, name, slug, status]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        slug: {type: string}
+        status: {type: string, enum: [active, suspended, archived]}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
     Problem:
       type: object
       required: [type, title, status, code]
@@ -588,6 +707,8 @@ components:
         metadata: {type: object, additionalProperties: true}
     ClientUpdate:
       type: object
+      minProperties: 1
+      additionalProperties: false
       properties:
         code: {type: [string, 'null'], maxLength: 100}
         name: {type: string, minLength: 2, maxLength: 200}
@@ -635,7 +756,7 @@ components:
         organizationName: {type: string}
         secret: {type: string, writeOnly: true}
         wsUrl: {type: string, format: uri}
-        protocolVersion: {type: integer}
+        protocolVersion: {type: integer, minimum: 1}
         heartbeatIntervalSeconds: {type: integer}
     CommandAccepted:
       type: object
@@ -649,14 +770,16 @@ components:
         idempotentReplay: {type: boolean}
     WebhookCreate:
       type: object
+      additionalProperties: false
       required: [organizationId, name, url]
       properties:
         organizationId: {type: string, format: uuid}
-        name: {type: string, minLength: 1, maxLength: 200}
+        name: {type: string, minLength: 1, maxLength: 100}
         url: {type: string, format: uri}
         eventTypes: {type: array, items: {type: string}, maxItems: 100}
     ApiKeyCreate:
       type: object
+      additionalProperties: false
       required: [organizationId, name]
       properties:
         organizationId: {type: string, format: uuid}
