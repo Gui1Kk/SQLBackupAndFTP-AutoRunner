@@ -1,4 +1,11 @@
+import fs from 'node:fs';
 import process from 'node:process';
+
+const packageJsonPath = new URL('../../../package.json', import.meta.url);
+const packageVersion = String(JSON.parse(fs.readFileSync(packageJsonPath, 'utf8')).version || '').trim();
+if (!packageVersion) {
+  throw new Error('Versão ausente em package.json.');
+}
 
 export function env(name, fallback = undefined) {
   const value = process.env[name];
@@ -26,10 +33,30 @@ export function csvEnv(name, fallback = []) {
   return raw ? raw.split(',').map((x) => x.trim()).filter(Boolean) : fallback;
 }
 
+const nodeEnv = env('NODE_ENV', 'production');
+function requiredSecret(name, minLength = 32) {
+  const value = requiredEnv(name);
+  if (nodeEnv === 'production' && value.length < minLength) {
+    throw new Error(`Segredo ${name} deve ter pelo menos ${minLength} caracteres em produção.`);
+  }
+  return value;
+}
+
+function parseTrustProxy() {
+  const raw = env('TRUST_PROXY');
+  if (raw === undefined) return 1;
+  const lowered = raw.toLowerCase();
+  if (lowered === 'true') return true;
+  if (lowered === 'false') return false;
+  if (/^\d+$/.test(raw)) return Number.parseInt(raw, 10);
+  return raw.includes(',') ? raw.split(',').map((x) => x.trim()).filter(Boolean) : raw;
+}
+
 function isLocalUrl(value) {
   return /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(?:\/|$)/i.test(String(value||''));
 }
-const vercelHost = env('VERCEL_URL');
+const vercelProductionHost = env('VERCEL_ENV') === 'production' ? env('VERCEL_PROJECT_PRODUCTION_URL') : null;
+const vercelHost = vercelProductionHost || env('VERCEL_URL');
 const vercelBaseUrl = vercelHost ? `https://${vercelHost}` : null;
 function publicHttpEnv(name, fallback) {
   const configured = env(name);
@@ -44,17 +71,19 @@ function publicWsEnv() {
   return configured || 'ws://localhost:8080/ws/agent';
 }
 export const config = Object.freeze({
-  nodeEnv: env('NODE_ENV', 'production'),
+  nodeEnv,
+  appVersion: env('APP_VERSION', packageVersion),
   databaseUrl: requiredEnv('DATABASE_URL'),
   databaseListenUrl: env('DATABASE_URL_UNPOOLED') || requiredEnv('DATABASE_URL'),
   betterAuthUrl: publicHttpEnv('BETTER_AUTH_URL', 'http://localhost:8080'),
-  betterAuthSecret: requiredEnv('BETTER_AUTH_SECRET'),
+  betterAuthSecret: requiredSecret('BETTER_AUTH_SECRET'),
   trustedOrigins: csvEnv('TRUSTED_ORIGINS', vercelBaseUrl ? [vercelBaseUrl] : ['http://localhost:8080']),
+  trustProxy: parseTrustProxy(),
   allowPublicSignup: envBool('ALLOW_PUBLIC_SIGNUP', false),
-  agentSecretPepper: requiredEnv('AGENT_SECRET_PEPPER'),
-  realtimeSigningSecret: requiredEnv('REALTIME_SIGNING_SECRET'),
-  internalServiceSecret: requiredEnv('INTERNAL_SERVICE_SECRET'),
-  webhookEncryptionKey: requiredEnv('WEBHOOK_ENCRYPTION_KEY'),
+  agentSecretPepper: requiredSecret('AGENT_SECRET_PEPPER'),
+  realtimeSigningSecret: requiredSecret('REALTIME_SIGNING_SECRET'),
+  internalServiceSecret: requiredSecret('INTERNAL_SERVICE_SECRET'),
+  webhookEncryptionKey: requiredSecret('WEBHOOK_ENCRYPTION_KEY'),
   publicBaseUrl: publicHttpEnv('PUBLIC_BASE_URL', 'http://localhost:8080'),
   publicWsUrl: publicWsEnv(),
   commandDefaultTtlSeconds: envInt('COMMAND_DEFAULT_TTL_SECONDS', 900),
@@ -79,5 +108,6 @@ export const config = Object.freeze({
   graphqlAllowIntrospection: envBool('GRAPHQL_ALLOW_INTROSPECTION', false),
   webhookAllowHttp: envBool('WEBHOOK_ALLOW_HTTP', false),
   webhookAllowedHosts: csvEnv('WEBHOOK_ALLOWED_HOSTS', []),
-  approvedAgentVersion: env('APPROVED_AGENT_VERSION', '3.0.3'),
+  approvedAgentVersion: env('APPROVED_AGENT_VERSION', null),
+  githubToken: env('GITHUB_TOKEN', null),
 });

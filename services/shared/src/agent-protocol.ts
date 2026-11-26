@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 
 export const PROTOCOL_VERSION = 1;
 export const AGENT_MESSAGE_TYPES = new Set([
-  'hello', 'heartbeat', 'inventory.snapshot', 'inventory.changed',
+  'hello', 'heartbeat', 'pong', 'inventory.snapshot', 'inventory.changed',
   'command.accepted', 'command.rejected', 'command.progress', 'command.completed',
   'execution.started', 'execution.completed', 'diagnostic.completed', 'agent.updating'
 ]);
