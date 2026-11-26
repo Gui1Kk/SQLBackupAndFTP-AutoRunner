@@ -465,7 +465,12 @@ function Get-AutoRunnerUpdateInfo {
             if (-not [string]::IsNullOrWhiteSpace($respEtag)) { $newEtag = $respEtag }
             $reader = New-Object IO.StreamReader($resp.GetResponseStream(), [Text.Encoding]::UTF8)
             try { $body = $reader.ReadToEnd() } finally { $reader.Dispose() }
-            if (-not [string]::IsNullOrWhiteSpace($body)) { $releases = @($body | ConvertFrom-Json) }
+            if (-not [string]::IsNullOrWhiteSpace($body)) {
+                $parsedReleases = $body | ConvertFrom-Json
+                if ($null -eq $parsedReleases) { $releases = @() }
+                elseif ($parsedReleases -is [System.Array]) { $releases = $parsedReleases }
+                else { $releases = @($parsedReleases) }
+            }
             else { $releases = @() }
         } finally { $resp.Dispose() }
     }
@@ -584,6 +589,7 @@ function Get-AutoRunnerUpdateInfo {
         $prerelease = [bool](Get-AutoRunnerPropertyValue -InputObject $release -Name 'prerelease' -Default $false)
         if ($prerelease -and -not $IncludePrerelease) { continue }
         $tag = [string](Get-AutoRunnerPropertyValue -InputObject $release -Name 'tag_name' -Default '')
+        if ([string]::IsNullOrWhiteSpace($tag)) { continue }
         $descriptor = ConvertTo-AutoRunnerReleaseDescriptor -Tag $tag
         if (-not $descriptor) { continue }
         $assets = @(Get-AutoRunnerPropertyValue -InputObject $release -Name 'assets' -Default @())

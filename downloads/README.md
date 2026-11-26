@@ -6,9 +6,9 @@ Os arquivos executáveis, instaladores e pacotes compactados oficiais são publi
 
 Baixe a versão atual em [Release v3.5.0](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/tag/v3.5.0) (ou sempre a mais recente em [Releases / latest](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/latest)):
 
-- `SQLBackupAndFTP-AutoRunner-Setup-v3.5.0.exe` — instalador/atualizador para Windows x64 (`SHA-256: C10567993E28B36E0EE2C67B5B6FB4C6B2F7DF394DBD0C17F83BA91D2651C7BA`);
-- `SQLBackupAndFTP-AutoRunner-v3.5.0-Portable.zip` — pacote portátil (`SHA-256: 9228EC74E19B305D17887F89E05CD2FBAC6B69299BCDBB99780F023DAA601BC1`);
-- `SQLBackupAndFTP-AutoRunner-v3.5.0-Source.zip` — código-fonte empacotado e auditável (`SHA-256: 1E5F0706B482F8D0C9638E3E005AF6213166E42400ABE8993818904C13B61A07`);
+- `SQLBackupAndFTP-AutoRunner-Setup-v3.5.0.exe` — instalador/atualizador para Windows x64 (`SHA-256: 4B536098AD9C11A42FD78EB57FCEC361B9C2C894679ADC51EF239902557E428D`);
+- `SQLBackupAndFTP-AutoRunner-v3.5.0-Portable.zip` — pacote portátil (`SHA-256: 15220A5BA3A9C896197A2894814CBFCE97801D1B5E11485D5691CF30C14C35B9`);
+- `SQLBackupAndFTP-AutoRunner-v3.5.0-Source.zip` — código-fonte empacotado e auditável (`SHA-256: 6B17BD561A7B64F29AAB418D6B7E723C8A2EFBCF41AB8C3E56BD4B6315BB0BC7`);
 - `SQLBackupAndFTP-AutoRunner-v3.5.0-ControlPlane.zip` — pacote pronto de deploy do Control Plane e da Central Web (`SHA-256: 08C20C12C527A48C6F58F5D968BA2C01C749F38C2E184F7E45D4DF0E846D44F8`);
 - `SHA256SUMS.txt` e arquivos `*.sha256.txt` — inventário criptográfico oficial publicado na [página da release v3.5.0](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/download/v3.5.0/SHA256SUMS.txt).
 

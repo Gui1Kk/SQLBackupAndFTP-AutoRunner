@@ -1377,14 +1377,15 @@ function Find-AgentGitHubUpdate {
     $usedConditional = $false
     try {
         $resp = Invoke-WebRequest -Uri $releasesUri -Headers $reqHeaders -Method Get -UseBasicParsing -TimeoutSec $TimeoutSeconds -ErrorAction Stop
-        $usedConditional = $true
         $respEtag = $resp.Headers['ETag']
         if ($respEtag) { $newEtag = ([string](@($respEtag) | Select-Object -First 1)).Trim() }
-        $releases = @($resp.Content | ConvertFrom-Json -ErrorAction Stop)
+        $parsedReleases = $resp.Content | ConvertFrom-Json -ErrorAction Stop
+        $releases = if ($null -eq $parsedReleases) { @() } elseif ($parsedReleases -is [System.Array]) { $parsedReleases } else { @($parsedReleases) }
         foreach ($release in $releases) {
             if ([bool](Get-AutoRunnerPropertyValue -InputObject $release -Name 'draft' -Default $false)) { continue }
             if ([bool](Get-AutoRunnerPropertyValue -InputObject $release -Name 'prerelease' -Default $false)) { continue }
             $tag = [string](Get-AutoRunnerPropertyValue -InputObject $release -Name 'tag_name' -Default '')
+            if ([string]::IsNullOrWhiteSpace($tag)) { continue }
             $descriptor = ConvertTo-AutoRunnerReleaseDescriptor -Tag $tag
             if (-not $descriptor -or $descriptor.Channel -ne 'Stable') { continue }
             if ((Compare-AutoRunnerReleaseDescriptor -Left $descriptor -Right $current) -le 0) { continue }
@@ -1399,6 +1400,7 @@ function Find-AgentGitHubUpdate {
                 }
             }
         }
+        $usedConditional = $true
     } catch {
         $response = Get-AutoRunnerPropertyValue -InputObject $_.Exception -Name 'Response'
         $statusCode = if ($response) { [int]$response.StatusCode } else { 0 }

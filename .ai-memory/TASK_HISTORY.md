@@ -20,3 +20,12 @@
 
 - **Objetivo:** criar `AGENTS.md`, `CLAUDE.md` e `.ai-memory/`.
 - **Arquivos:** os três itens acima.
+
+## 2026-11-26 — Hotfix GraphQL cursor + Release v3.5.0 Stable
+
+- **Objetivo:** corrigir erro de produção `CURSOR_INVALID` na Central Web e lançar `v3.5.0` Stable (não assinado) com build LLVM, QA completo local, atualização de documentação e publicação da release.
+- **Entregas (`PR #31`, `PR #32`, `PR #33`):**
+  - `PR #31` (`fix/pg-timestamptz-cursor`, merge `e0d7512`): `services/shared/src/pagination.ts`, `services/ms-b-query-events/src/resolvers.ts` e `tests/control-plane.unit.test.mjs` passaram a aceitar o formato `timestamptz::text` do PostgreSQL preservando microssegundos na paginação keyset.
+  - `PR #32` (`release/3.5.0`, merge `3b181ff`): bump para `3.5.0`, docs completas (`README.md`, `CHANGELOG.md`, `BUILDING.md`, `docs/RELEASES.md`, `docs/NOTAS_DA_VERSAO.md`, `docs/HOMOLOGACAO_3_5_0.md`, `downloads/`, `contracts/README.md`, `agent/remote-control/README.md`, `tests/README.md`), correção CRT-free em `native/launcher.c` e `native/setup.c` (`g_probe` estático contra `__chkstk`) + `/O1` em `build/Build-Native.py`, correção `[uint32]` -> máscara 64-bit em `Get-AutoRunnerUnsafeAclEntries` (`modules/AutoRunner.Core.psm1`) para ACEs genéricas (`0xA0000000`) de `Program Files`, e exclusão de `node_modules`/`.git`/`.venv`/`dist`/`test-results` nas varreduras de QA.
+  - `PR #33` (`fix/ps51-autoupdate-json-array`): correção do desempacotamento de array JSON no `ConvertFrom-Json` em PowerShell 5.1 (`AutoRunner.Core.psm1` e `AutoRunner.RemoteAgent.psm1`), rebuild completo dos 10 artefatos da `v3.5.0` e atualização de `downloads/` e `.ai-memory/`.
+- **Pendências fora deste host:** homologação em VM Windows limpa (`docs/HOMOLOGACAO_3_5_0.md`, etapa 6 delegada ao mantenedor), conferência da env `APPROVED_AGENT_VERSION` no painel da Vercel (etapa 7, MCP Vercel sem sessão autenticada) e MSI (WiX v4 ausente).
