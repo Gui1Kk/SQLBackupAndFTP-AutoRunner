@@ -6,9 +6,11 @@
   <meta name="color-scheme" content="light dark">
   <title>Central AutoRunner</title>
   <link rel="icon" href="/assets/AutoRunner.png">
-  <link rel="stylesheet" href="/app.css?v=windows-download">
+  <script src="/docs-theme.js?v=central-web-2"></script>
+  <link rel="stylesheet" href="/app.css?v=central-web-2">
 </head>
 <body>
+  <a class="skip-link" href="#main">Pular para o conteúdo</a>
   <section id="login" class="auth-shell" aria-label="Acesso à Central AutoRunner">
     <div class="auth-intro">
       <div class="brand">
@@ -28,8 +30,8 @@
         <button type="submit" class="primary">Entrar</button>
         <div id="loginError" class="error" role="alert"></div>
         <div class="auth-download">
-          <a href="/download/windows" download>Baixar AutoRunner para Windows</a>
-          <span class="muted">Instalador .exe · x64</span>
+          <a href="/download/windows">Baixar AutoRunner para Windows</a>
+          <span class="muted" data-installer-meta>Instalador .exe · x64</span>
         </div>
       </form>
     </div>
@@ -42,40 +44,40 @@
         <div><strong>AutoRunner</strong><small>Central de backups</small></div>
       </div>
       <nav aria-label="Navegação principal">
-        <button data-view="dashboard" class="nav active" aria-current="page">Visão geral</button>
-        <button data-view="organizations" class="nav">Organizações</button>
-        <button data-view="clients" class="nav">Clientes</button>
-        <button data-view="machines" class="nav">Máquinas</button>
-        <button data-view="commands" class="nav">Execuções</button>
-        <button data-view="enrollment" class="nav">Matrículas</button>
-        <button data-view="webhooks" class="nav">Integrações</button>
+        <button type="button" data-view="dashboard" class="nav active" aria-current="page">Visão geral</button>
+        <button type="button" data-view="organizations" class="nav">Organizações</button>
+        <button type="button" data-view="clients" class="nav">Clientes</button>
+        <button type="button" data-view="machines" class="nav">Máquinas</button>
+        <button type="button" data-view="commands" class="nav">Execuções</button>
+        <button type="button" data-view="enrollment" class="nav">Matrículas</button>
+        <button type="button" data-view="webhooks" class="nav">Integrações</button>
       </nav>
       <div class="sidebar-foot">
         <div class="connection" role="status"><span id="connectionDot" class="dot"></span><span id="connectionText">Conectando</span></div>
-        <button id="logout" class="ghost">Sair</button>
+        <button type="button" id="logout" class="ghost">Sair</button>
       </div>
     </aside>
 
-    <main id="main">
+    <main id="main" tabindex="-1">
       <div class="topbar">
         <span id="userBadge" class="account"></span>
         <button id="themeToggle" class="ghost" type="button" aria-pressed="false">Modo escuro</button>
-        <button id="refresh" class="ghost">Atualizar painel</button>
+        <button type="button" id="refresh" class="ghost">Atualizar painel</button>
       </div>
       <header class="page-heading">
         <div><h1 id="title">Visão geral</h1><p id="subtitle">Estado da frota e falhas de backup.</p></div>
-        <button class="primary" data-open-view="enrollment">Matricular máquina</button>
+        <button type="button" class="primary" data-open-view="enrollment">Matricular máquina</button>
       </header>
 
       <section id="dashboardView" class="view" aria-label="Visão geral">
         <div id="summary" class="cards" aria-live="polite"></div>
         <div class="dashboard-grid">
           <section class="panel">
-            <div class="panel-title"><h2>Máquinas</h2><button class="text-button" data-open-view="machines">Ver todas</button></div>
+            <div class="panel-title"><h2>Máquinas</h2><button type="button" class="text-button" data-open-view="machines">Ver todas</button></div>
             <div id="dashboardMachines"></div>
           </section>
           <section class="panel">
-            <div class="panel-title"><h2>Falhas recentes</h2><button class="text-button" data-open-view="commands">Ver execuções</button></div>
+            <div class="panel-title"><h2>Falhas recentes</h2><button type="button" class="text-button" data-open-view="commands">Ver execuções</button></div>
             <div id="failures"></div>
           </section>
         </div>
@@ -84,13 +86,13 @@
       <section id="organizationsView" class="view hidden" aria-label="Organizações">
         <div class="panel"><div class="panel-title">
           <h2>Organizações cadastradas</h2>
-          <button data-new-organization class="primary small">Nova organização</button>
+          <button type="button" data-new-organization class="primary small">Nova organização</button>
         </div><div id="organizationsTable"></div></div>
       </section>
       <section id="clientsView" class="view hidden" aria-label="Clientes">
         <div class="panel"><div class="panel-title">
           <h2>Clientes cadastrados</h2>
-          <div class="inline-actions"><button data-new-organization class="ghost small">Nova organização</button><button id="newClient" class="primary small">Novo cliente</button></div>
+          <div class="inline-actions"><button type="button" data-new-organization class="ghost small">Nova organização</button><button type="button" id="newClient" class="primary small">Novo cliente</button></div>
         </div><div class="list-tools">
           <label class="search-label">Buscar cliente<input id="clientFilter" type="search" placeholder="Código ou nome"></label>
           <p id="clientCount" class="muted" aria-live="polite"></p>
@@ -116,12 +118,16 @@
               <label>Organização<select id="enrollOrg" required></select></label>
               <label>Cliente<select id="enrollClient" required></select></label>
               <label>Rótulo<input id="enrollLabel" placeholder="Servidor do cliente"></label>
-              <button class="primary">Gerar token</button>
+              <button type="submit" class="primary">Gerar token</button>
             </form>
           </div>
           <div class="panel">
             <div class="panel-title"><h2>Conectar o AutoRunner</h2></div>
-            <p class="muted">No aplicativo Windows, abra <strong>Conectar à Central</strong> e cole o token dentro de 30 minutos.</p>
+            <p class="muted">Baixe e instale o agente no host Windows, abra <strong>Conectar à Central</strong> e cole o token dentro de 30 minutos.</p>
+            <div class="auth-download enroll-download">
+              <a href="/download/windows">Baixar AutoRunner para Windows</a>
+              <span class="muted" data-installer-meta>Instalador .exe · x64</span>
+            </div>
             <pre id="enrollResult" class="code" aria-live="polite">O token aparecerá aqui.</pre>
             <button id="copyEnrollment" class="ghost small hidden" type="button">Copiar token</button>
           </div>
@@ -129,23 +135,25 @@
       </section>
       <section id="webhooksView" class="view hidden" aria-label="Integrações">
         <div class="grid two">
-          <div class="panel"><div class="panel-title"><h2>Webhooks</h2><button id="newWebhook" class="primary small">Novo webhook</button></div><div id="webhooksTable"></div></div>
+          <div class="panel" id="webhooksPanel"><div class="panel-title"><h2>Webhooks</h2><button type="button" id="newWebhook" class="primary small">Novo webhook</button></div><div id="webhooksTable"></div></div>
           <div class="panel">
             <nav class="docs-links" aria-label="Documentação de integração">
               <a href="/documentacaoapi">Documentação da API</a>
               <a href="/documentacaowebhooks">Guia de webhooks e integrações</a>
             </nav>
-            <div class="panel-title"><h2>Chaves de API</h2><button id="newApiKey" class="primary small">Nova chave</button></div>
-            <label>Organização<select id="integrationOrg"></select></label><div id="apiKeysTable"></div>
+            <div id="apiKeysPanel">
+              <div class="panel-title"><h2>Chaves de API</h2><button type="button" id="newApiKey" class="primary small">Nova chave</button></div>
+              <label>Organização<select id="integrationOrg"></select></label><div id="apiKeysTable"></div>
+            </div>
           </div>
         </div>
       </section>
     </main>
   </div>
-  <div id="modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Detalhes">
-    <div class="modal-card"><button id="modalClose" class="modal-x" aria-label="Fechar">×</button><div id="modalBody"></div></div>
+  <div id="modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-card"><button type="button" id="modalClose" class="modal-x" aria-label="Fechar">×</button><div id="modalBody"></div></div>
   </div>
-  <div id="toast" class="toast hidden" role="status"></div>
-  <script type="module" src="/app.js?v=panel-management"></script>
+  <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+  <script type="module" src="/app.js?v=central-web-2"></script>
 </body>
 </html>

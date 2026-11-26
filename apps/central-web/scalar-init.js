@@ -1,7 +1,7 @@
 const root = document.querySelector('#scalar-reference');
 let theme;
 try { theme = localStorage.getItem('autorunner-theme'); } catch {}
-const darkMode = theme ? theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+const darkMode = theme === 'dark' || (theme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
 document.documentElement.dataset.theme = darkMode ? 'dark' : 'light';
 if (globalThis.Scalar?.createApiReference) {
   root.replaceChildren();
@@ -14,5 +14,7 @@ if (globalThis.Scalar?.createApiReference) {
     persistAuth: false,
   });
 } else {
+  root.classList.add('scalar-fallback');
+  root.setAttribute('role', 'alert');
   root.textContent = 'A referência interativa está indisponível. Consulte o contrato OpenAPI no link acima.';
 }
