@@ -6,7 +6,7 @@ Auditoria de arquitetura das versões 4.0.0 e 4.5.0, pedida nas issues #39 e #40
 |---|---|---|
 | [ADR-005 — Fronteira da migração parcial (4.0.0)](ADR-005-V4-FRONTEIRA-RUST.md) | #39 | o que vai para Rust na 4.0 e o que fica para a 4.5, mapa de crates, metas de performance, Realtime na Vercel, migração e rollback |
 | [ADR-006 — Conectividade: P2P x gateway persistente (4.5.0)](ADR-006-V45-CONECTIVIDADE.md) | #40 | WebRTC, iroh e gateway comparados por cenário de rede, modelo de ameaças, E2EE, RBAC e auditoria |
-| [ADR-007 — GUI e instalador 100% Rust (4.5.0)](ADR-007-V45-GUI-INSTALADOR.md) | #40 | GUI em Tauri 2 com WebView2 garantido pelo instalador; comparação com Win32, Slint, egui e iced; instalador e MSI |
+| [ADR-007 — GUI e instalador 100% Rust (4.5.0)](ADR-007-V45-GUI-INSTALADOR.md) | #40 | Win32, Slint, egui, iced e Tauri/WebView2 comparados; instalador e MSI |
 | [Roadmap 4.0.0 → 4.5.0](ROADMAP_4_0_A_4_5.md) | #39, #40 | marcos verificáveis, critérios de aceite e testes E2E |
 
 Os ADRs continuam a numeração de `docs/3.0.0-RC/adr/` (ADR-001 a ADR-004), que segue em vigor.

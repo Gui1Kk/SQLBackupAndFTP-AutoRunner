@@ -11,10 +11,10 @@ Cada marco termina num PR com QA local registrado (o CI continua bloqueado por c
 | **M1 — `autorunner-core` e `autorunner-cli`** | `discover --json`, `run-boot`, `update check/apply` | teste de paridade com o Core PowerShell; a política de assinatura do updater coberta por testes (sem assinatura → sem assinatura, mesma impressão digital, rollover por Subject); nenhuma abertura do `context.db` com escrita (teste) |
 | **M2 — `autorunner-agent`** | serviço Windows, protocolo v1, fila e cancelamento, cache com `pendingDelivery` | fixtures de contrato aprovadas pelo Rust e pelo `validateEnvelope`; heartbeat nunca atrasa mais que 1 s durante um job longo; queda forçada do WSS a cada 300 s sem perder resultados |
 | **M3 — Release 4.0.0** | setup 4.0 (ainda o `setup.c`) migra da 3.5.x; Manager PowerShell chama a CLI | homologação em VM limpa: instalação, upgrade a partir da 3.5.1 sem nova matrícula, backup no boot, CRUD de job pela Central, auto-update e rollback forçado para a 3.5.1. Com as métricas de reconexão e latência de despacho de 2 semanas em produção, decidir se o Realtime muda de host |
-| **M4 — Protótipo de GUI em Tauri** | tela principal do Manager em Tauri 2; setup que instala o WebView2 quando falta e segue quando já existe | critérios do ADR-007 medidos em Windows Server 2016 via RDP, sem WebView2, e em Windows 11; metas de abertura e memória recalibradas com os valores medidos |
+| **M4 — Protótipos de GUI** | tela principal do Manager em Slint e em Win32 | critérios do ADR-007 medidos em Windows Server 2016 via RDP e em Windows 11; escolha registrada em ADR |
 | **M5 — Gateway Realtime Rust** | `crates/protocol` compartilhado; gateway `axum` no deploy persistente | latência de despacho p95 menor que a da Vercel medida no M3; reconexões por hora próximas de zero; agentes 4.0 conectam sem mudança |
 | **M6 — E2EE e comandos assinados** | chaves Ed25519/X25519 por agente, HPKE nos campos secretos, assinatura do servidor | o servidor não tem senha de SQL ou FTP em claro em memória, banco ou log (teste com segredos marcados); replay e comando forjado recusados pelo agente (teste); agentes 4.0 sem chave continuam funcionando até atualizar |
-| **M7 — Release 4.5.0** | GUI Tauri e instalador Rust com WebView2, MSI via WiX, fim do PowerShell no cliente | instalador < 15 MB; WebView2 instalado quando falta e preservado quando existe, na instalação e no update; zero `powershell.exe` iniciado pelo produto (monitorado durante a homologação); upgrade a partir da 4.0.x e da 3.5.x; mesma homologação do M3 |
+| **M7 — Release 4.5.0** | GUI e instalador Rust, MSI via WiX, fim do PowerShell no cliente | instalador < 15 MB; zero `powershell.exe` iniciado pelo produto (monitorado durante a homologação); upgrade a partir da 4.0.x e da 3.5.x; mesma homologação do M3 |
 
 ## Compatibilidade de protocolo
 
@@ -26,5 +26,5 @@ Cada marco termina num PR com QA local registrado (o CI continua bloqueado por c
 São decisões da Alpha Software, não técnicas:
 
 1. **Assinar os binários a partir da 4.0?** Reduz falsos positivos, mas é irreversível: pela política do updater, todas as releases seguintes precisam ser assinadas pela mesma cadeia.
-2. **GUI:** decidido em 2026-11-26 que será Tauri 2 com WebView2 (ADR-007). O Slint é o plano B se o Tauri falhar no M4; nesse caso, decidir entre a atribuição do Slint e a licença comercial.
+2. **Atribuição do Slint** (widget `AboutSlint` ou selo na página de download) ou licença comercial, se o Slint vencer o M4.
 3. **Plano da Vercel e host do Realtime**, depois das métricas do M3.

@@ -42,3 +42,9 @@
 - **Conectividade 4.5:** gateway persistente em vez de P2P; a exigência de o relay não ler segredos é resolvida com E2EE por campo (HPKE para a chave do agente) e comandos assinados pelo servidor.
 - **Riscos registrados:** `tiberius` não conecta sem TCP (SQL Express padrão); WebView2 não é garantido no Windows Server; proxy do serviço `SYSTEM` precisa de WinHTTP.
 - **Evidência:** `docs/4.x/`, issues #39 e #40.
+
+## 2026-11-26 — Tauri descartado para a GUI da 4.5 (revoga a decisão anterior)
+
+- **Escolha:** a GUI da 4.5 não usa Tauri/WebView2. Volta o protótipo do M4 entre Slint (renderizador por software) e Win32 nativo.
+- **Motivo:** o WebView2 é o motor do navegador (Chromium, vários processos), incompatível com as metas de abertura, memória e "sem runtime pesado".
+- **Evidência:** `docs/4.x/ADR-007-V45-GUI-INSTALADOR.md`.
