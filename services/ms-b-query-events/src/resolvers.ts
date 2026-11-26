@@ -1,10 +1,11 @@
 import { GraphQLScalarType, Kind } from 'graphql';
 import { many, one } from '../../shared/src/db.ts';
-import { requirePrincipal, resolveOrganizationScope } from '../../shared/src/authz.ts';
+import { getPrincipal, resolveOrganizationScope } from '../../shared/src/authz.ts';
 import { DomainError } from '../../shared/src/problem.ts';
 import { decodeCursor, encodeCursor } from '../../shared/src/pagination.ts';
 import { listen } from '../../shared/src/events.ts';
 import { config } from '../../shared/src/config.ts';
+import { log } from '../../shared/src/logger.ts';
 
 export const typeDefs = /* GraphQL */ `
   scalar JSON
@@ -51,7 +52,43 @@ export const typeDefs = /* GraphQL */ `
   }
 `;
 
-function parseJsonLiteral(ast) {
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const ROLE_PERMISSIONS: Record<string, string[]> = {
+  platform_owner: ['*'],
+  support_admin: [
+    'clients:read', 'clients:manage', 'machines:read', 'machines:manage', 'agents:read', 'agents:enroll', 'agents:revoke', 'agents:update',
+    'jobs:read', 'jobs:execute', 'jobs:create', 'jobs:update', 'jobs:delete', 'executions:read', 'executions:cancel', 'diagnostics:read', 'diagnostics:request',
+    'webhooks:read', 'webhooks:manage', 'audit:read', 'integrations:manage',
+  ],
+  support_operator: ['clients:read', 'machines:read', 'agents:read', 'jobs:read', 'jobs:execute', 'executions:read', 'diagnostics:read', 'diagnostics:request'],
+  viewer: ['clients:read', 'machines:read', 'agents:read', 'jobs:read', 'executions:read'],
+  auditor: ['clients:read', 'machines:read', 'agents:read', 'jobs:read', 'executions:read', 'audit:read'],
+};
+
+function apiKeyHasPermission(p: any, permission: string) {
+  const [resource, action] = permission.split(':');
+  const permissions = p.permissions || {};
+  if (Array.isArray(permissions)) return permissions.includes('*') || permissions.includes(permission);
+  const actions = permissions[resource] || [];
+  return actions.includes('*') || actions.includes(action);
+}
+
+function principalHasPermission(p: any, permission: string) {
+  if (!p) return false;
+  if (p.authMethod === 'api_key') return apiKeyHasPermission(p, permission);
+  const list = ROLE_PERMISSIONS[p.role] || [];
+  return list.includes('*') || list.includes(permission);
+}
+
+function assertUuid(value: unknown, name = 'id') {
+  if (typeof value !== 'string' || !UUID_RE.test(value)) {
+    throw new DomainError('INVALID_ID', `Identificador inválido: ${name}.`, 400);
+  }
+  return value;
+}
+
+function parseJsonLiteral(ast: any): any {
   switch (ast.kind) {
     case Kind.STRING:
     case Kind.BOOLEAN: return ast.value;
@@ -59,7 +96,7 @@ function parseJsonLiteral(ast) {
     case Kind.FLOAT: return Number(ast.value);
     case Kind.NULL: return null;
     case Kind.LIST: return ast.values.map(parseJsonLiteral);
-    case Kind.OBJECT: return Object.fromEntries(ast.fields.map((f) => [f.name.value, parseJsonLiteral(f.value)]));
+    case Kind.OBJECT: return Object.fromEntries(ast.fields.map((f: any) => [f.name.value, parseJsonLiteral(f.value)]));
     default: return null;
   }
 }
@@ -75,23 +112,58 @@ function scalarJson() {
 
 const DateTime = new GraphQLScalarType({
   name: 'DateTime',
-  serialize(value) { return value == null ? null : new Date(value).toISOString(); },
-  parseValue(value) { const d = new Date(value); if (Number.isNaN(d.getTime())) throw new TypeError('DateTime inválido'); return d.toISOString(); },
-  parseLiteral(ast) { if (ast.kind !== Kind.STRING) return null; const d = new Date(ast.value); return Number.isNaN(d.getTime()) ? null : d.toISOString(); },
+  serialize(value) { return value == null ? null : new Date(value as string | number | Date).toISOString(); },
+  parseValue(value) {
+    const d = new Date(value as string | number);
+    if (Number.isNaN(d.getTime())) throw new TypeError('DateTime inválido');
+    return d.toISOString();
+  },
+  parseLiteral(ast) {
+    if (ast.kind !== Kind.STRING) return null;
+    const d = new Date(ast.value);
+    return Number.isNaN(d.getTime()) ? null : d.toISOString();
+  },
 });
 
-async function principal(ctx, permission, orgId = null) {
-  return requirePrincipal({ headers: ctx.request.headers }, permission, orgId);
+async function resolveCtxPrincipal(ctx: any) {
+  if (!ctx._principalPromise) {
+    ctx._principalPromise = getPrincipal({ headers: ctx.request.headers });
+  }
+  return ctx._principalPromise;
 }
 
-function clampFirst(value, max = 250) { return Math.max(1, Math.min(Number(value) || 50, max)); }
-function timeCursor(after) {
-  if (!after) return null;
+async function principal(ctx: any, permission: string, orgId: string | null = null) {
+  const p = await resolveCtxPrincipal(ctx);
+  if (!p) throw new DomainError('UNAUTHENTICATED', 'Autenticação obrigatória.', 401);
+  if (!principalHasPermission(p, permission)) {
+    throw new DomainError('FORBIDDEN_SCOPE', `Permissão ausente: ${permission}`, 403);
+  }
+  if (orgId && p.role !== 'platform_owner' && p.organizationId !== orgId) {
+    throw new DomainError('FORBIDDEN_SCOPE', 'O recurso pertence a outra organização.', 403);
+  }
+  return p;
+}
+
+function clampFirst(value: unknown, max = 250) {
+  if (value === undefined || value === null) return Math.min(50, max);
+  const n = Number(value);
+  if (!Number.isInteger(n)) throw new DomainError('INVALID_ARGS', 'Parâmetro first deve ser inteiro.', 400);
+  return Math.max(1, Math.min(n, max));
+}
+
+function timeCursor(after: unknown) {
+  if (after === undefined || after === null || after === '') return null;
   const parsed = decodeCursor(after);
-  if (!parsed?.createdAt || !parsed?.id) throw new DomainError('CURSOR_INVALID', 'Cursor inválido.', 400);
+  if (!parsed || typeof parsed.createdAt !== 'string' || typeof parsed.id !== 'string') {
+    throw new DomainError('CURSOR_INVALID', 'Cursor inválido.', 400);
+  }
+  if (Number.isNaN(Date.parse(parsed.createdAt)) || !UUID_RE.test(parsed.id)) {
+    throw new DomainError('CURSOR_INVALID', 'Cursor inválido.', 400);
+  }
   return parsed;
 }
-function connection(rows, first) {
+
+function connection(rows: any[], first: number) {
   const hasNextPage = rows.length > first;
   const slice = rows.slice(0, first);
   const edges = slice.map((row) => ({
@@ -100,9 +172,10 @@ function connection(rows, first) {
   }));
   return { edges, pageInfo: { hasNextPage, endCursor: edges.at(-1)?.cursor || null } };
 }
-function mapRow(r) {
+
+function mapRow(r: any) {
   if (!r) return r;
-  const out = {};
+  const out: Record<string, any> = {};
   for (const [k, v] of Object.entries(r)) {
     const camel = k.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
     out[camel] = v;
@@ -110,97 +183,467 @@ function mapRow(r) {
   return out;
 }
 
-const onlineAgent = `a.status='online' and coalesce(a.last_seen_at>now()-make_interval(secs=>${config.offlineAfterSeconds}),false)`;
+const onlineAgent = `a.status='online' and a.revoked_at is null and coalesce(a.last_seen_at>now()-make_interval(secs=>${config.offlineAfterSeconds}),false)`;
 
-async function organizationForMachine(machineId) {
-  return one(`select c.organization_id from ar_machines m join ar_clients c on c.id=m.client_id where m.id=$1`, [machineId]);
-}
-async function organizationForJob(jobId) {
-  return one(`select c.organization_id from ar_jobs j join ar_machines m on m.id=j.machine_id join ar_clients c on c.id=m.client_id where j.id=$1`, [jobId]);
+function createBatchLoader<V>(batchFn: (keys: string[]) => Promise<Map<string, V>>, defaultValue: V) {
+  let pending: Array<{ key: string; resolve: (val: V) => void; reject: (err: unknown) => void }> = [];
+  let scheduled = false;
+
+  const dispatch = async () => {
+    const batch = pending;
+    pending = [];
+    scheduled = false;
+    const uniqueKeys = Array.from(new Set(batch.map((item) => item.key)));
+    try {
+      const resultMap = await batchFn(uniqueKeys);
+      for (const item of batch) {
+        item.resolve(resultMap.has(item.key) ? (resultMap.get(item.key) as V) : defaultValue);
+      }
+    } catch (error) {
+      for (const item of batch) item.reject(error);
+    }
+  };
+
+  return {
+    load(key: string): Promise<V> {
+      return new Promise((resolve, reject) => {
+        pending.push({ key, resolve, reject });
+        if (!scheduled) {
+          scheduled = true;
+          queueMicrotask(() => { void dispatch(); });
+        }
+      });
+    },
+  };
 }
 
-async function hydrateMachine(row) {
-  if (!row) return null;
-  const [agent, sqlBackup, jobs, lastExecution] = await Promise.all([
-    one(`select a.*,case when a.status='online' and not (${onlineAgent}) then 'offline' else a.status end as status
-      from ar_agents a where machine_id=$1 order by (revoked_at is null) desc,created_at desc limit 1`, [row.id]),
-    one(`select * from ar_sqlbackup_installations where machine_id=$1`, [row.id]),
-    many(`select * from ar_jobs where machine_id=$1 and active=true order by name`, [row.id]),
-    one(`select * from ar_executions where machine_id=$1 order by started_at desc limit 1`, [row.id]),
-  ]);
-  return { ...mapRow(row), agent: mapRow(agent), sqlBackup: mapRow(sqlBackup), jobs: jobs.map(mapRow), lastExecution: mapRow(lastExecution) };
+function getMachineLoaders(ctx: any) {
+  if (ctx._machineLoaders) return ctx._machineLoaders;
+  const agent = createBatchLoader<any>(async (machineIds) => {
+    const rows = await many(
+      `select distinct on (a.machine_id)
+         a.*,
+         case when a.status='online' and not (${onlineAgent}) then 'offline' else a.status end as status
+       from ar_agents a
+       where a.machine_id = any($1::uuid[])
+       order by a.machine_id, (a.revoked_at is null) desc, a.created_at desc`,
+      [machineIds],
+    );
+    return new Map(rows.map((r: any) => [r.machine_id, mapRow(r)]));
+  }, null);
+
+  const sqlBackup = createBatchLoader<any>(async (machineIds) => {
+    const rows = await many(
+      `select * from ar_sqlbackup_installations where machine_id = any($1::uuid[])`,
+      [machineIds],
+    );
+    return new Map(rows.map((r: any) => [r.machine_id, mapRow(r)]));
+  }, null);
+
+  const jobs = createBatchLoader<any[]>(async (machineIds) => {
+    const rows = await many(
+      `select * from ar_jobs where machine_id = any($1::uuid[]) and active=true order by machine_id, name`,
+      [machineIds],
+    );
+    const grouped = new Map<string, any[]>();
+    for (const r of rows) {
+      let list = grouped.get(r.machine_id);
+      if (!list) {
+        list = [];
+        grouped.set(r.machine_id, list);
+      }
+      list.push(mapRow(r));
+    }
+    return grouped;
+  }, []);
+
+  const lastExecution = createBatchLoader<any>(async (machineIds) => {
+    const rows = await many(
+      `select distinct on (e.machine_id) e.*
+       from ar_executions e
+       where e.machine_id = any($1::uuid[])
+       order by e.machine_id, e.started_at desc, e.id desc`,
+      [machineIds],
+    );
+    return new Map(rows.map((r: any) => [r.machine_id, mapRow(r)]));
+  }, null);
+
+  ctx._machineLoaders = { agent, sqlBackup, jobs, lastExecution };
+  return ctx._machineLoaders;
+}
+
+function eventPermissionForType(eventType: string) {
+  if (eventType.startsWith('organization.') || eventType.startsWith('client.')) return 'clients:read';
+  if (eventType.startsWith('machine.') || eventType.startsWith('inventory.')) return 'machines:read';
+  if (eventType.startsWith('agent.')) return 'agents:read';
+  if (eventType.startsWith('job.')) return 'jobs:read';
+  if (eventType.startsWith('command.') || eventType.startsWith('execution.')) return 'executions:read';
+  if (eventType.startsWith('diagnostic.')) return 'diagnostics:read';
+  if (eventType.startsWith('webhook.')) return 'webhooks:read';
+  if (eventType.startsWith('audit.') || eventType.startsWith('integration.')) return 'audit:read';
+  return 'clients:read';
+}
+
+const MAX_SUBSCRIPTION_QUEUE = 256;
+
+interface EventSubscriber {
+  principal: any;
+  org: string | null;
+  eventTypes: Set<string> | null;
+  push: (event: any) => void;
+}
+
+class DomainEventHub {
+  private subscribers = new Set<EventSubscriber>();
+  private listener: { close: () => Promise<void> } | null = null;
+  private connecting: Promise<void> | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private backoffMs = 500;
+  private stopped = false;
+
+  async subscribe(sub: EventSubscriber) {
+    this.stopped = false;
+    this.subscribers.add(sub);
+    await this.ensureConnected();
+    return () => {
+      this.subscribers.delete(sub);
+      if (this.subscribers.size === 0) {
+        void this.teardown();
+      }
+    };
+  }
+
+  private async ensureConnected() {
+    if (this.stopped || this.listener || this.connecting || this.subscribers.size === 0) {
+      if (this.connecting) await this.connecting;
+      return;
+    }
+    this.connecting = (async () => {
+      try {
+        this.listener = await listen(
+          'ar_domain_events',
+          async (eventId) => {
+            await this.handleNotification(eventId);
+          },
+          () => {
+            this.listener = null;
+            this.scheduleReconnect();
+          },
+        );
+        this.backoffMs = 500;
+      } catch (error) {
+        log('warn', 'graphql_event_hub_listen_failed', { error: (error as Error).message });
+        this.listener = null;
+        this.scheduleReconnect();
+      } finally {
+        this.connecting = null;
+      }
+    })();
+    await this.connecting;
+  }
+
+  private scheduleReconnect() {
+    if (this.stopped || this.subscribers.size === 0 || this.reconnectTimer) return;
+    const delay = this.backoffMs;
+    this.backoffMs = Math.min(15_000, this.backoffMs * 2);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      void this.ensureConnected();
+    }, delay);
+    this.reconnectTimer.unref?.();
+  }
+
+  private async handleNotification(eventId: unknown) {
+    if (typeof eventId !== 'string' || !UUID_RE.test(eventId) || this.subscribers.size === 0) return;
+    const event = await one(`select * from ar_outbox_events where id = $1`, [eventId]);
+    if (!event) return;
+    const mapped = mapRow(event);
+    const requiredPermission = eventPermissionForType(String(event.event_type || ''));
+    for (const sub of this.subscribers) {
+      if (sub.org !== null && sub.org !== event.organization_id) continue;
+      if (sub.eventTypes && !sub.eventTypes.has(event.event_type)) continue;
+      if (!principalHasPermission(sub.principal, requiredPermission)) continue;
+      sub.push(mapped);
+    }
+  }
+
+  async teardown() {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    const current = this.listener;
+    this.listener = null;
+    if (current) {
+      await current.close().catch(() => {});
+    }
+  }
+
+  async stop() {
+    this.stopped = true;
+    this.subscribers.clear();
+    await this.teardown();
+  }
+}
+
+const domainEventHub = new DomainEventHub();
+
+export async function stopDomainEventHub() {
+  await domainEventHub.stop();
 }
 
 export const resolvers = {
   JSON: scalarJson(),
   DateTime,
+  Machine: {
+    agent: async (machine: any, _args: any, ctx: any) => {
+      await principal(ctx, 'agents:read', machine.organizationId);
+      return getMachineLoaders(ctx).agent.load(machine.id);
+    },
+    sqlBackup: async (machine: any, _args: any, ctx: any) => {
+      await principal(ctx, 'machines:read', machine.organizationId);
+      return getMachineLoaders(ctx).sqlBackup.load(machine.id);
+    },
+    jobs: async (machine: any, _args: any, ctx: any) => {
+      await principal(ctx, 'jobs:read', machine.organizationId);
+      return getMachineLoaders(ctx).jobs.load(machine.id);
+    },
+    lastExecution: async (machine: any, _args: any, ctx: any) => {
+      await principal(ctx, 'executions:read', machine.organizationId);
+      return getMachineLoaders(ctx).lastExecution.load(machine.id);
+    },
+  },
   Query: {
-    me: async (_root, _args, ctx) => await principal(ctx, 'clients:read'),
-    fleetSummary: async (_root, { organizationId }, ctx) => {
+    me: async (_root: any, _args: any, ctx: any) => await principal(ctx, 'clients:read'),
+    fleetSummary: async (_root: any, { organizationId }: { organizationId?: string | null }, ctx: any) => {
+      if (organizationId) assertUuid(organizationId, 'organizationId');
       const p = await principal(ctx, 'clients:read');
+      await principal(ctx, 'machines:read');
+      await principal(ctx, 'agents:read');
+      await principal(ctx, 'jobs:read');
+      await principal(ctx, 'executions:read');
       const org = await resolveOrganizationScope(p, organizationId || null);
-      const row = await one(`select
-        (select count(*) from ar_organizations where ($1::uuid is null or id=$1))::int organizations,
-        (select count(*) from ar_clients where ($1::uuid is null or organization_id=$1))::int clients,
-        (select count(*) from ar_machines m join ar_clients c on c.id=m.client_id where ($1::uuid is null or c.organization_id=$1))::int machines,
-        (select count(*) from ar_agents a join ar_machines m on m.id=a.machine_id join ar_clients c on c.id=m.client_id where ${onlineAgent} and ($1::uuid is null or c.organization_id=$1))::int agents_online,
-        (select count(*) from ar_agents a join ar_machines m on m.id=a.machine_id join ar_clients c on c.id=m.client_id where not (${onlineAgent}) and ($1::uuid is null or c.organization_id=$1))::int agents_offline,
-        (select count(*) from ar_jobs j join ar_machines m on m.id=j.machine_id join ar_clients c on c.id=m.client_id where j.active and ($1::uuid is null or c.organization_id=$1))::int jobs,
-        (select count(*) from ar_executions e join ar_machines m on m.id=e.machine_id join ar_clients c on c.id=m.client_id where e.status='failed' and e.started_at>now()-interval '24 hours' and ($1::uuid is null or c.organization_id=$1))::int "failures24h",
-        (select count(*) from ar_commands where status in ('queued','dispatched','accepted','running') and ($1::uuid is null or organization_id=$1))::int pending_commands`, [org]);
+      const row = await one(
+        `select
+          (select count(*) from ar_organizations where ($1::uuid is null or id=$1))::int organizations,
+          (select count(*) from ar_clients where ($1::uuid is null or organization_id=$1))::int clients,
+          (select count(*) from ar_machines m join ar_clients c on c.id=m.client_id where ($1::uuid is null or c.organization_id=$1))::int machines,
+          (select count(*) from ar_agents a join ar_machines m on m.id=a.machine_id join ar_clients c on c.id=m.client_id where ${onlineAgent} and ($1::uuid is null or c.organization_id=$1))::int agents_online,
+          (select count(*) from ar_agents a join ar_machines m on m.id=a.machine_id join ar_clients c on c.id=m.client_id where a.revoked_at is null and a.status not in ('revoked','blocked') and not (${onlineAgent}) and ($1::uuid is null or c.organization_id=$1))::int agents_offline,
+          (select count(*) from ar_jobs j join ar_machines m on m.id=j.machine_id join ar_clients c on c.id=m.client_id where j.active and ($1::uuid is null or c.organization_id=$1))::int jobs,
+          (select count(*) from ar_executions e join ar_machines m on m.id=e.machine_id join ar_clients c on c.id=m.client_id where e.status='failed' and e.started_at>now()-interval '24 hours' and ($1::uuid is null or c.organization_id=$1))::int "failures24h",
+          (select count(*) from ar_commands where status in ('queued','dispatched','accepted','running') and ($1::uuid is null or organization_id=$1))::int pending_commands`,
+        [org],
+      );
       return mapRow(row);
     },
-    organizations: async (_r, _a, ctx) => { const p = await principal(ctx, 'clients:read'); if (p.role !== 'platform_owner') return (await many(`select * from ar_organizations where id=$1`, [p.organizationId])).map(mapRow); return (await many(`select * from ar_organizations order by name`)).map(mapRow); },
-    clients: async (_r, { organizationId, first, after }, ctx) => {
-      const p = await principal(ctx, 'clients:read'); const org = await resolveOrganizationScope(p, organizationId || null); const n = clampFirst(first); const c = timeCursor(after);
-      const rows = await many(`select c.*,c.created_at::text cursor_timestamp,count(distinct m.id)::int machines_total,count(distinct j.id) filter(where j.active)::int jobs_total,count(distinct a.id) filter(where ${onlineAgent})::int agents_online
-        from ar_clients c left join ar_machines m on m.client_id=c.id left join ar_agents a on a.machine_id=m.id left join ar_jobs j on j.machine_id=m.id
-        where ($1::uuid is null or c.organization_id=$1) and ($2::timestamptz is null or (c.created_at,c.id)<($2,$3::uuid)) group by c.id order by c.created_at desc,c.id desc limit $4`, [org, c?.createdAt || null, c?.id || null, n + 1]);
+    organizations: async (_r: any, _a: any, ctx: any) => {
+      const p = await principal(ctx, 'clients:read');
+      if (p.role !== 'platform_owner') return (await many(`select * from ar_organizations where id=$1`, [p.organizationId])).map(mapRow);
+      return (await many(`select * from ar_organizations order by name`)).map(mapRow);
+    },
+    clients: async (_r: any, { organizationId, first, after }: any, ctx: any) => {
+      if (organizationId) assertUuid(organizationId, 'organizationId');
+      const p = await principal(ctx, 'clients:read');
+      const org = await resolveOrganizationScope(p, organizationId || null);
+      const n = clampFirst(first);
+      const c = timeCursor(after);
+      const rows = await many(
+        `with page as (
+           select c.*
+             from ar_clients c
+            where ($1::uuid is null or c.organization_id = $1)
+              and ($2::timestamptz is null or (c.created_at, c.id) < ($2, $3::uuid))
+            order by c.created_at desc, c.id desc
+            limit $4
+         )
+         select p.*,
+                p.created_at::text as cursor_timestamp,
+                coalesce(stats.machines_total, 0)::int as machines_total,
+                coalesce(stats.jobs_total, 0)::int as jobs_total,
+                coalesce(stats.agents_online, 0)::int as agents_online
+           from page p
+           left join lateral (
+             select
+               (select count(*)::int from ar_machines m where m.client_id = p.id) as machines_total,
+               (select count(*)::int from ar_jobs j join ar_machines m on m.id = j.machine_id where m.client_id = p.id and j.active) as jobs_total,
+               (select count(*)::int from ar_agents a join ar_machines m on m.id = a.machine_id where m.client_id = p.id and ${onlineAgent}) as agents_online
+           ) stats on true
+          order by p.created_at desc, p.id desc`,
+        [org, c?.createdAt || null, c?.id || null, n + 1],
+      );
       return connection(rows, n);
     },
-    client: async (_r, { id }, ctx) => { const row = await one(`select * from ar_clients where id=$1`, [id]); if (!row) return null; await principal(ctx, 'clients:read', row.organization_id); return mapRow(row); },
-    machines: async (_r, { clientId, organizationId, first, after }, ctx) => {
-      const p = await principal(ctx, 'machines:read'); const org = await resolveOrganizationScope(p, organizationId || null); const n = clampFirst(first); const c = timeCursor(after);
-      const rows = await many(`select m.*,m.created_at::text cursor_timestamp,c.organization_id from ar_machines m join ar_clients c on c.id=m.client_id where ($1::uuid is null or c.organization_id=$1) and ($2::uuid is null or m.client_id=$2) and ($3::timestamptz is null or (m.created_at,m.id)<($3,$4::uuid)) order by m.created_at desc,m.id desc limit $5`, [org, clientId || null, c?.createdAt || null, c?.id || null, n + 1]);
-      const hydrated = await Promise.all(rows.map(hydrateMachine));
-      return connection(hydrated, n);
+    client: async (_r: any, { id }: { id: string }, ctx: any) => {
+      assertUuid(id, 'id');
+      const p = await principal(ctx, 'clients:read');
+      const org = await resolveOrganizationScope(p, null);
+      const row = await one(
+        `select c.*,
+           (select count(*)::int from ar_machines m where m.client_id = c.id) as machines_total,
+           (select count(*)::int from ar_jobs j join ar_machines m on m.id = j.machine_id where m.client_id = c.id and j.active) as jobs_total,
+           (select count(*)::int from ar_agents a join ar_machines m on m.id = a.machine_id where m.client_id = c.id and ${onlineAgent}) as agents_online
+         from ar_clients c
+         where c.id = $1 and ($2::uuid is null or c.organization_id = $2)`,
+        [id, org],
+      );
+      return row ? mapRow(row) : null;
     },
-    machine: async (_r, { id }, ctx) => { const row = await one(`select m.*,c.organization_id from ar_machines m join ar_clients c on c.id=m.client_id where m.id=$1`, [id]); if (!row) return null; await principal(ctx, 'machines:read', row.organization_id); return hydrateMachine(row); },
-    job: async (_r, { id }, ctx) => { const row = await one(`select j.*,c.organization_id from ar_jobs j join ar_machines m on m.id=j.machine_id join ar_clients c on c.id=m.client_id where j.id=$1`, [id]); if (!row) return null; await principal(ctx, 'jobs:read', row.organization_id); return mapRow(row); },
-    executions: async (_r, { machineId, jobId, first, after }, ctx) => {
-      const org = machineId ? (await organizationForMachine(machineId))?.organization_id : jobId ? (await organizationForJob(jobId))?.organization_id : null;
-      const p = await principal(ctx, 'executions:read', org || null); const scoped = await resolveOrganizationScope(p, org || null); const n = clampFirst(first, 500); const c = timeCursor(after);
-      const rows = await many(`select e.*,e.started_at::text cursor_timestamp from ar_executions e join ar_machines m on m.id=e.machine_id join ar_clients cl on cl.id=m.client_id where ($1::uuid is null or cl.organization_id=$1) and ($2::uuid is null or e.machine_id=$2) and ($3::uuid is null or e.job_id=$3) and ($4::timestamptz is null or (e.started_at,e.id)<($4,$5::uuid)) order by e.started_at desc,e.id desc limit $6`, [scoped, machineId || null, jobId || null, c?.createdAt || null, c?.id || null, n + 1]);
+    machines: async (_r: any, { clientId, organizationId, first, after }: any, ctx: any) => {
+      if (clientId) assertUuid(clientId, 'clientId');
+      if (organizationId) assertUuid(organizationId, 'organizationId');
+      const p = await principal(ctx, 'machines:read');
+      const org = await resolveOrganizationScope(p, organizationId || null);
+      const n = clampFirst(first);
+      const c = timeCursor(after);
+      const rows = await many(
+        `select m.*, m.created_at::text cursor_timestamp, c.organization_id
+           from ar_machines m
+           join ar_clients c on c.id = m.client_id
+          where ($1::uuid is null or c.organization_id = $1)
+            and ($2::uuid is null or m.client_id = $2)
+            and ($3::timestamptz is null or (m.created_at, m.id) < ($3, $4::uuid))
+          order by m.created_at desc, m.id desc
+          limit $5`,
+        [org, clientId || null, c?.createdAt || null, c?.id || null, n + 1],
+      );
       return connection(rows, n);
     },
-    command: async (_r, { id }, ctx) => { const row = await one(`select * from ar_commands where id=$1`, [id]); if (!row) return null; await principal(ctx, 'executions:read', row.organization_id); return mapRow(row); },
-    audit: async (_r, { organizationId, first, after }, ctx) => {
-      const p = await principal(ctx, 'audit:read'); const org = await resolveOrganizationScope(p, organizationId || null); const n = clampFirst(first, 500); const c = timeCursor(after);
-      const rows = await many(`select *,created_at::text cursor_timestamp from ar_audit_events where ($1::uuid is null or organization_id=$1) and ($2::timestamptz is null or (created_at,id)<($2,$3::uuid)) order by created_at desc,id desc limit $4`, [org, c?.createdAt || null, c?.id || null, n + 1]);
+    machine: async (_r: any, { id }: { id: string }, ctx: any) => {
+      assertUuid(id, 'id');
+      const p = await principal(ctx, 'machines:read');
+      const org = await resolveOrganizationScope(p, null);
+      const row = await one(
+        `select m.*, c.organization_id
+           from ar_machines m
+           join ar_clients c on c.id = m.client_id
+          where m.id = $1 and ($2::uuid is null or c.organization_id = $2)`,
+        [id, org],
+      );
+      return row ? mapRow(row) : null;
+    },
+    job: async (_r: any, { id }: { id: string }, ctx: any) => {
+      assertUuid(id, 'id');
+      const p = await principal(ctx, 'jobs:read');
+      const org = await resolveOrganizationScope(p, null);
+      const row = await one(
+        `select j.*, c.organization_id
+           from ar_jobs j
+           join ar_machines m on m.id = j.machine_id
+           join ar_clients c on c.id = m.client_id
+          where j.id = $1 and ($2::uuid is null or c.organization_id = $2)`,
+        [id, org],
+      );
+      return row ? mapRow(row) : null;
+    },
+    executions: async (_r: any, { machineId, jobId, first, after }: any, ctx: any) => {
+      if (machineId) assertUuid(machineId, 'machineId');
+      if (jobId) assertUuid(jobId, 'jobId');
+      const p = await principal(ctx, 'executions:read');
+      const scoped = await resolveOrganizationScope(p, null);
+      const n = clampFirst(first, 500);
+      const c = timeCursor(after);
+      const rows = await many(
+        `select e.*, e.started_at::text cursor_timestamp
+           from ar_executions e
+           join ar_machines m on m.id = e.machine_id
+           join ar_clients cl on cl.id = m.client_id
+          where ($1::uuid is null or cl.organization_id = $1)
+            and ($2::uuid is null or e.machine_id = $2)
+            and ($3::uuid is null or e.job_id = $3)
+            and ($4::timestamptz is null or (e.started_at, e.id) < ($4, $5::uuid))
+          order by e.started_at desc, e.id desc
+          limit $6`,
+        [scoped, machineId || null, jobId || null, c?.createdAt || null, c?.id || null, n + 1],
+      );
+      return connection(rows, n);
+    },
+    command: async (_r: any, { id }: { id: string }, ctx: any) => {
+      assertUuid(id, 'id');
+      const p = await principal(ctx, 'executions:read');
+      const org = await resolveOrganizationScope(p, null);
+      const row = await one(
+        `select * from ar_commands where id = $1 and ($2::uuid is null or organization_id = $2)`,
+        [id, org],
+      );
+      return row ? mapRow(row) : null;
+    },
+    audit: async (_r: any, { organizationId, first, after }: any, ctx: any) => {
+      if (organizationId) assertUuid(organizationId, 'organizationId');
+      const p = await principal(ctx, 'audit:read');
+      const org = await resolveOrganizationScope(p, organizationId || null);
+      const n = clampFirst(first, 500);
+      const c = timeCursor(after);
+      const rows = await many(
+        `select *, created_at::text cursor_timestamp
+           from ar_audit_events
+          where ($1::uuid is null or organization_id = $1)
+            and ($2::timestamptz is null or (created_at, id) < ($2, $3::uuid))
+          order by created_at desc, id desc
+          limit $4`,
+        [org, c?.createdAt || null, c?.id || null, n + 1],
+      );
       return connection(rows, n);
     },
   },
   Subscription: {
     events: {
-      subscribe: async function* (_r, { organizationId, eventTypes }, ctx) {
+      subscribe: async function* (_r: any, { organizationId, eventTypes }: any, ctx: any) {
+        if (organizationId) assertUuid(organizationId, 'organizationId');
         const p = await principal(ctx, 'clients:read');
         const org = await resolveOrganizationScope(p, organizationId || null);
-        const queue = [];
-        let wake = null;
-        const listener = await listen('ar_domain_events', async (notification) => {
-          const event = await one(`select * from ar_outbox_events where id=$1 and ($2::uuid is null or organization_id=$2)`, [notification.payload, org]);
-          if (!event || (eventTypes?.length && !eventTypes.includes(event.event_type))) return;
-          queue.push(mapRow(event));
-          if (wake) { const w = wake; wake = null; w(); }
+        const queue: any[] = [];
+        let wake: (() => void) | null = null;
+        const typeSet = Array.isArray(eventTypes) && eventTypes.length ? new Set<string>(eventTypes) : null;
+
+        const unsubscribe = await domainEventHub.subscribe({
+          principal: p,
+          org,
+          eventTypes: typeSet,
+          push(event) {
+            if (queue.length >= MAX_SUBSCRIPTION_QUEUE) {
+              queue.shift();
+            }
+            queue.push(event);
+            if (wake) {
+              const w = wake;
+              wake = null;
+              w();
+            }
+          },
         });
+
+        const onAbort = () => {
+          if (wake) {
+            const w = wake;
+            wake = null;
+            w();
+          }
+        };
+        ctx.signal?.addEventListener('abort', onAbort, { once: true });
+
         try {
           while (!ctx.signal?.aborted) {
-            if (!queue.length) await new Promise((resolve) => { wake = resolve; const timer = setTimeout(resolve, 25_000); timer.unref?.(); });
-            while (queue.length) yield { events: queue.shift() };
+            if (!queue.length) {
+              await new Promise<void>((resolve) => {
+                wake = resolve;
+                const timer = setTimeout(() => {
+                  if (wake === resolve) wake = null;
+                  resolve();
+                }, 25_000);
+                timer.unref?.();
+              });
+            }
+            while (queue.length && !ctx.signal?.aborted) {
+              yield { events: queue.shift() };
+            }
           }
-        } finally { await listener.close(); }
+        } finally {
+          ctx.signal?.removeEventListener('abort', onAbort);
+          unsubscribe();
+        }
       },
-      resolve: (payload) => payload.events,
+      resolve: (payload: any) => payload.events,
     },
   },
 };
