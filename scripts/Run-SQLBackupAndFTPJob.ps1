@@ -17,7 +17,7 @@ $hasMutex = $false
 
 if ([string]::IsNullOrWhiteSpace($ConfigPath)) { $ConfigPath = Join-Path $SupportDir 'config.json' }
 if ([string]::IsNullOrWhiteSpace($StatePath)) { $StatePath = Join-Path $SupportDir 'state.json' }
-if ([string]::IsNullOrWhiteSpace($LogPath)) { $LogPath = Join-Path $SupportDir 'runner.log' }
+if ([string]::IsNullOrWhiteSpace($LogPath)) { $LogPath = Join-Path $SupportDir 'logs\runner.log' }
 $modulePath = Join-Path $SupportDir 'modules\AutoRunner.Core.psm1'
 $manifestPath = Join-Path $SupportDir 'manifest.json'
 
@@ -53,11 +53,9 @@ try {
     $bootstrapSecurity=if($bootstrapSecurityProperty){$bootstrapSecurityProperty.Value}else{$null}
     $expectedCoreHash=''
     if($bootstrapSecurity -and $bootstrapSecurity.PSObject.Properties['CoreModuleSha256']){$expectedCoreHash=[string]$bootstrapSecurity.CoreModuleSha256}
-    if($bootstrapSchema -ge 4 -and $expectedCoreHash -notmatch '^[A-Fa-f0-9]{64}$'){throw 'Hash bootstrap do módulo principal ausente ou inválido.'}
-    if(-not [string]::IsNullOrWhiteSpace($expectedCoreHash)){
-        $actualCoreHash=(Get-FileHash -LiteralPath $modulePath -Algorithm SHA256).Hash.ToUpperInvariant()
-        if($actualCoreHash -ne $expectedCoreHash.ToUpperInvariant()){throw 'Hash do módulo principal diverge da configuração; execução recusada antes da importação.'}
-    }
+    if($expectedCoreHash -notmatch '^[A-Fa-f0-9]{64}$'){throw 'Hash bootstrap do módulo principal ausente ou inválido.'}
+    $actualCoreHash=(Get-FileHash -LiteralPath $modulePath -Algorithm SHA256).Hash.ToUpperInvariant()
+    if($actualCoreHash -ne $expectedCoreHash.ToUpperInvariant()){throw 'Hash do módulo principal diverge da configuração; execução recusada antes da importação.'}
     Import-Module $modulePath -Force -DisableNameChecking -ErrorAction Stop
     if(-not(Test-AutoRunnerSupportPath -Path $SupportDir)){throw "Diretório de suporte inseguro: $SupportDir"}
     foreach($runtimePath in @($ConfigPath,$StatePath,$LogPath,$modulePath,$manifestPath)){
@@ -101,6 +99,12 @@ try {
             Remove-Item -Force -ErrorAction SilentlyContinue
     }
 
+    function Format-RunnerDuration {
+        param([Parameter(Mandatory = $true)][TimeSpan]$Duration)
+        $hours = [int][Math]::Floor([Math]::Max(0, $Duration.TotalHours))
+        return ('{0:00}:{1:00}:{2:00}' -f $hours, [Math]::Max(0, $Duration.Minutes), [Math]::Max(0, $Duration.Seconds))
+    }
+
     function Write-RunnerLog {
         param([string]$Message, [ValidateSet('TRACE','INFO','WARN','ERROR','SUCCESS')][string]$Level = 'INFO')
         Write-AutoRunnerLog -Path $LogPath -Message $Message -Level $Level -Component 'Runner' -MaxSizeMB ([int]$logging.MaxSizeMB) -KeepFiles ([int]$logging.KeepFiles) -RetentionDays ([int]$logging.RetentionDays)
@@ -133,12 +137,10 @@ try {
         }
         $expectedManifestHash=[string](Get-AutoRunnerPropertyValue -InputObject $config.Security -Name 'ManifestSha256' -Default '')
         if($expectedManifestHash -notmatch '^[A-Fa-f0-9]{64}$'){Write-RunnerLog 'Hash do manifesto ausente ou inválido.' 'ERROR';exit 21}
-        if(-not [string]::IsNullOrWhiteSpace($expectedManifestHash)){
-            $actualManifestHash=Get-AutoRunnerFileHash -Path $manifestPath
-            if($actualManifestHash -ne $expectedManifestHash.ToUpperInvariant()){
-                Write-RunnerLog 'Hash do manifesto diverge do valor registrado na configuração.' 'ERROR'
-                exit 21
-            }
+        $actualManifestHash=Get-AutoRunnerFileHash -Path $manifestPath
+        if($actualManifestHash -ne $expectedManifestHash.ToUpperInvariant()){
+            Write-RunnerLog 'Hash do manifesto diverge do valor registrado na configuração.' 'ERROR'
+            exit 21
         }
         $manifestTest = Test-AutoRunnerManifest -RootPath $SupportDir -ManifestPath $manifestPath
         if (-not $manifestTest.IsValid) {
@@ -150,25 +152,28 @@ try {
 
     $expectedRunnerHash=[string](Get-AutoRunnerPropertyValue -InputObject $config.Security -Name 'RunnerSha256' -Default '')
     if($expectedRunnerHash -notmatch '^[A-Fa-f0-9]{64}$'){Write-RunnerLog 'Hash do runner ausente ou inválido.' 'ERROR';exit 21}
-    if(-not [string]::IsNullOrWhiteSpace($expectedRunnerHash)){
-        $actualRunnerHash=Get-AutoRunnerFileHash -Path $PSCommandPath
-        if($actualRunnerHash -ne $expectedRunnerHash.ToUpperInvariant()){
-            Write-RunnerLog 'Hash do runner diverge do valor registrado na configuração.' 'ERROR'
-            exit 21
-        }
+    $actualRunnerHash=Get-AutoRunnerFileHash -Path $PSCommandPath
+    if($actualRunnerHash -ne $expectedRunnerHash.ToUpperInvariant()){
+        Write-RunnerLog 'Hash do runner diverge do valor registrado na configuração.' 'ERROR'
+        exit 21
     }
 
     $mutexName = 'Global\SQLBackupAndFTPAutoRunner-' + ([string]$config.InstallId -replace '[^A-Za-z0-9-]','')
-    $createdNew = $false
-    $mutex = New-Object Threading.Mutex($false, $mutexName, [ref]$createdNew)
     try {
-        $hasMutex = $mutex.WaitOne(0)
+        $mutex = (New-AutoRunnerSharedMutex -Name $mutexName).Mutex
+        try {
+            $hasMutex = $mutex.WaitOne(0)
+        }
+        catch [Threading.AbandonedMutexException] {
+            $hasMutex = $true
+            Write-RunnerLog 'Mutex abandonado recuperado; a execucao anterior foi interrompida abruptamente.' 'WARN'
+        }
     }
-    catch [Threading.AbandonedMutexException] {
-        $hasMutex = $true
-        Write-RunnerLog 'Mutex abandonado recuperado; a execucao anterior foi interrompida abruptamente.' 'WARN'
+    catch [UnauthorizedAccessException] {
+        Write-RunnerLog 'Outra execução já está ativa (acesso restrito ao mutex global). Esta instância não executará jobs.' 'WARN'
+        if($Trigger -in @('Startup','Task')){exit 0}else{exit 13}
     }
-       if (-not $hasMutex) {
+    if (-not $hasMutex) {
         Write-RunnerLog 'Outra execução já está ativa. Esta instância não executará jobs.' 'WARN'
         # No boot isso é condição normal; em teste manual, devolve código informativo para
         # não comunicar falsamente que um backup foi disparado.
@@ -208,8 +213,9 @@ try {
             if ($null -eq $jobState) { $allWithinInterval = $false; break }
             $jobInterval = Test-AutoRunnerMinimumInterval -State $jobState -MinimumIntervalHours ([int]$config.Execution.MinimumIntervalHours)
             if ($jobInterval.ShouldRun) { $allWithinInterval = $false; break }
-            $preflightMessages.Add(("{0}: {1:hh\:mm\:ss}" -f $configuredName, $jobInterval.Remaining))
-            $preflightResults.Add([pscustomobject][ordered]@{Name=$configuredName;BackupType=if($configuredJob.BackupType){[string]$configuredJob.BackupType}else{'Default'};Result='Ignorado pelo intervalo mínimo';ExitCode=12;Attempts=0;DurationSeconds=0;Message=('Restante aproximado {0:hh\:mm\:ss}.' -f $jobInterval.Remaining);CompletedAtUtc=[DateTime]::UtcNow.ToString('o');LastSuccessfulRunUtc=(Get-AutoRunnerPropertyValue -InputObject $jobState -Name 'LastSuccessfulRunUtc')})
+            $remainingText = Format-RunnerDuration -Duration $jobInterval.Remaining
+            $preflightMessages.Add(("{0}: {1}" -f $configuredName, $remainingText))
+            $preflightResults.Add([pscustomobject][ordered]@{Name=$configuredName;BackupType=if($configuredJob.BackupType){[string]$configuredJob.BackupType}else{'Default'};Result='Ignorado pelo intervalo mínimo';ExitCode=12;Attempts=0;DurationSeconds=0;Message=('Restante aproximado {0}.' -f $remainingText);CompletedAtUtc=[DateTime]::UtcNow.ToString('o');LastSuccessfulRunUtc=(Get-AutoRunnerPropertyValue -InputObject $jobState -Name 'LastSuccessfulRunUtc')})
         }
         if ($allWithinInterval) {
             Write-RunnerLog ('Todos os jobs foram ignorados pelo intervalo mínimo individual. Restante: ' + ($preflightMessages -join '; ')) 'INFO'
@@ -269,34 +275,27 @@ try {
     }
 
     try {
-        $runtimeInstall = [pscustomobject]@{
-            InstallDir = [string]$config.SqlBackupAndFTP.InstallDir
-            CliPath = [string]$config.SqlBackupAndFTP.CliPath
-            CliVersion = [string]$config.SqlBackupAndFTP.CliVersion
-            AppPath = [string]$config.SqlBackupAndFTP.AppPath
-            AppVersion = [string]$config.SqlBackupAndFTP.AppVersion
-            ServiceName = [string]$config.SqlBackupAndFTP.ServiceName
-            ServiceDisplayName = [string]$config.SqlBackupAndFTP.ServiceDisplayName
-            ConfigRoot = [string]$config.SqlBackupAndFTP.ConfigRoot
+        $runtimeConfigRoot = [string](Get-AutoRunnerPropertyValue -InputObject $config.SqlBackupAndFTP -Name 'ConfigRoot' -Default '')
+        if ([string]::IsNullOrWhiteSpace($runtimeConfigRoot)) {
+            $runtimeConfigRoot = Join-Path $env:ProgramData 'Pranas.NET\SQLBackupAndFTP'
         }
-        $currentDiscovery = Get-SqlBakJobs -InstallInfo $runtimeInstall -DisableCliFallback
-        if ($currentDiscovery.DiscoverySucceeded) {
-            $currentNames = @($currentDiscovery.Jobs | ForEach-Object { [string]$_.Name })
-            foreach ($configured in $configuredJobs) {
-                if ([string]$configured.Name -notin $currentNames) {
-                    Write-RunnerLog ("O job configurado '$($configured.Name)' não apareceu na descoberta atual. Ele pode ter sido renomeado ou removido; a CLI ainda será tentada.") 'WARN'
+        $runtimeDbPath = Join-Path $runtimeConfigRoot 'Db\context.db'
+        if (Test-Path -LiteralPath $runtimeDbPath -PathType Leaf) {
+            $sqliteJobs = @(Get-SqlBakJobsFromSqlite -InstallDir ([string]$config.SqlBackupAndFTP.InstallDir) -DatabasePath $runtimeDbPath)
+            if ($sqliteJobs.Count -gt 0) {
+                $currentNames = @($sqliteJobs | ForEach-Object { [string]$_.Name })
+                foreach ($configured in $configuredJobs) {
+                    if ([string]$configured.Name -notin $currentNames) {
+                        Write-RunnerLog ("O job configurado '$($configured.Name)' não apareceu na base SQLite atual. Ele pode ter sido renomeado ou removido; a CLI ainda será tentada.") 'WARN'
+                    }
                 }
             }
         }
-        else { Write-RunnerLog ('Não foi possível validar os nomes atuais dos jobs: ' + ($currentDiscovery.Errors -join '; ')) 'WARN' }
+        else {
+            Write-RunnerLog ("Base SQLite não localizada em '$runtimeDbPath'; validação leve prévia ignorada.") 'TRACE'
+        }
     }
     catch { Write-RunnerLog ('Falha não bloqueante ao validar jobs atuais: ' + $_.Exception.Message) 'WARN' }
-
-    if ($configuredJobs.Count -eq 0) {
-        Write-RunnerLog 'Nenhum job configurado.' 'ERROR'
-        $exitCode = 20
-        throw 'Configuração sem jobs.'
-    }
 
     $results = [System.Collections.Generic.List[object]]::new()
     $processedJobKeys = @{}
@@ -308,7 +307,9 @@ try {
 
     Write-RunnerLog ("Política de repetição: novas tentativas=$retryCount; repetir em código não zero=$retryOnCliError; espera=$retryDelay min.") 'INFO'
 
-    foreach ($job in $configuredJobs) {
+    for ($jobIndex = 0; $jobIndex -lt $configuredJobs.Count; $jobIndex++) {
+        $job = $configuredJobs[$jobIndex]
+        $isLastJob = ($jobIndex -ge ($configuredJobs.Count - 1))
         $jobName = [string]$job.Name
         if (-not [string]::IsNullOrWhiteSpace($jobName)) { $processedJobKeys[$jobName.Trim().ToLowerInvariant()] = $true }
         $backupType = if ($job.BackupType) { [string]$job.BackupType } else { 'Default' }
@@ -326,9 +327,10 @@ try {
         if (-not $Force -and $Trigger -eq 'Startup' -and $previousJobState) {
             $jobInterval = Test-AutoRunnerMinimumInterval -State $previousJobState -MinimumIntervalHours ([int]$config.Execution.MinimumIntervalHours)
             if (-not $jobInterval.ShouldRun) {
+                $remainingText = Format-RunnerDuration -Duration $jobInterval.Remaining
                 $skippedItem = [pscustomobject][ordered]@{
                     Name=$jobName; BackupType=$backupType; Result='Ignorado pelo intervalo mínimo'; ExitCode=12; Attempts=0; DurationSeconds=0
-                    Message=('Último sucesso deste job ainda está dentro do intervalo; restante aproximado {0:hh\:mm\:ss}.' -f $jobInterval.Remaining)
+                    Message=('Último sucesso deste job ainda está dentro do intervalo; restante aproximado {0}.' -f $remainingText)
                     CompletedAtUtc=[DateTime]::UtcNow.ToString('o'); LastSuccessfulRunUtc=(Get-AutoRunnerPropertyValue -InputObject $previousJobState -Name 'LastSuccessfulRunUtc')
                 }
                 $results.Add($skippedItem)
@@ -395,7 +397,7 @@ try {
             Write-RunnerLog 'Execução interrompida pela opção Parar após primeira falha.' 'WARN'
             break
         }
-        if ($postDelay -gt 0) { Start-Sleep -Seconds $postDelay }
+        if ($postDelay -gt 0 -and -not $isLastJob) { Start-Sleep -Seconds $postDelay }
     }
 
     if ($stopOnFailure -and @($results | Where-Object { $_.Result -eq 'Falha' }).Count -gt 0) {

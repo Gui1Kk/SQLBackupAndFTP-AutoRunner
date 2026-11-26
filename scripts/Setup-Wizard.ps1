@@ -76,21 +76,43 @@ function Get-ApplicationProcessesReferencingPath([string]$Path){
     $rows=$null
     try{$rows=@(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop)}
     catch{try{$rows=@(Get-WmiObject -Class Win32_Process -ErrorAction Stop)}catch{$rows=@()}}
+    $parentByPid=@{}
+    foreach($row in @($rows)){
+        $rowId=[int]$row.ProcessId
+        if($rowId -gt 0){$parentByPid[$rowId]=[int]$row.ParentProcessId}
+    }
+    $excludedPids=@{}
+    $cursor=[int]$PID
+    while($cursor -gt 0 -and -not $excludedPids.ContainsKey($cursor)){
+        $excludedPids[$cursor]=$true
+        if($parentByPid.ContainsKey($cursor)){$cursor=[int]$parentByPid[$cursor]}else{$cursor=0}
+    }
     foreach($row in @($rows)){
         $id=[int]$row.ProcessId
-        if($id -le 0 -or $id -eq $PID){continue}
+        if($id -le 0 -or $excludedPids.ContainsKey($id)){continue}
+        $procName=[string]$row.Name
         $exe=[string]$row.ExecutablePath
         $cmd=[string]$row.CommandLine
         $references=$false
-        if(-not [string]::IsNullOrWhiteSpace($exe)){$references=Test-AutoRunnerPathIsWithin -ChildPath $exe -ParentPath $safe}
-        if(-not $references -and -not [string]::IsNullOrWhiteSpace($cmd)){$references=($cmd.IndexOf($safe,[StringComparison]::OrdinalIgnoreCase) -ge 0)}
-        if($references){$result.Add([pscustomobject]@{Id=$id;Name=[string]$row.Name;ExecutablePath=$exe;CommandLine=$cmd})}
+        if(-not [string]::IsNullOrWhiteSpace($exe) -and (Test-AutoRunnerPathIsWithin -ChildPath $exe -ParentPath $safe)){
+            if($procName -match '(?i)^(SQLBackupAndFTP-AutoRunner(?:-Setup)?\.exe|AutoRunner\.RemoteAgent.*)$'){
+                $references=$true
+            }
+        }
+        if(-not $references -and $procName -match '(?i)^(?:powershell|pwsh)\.exe$' -and -not [string]::IsNullOrWhiteSpace($cmd)){
+            if($cmd.IndexOf($safe,[StringComparison]::OrdinalIgnoreCase) -ge 0 -and $cmd -match '(?i)(?:Manager|Setup-Wizard|Install-SQLBackupAndFTP-Auto|Uninstall-SQLBackupAndFTP-Auto|AutoRunner\.RemoteAgent|Update-AutoRunner|Check-Updates|Export-Diagnostics|Run-SQLBackupAndFTPJob)\.ps1'){
+                $references=$true
+            }
+        }
+        if($references){$result.Add([pscustomobject]@{Id=$id;Name=$procName;ExecutablePath=$exe;CommandLine=$cmd})}
     }
     if($rows.Count -eq 0){
         foreach($process in @(Get-Process -ErrorAction SilentlyContinue)){
-            if($process.Id -eq $PID){continue}
+            if($excludedPids.ContainsKey([int]$process.Id)){continue}
             try{$exe=[string]$process.Path}catch{continue}
-            if($exe -and (Test-AutoRunnerPathIsWithin -ChildPath $exe -ParentPath $safe)){$result.Add([pscustomobject]@{Id=$process.Id;Name=$process.ProcessName;ExecutablePath=$exe;CommandLine=''})}
+            if($exe -and (Test-AutoRunnerPathIsWithin -ChildPath $exe -ParentPath $safe) -and $process.ProcessName -match '(?i)^(?:SQLBackupAndFTP-AutoRunner(?:-Setup)?|AutoRunner\.RemoteAgent.*)$'){
+                $result.Add([pscustomobject]@{Id=$process.Id;Name=$process.ProcessName;ExecutablePath=$exe;CommandLine=''})
+            }
         }
     }
     return @($result|Sort-Object Id -Unique)
@@ -202,16 +224,42 @@ function Test-SetupInstallerExecutable([string]$Path){
     $stream=$null
     try{
         $stream=[IO.File]::Open($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
-        if($stream.Length -lt 26){return $false}
-        $header=New-Object byte[] 2
-        if($stream.Read($header,0,2) -ne 2 -or $header[0] -ne 0x4D -or $header[1] -ne 0x5A){return $false}
-        [void]$stream.Seek(-24,[IO.SeekOrigin]::End)
+        if($stream.Length -lt 128){return $false}
+        $dos=New-Object byte[] 64
+        if($stream.Read($dos,0,64) -ne 64 -or $dos[0] -ne 0x4D -or $dos[1] -ne 0x5A){return $false}
+        $peOffset=[int64][BitConverter]::ToUInt32($dos,0x3C)
+        if($peOffset -lt 64 -or ($peOffset + 24 + 144) -gt $stream.Length){return $false}
+        [void]$stream.Seek($peOffset,[IO.SeekOrigin]::Begin)
+        $peSig=New-Object byte[] 4
+        if($stream.Read($peSig,0,4) -ne 4 -or $peSig[0] -ne 0x50 -or $peSig[1] -ne 0x45 -or $peSig[2] -ne 0 -or $peSig[3] -ne 0){return $false}
+        $coff=New-Object byte[] 20
+        if($stream.Read($coff,0,20) -ne 20){return $false}
+        $optSize=[int][BitConverter]::ToUInt16($coff,16)
+        if($optSize -lt 128 -or ($peOffset + 24 + $optSize) -gt $stream.Length){return $false}
+        $opt=New-Object byte[] $optSize
+        if($stream.Read($opt,0,$optSize) -ne $optSize){return $false}
+        $magic=[BitConverter]::ToUInt16($opt,0)
+        $rvaCountOffset=if($magic -eq 0x20B){108}elseif($magic -eq 0x10B){92}else{return $false}
+        $ddStart=if($magic -eq 0x20B){112}else{96}
+        $trailerOffset=[int64]($stream.Length-24)
+        if($optSize -ge ($ddStart+40)){
+            $numRva=[BitConverter]::ToUInt32($opt,$rvaCountOffset)
+            if($numRva -gt 4){
+                $secOff=[int64][BitConverter]::ToUInt32($opt,$ddStart+32)
+                $secSize=[int64][BitConverter]::ToUInt32($opt,$ddStart+36)
+                if($secOff -gt 0 -and $secSize -gt 0){
+                    if($secOff -lt 24 -or ($secOff+$secSize) -gt $stream.Length){return $false}
+                    $trailerOffset=$secOff-24
+                }
+            }
+        }
+        [void]$stream.Seek($trailerOffset,[IO.SeekOrigin]::Begin)
         $trailer=New-Object byte[] 24
         if($stream.Read($trailer,0,24) -ne 24){return $false}
         $expected=[Text.Encoding]::ASCII.GetBytes('ALPHASETUPZIP01!')
         for($index=0;$index -lt 16;$index++){if($trailer[$index] -ne $expected[$index]){return $false}}
         $payloadSize=[BitConverter]::ToUInt64($trailer,16)
-        return ($payloadSize -gt 0 -and $payloadSize -le [uint64]($stream.Length-24))
+        return ($payloadSize -gt 0 -and $payloadSize -le [uint64]$trailerOffset)
     }catch{return $false}
     finally{if($stream){$stream.Dispose()}}
 }
@@ -226,6 +274,31 @@ function Test-ApplicationInterfaceProcess([string]$InstallRoot){
         }
     }catch{}
     return $false
+}
+function Start-ApplicationInteractiveSession([string]$Path){
+    if(-not(Test-Path -LiteralPath $Path -PathType Leaf)){return $false}
+    $installRoot=Split-Path -Parent $Path
+    $isSystem=$false
+    try{$isSystem=[Security.Principal.WindowsIdentity]::GetCurrent().IsSystem}catch{}
+    if(-not $isSystem){
+        return (Start-ApplicationUnelevated -Path $Path)
+    }
+    try{
+        $cs=Get-CimInstance Win32_ComputerSystem -ErrorAction Stop
+        $interactiveUser=[string](Get-AutoRunnerPropertyValue -InputObject $cs -Name 'UserName' -Default '')
+        if([string]::IsNullOrWhiteSpace($interactiveUser)){return $false}
+        $taskName='SQLBackupAndFTP AutoRunner Relaunch '+[Guid]::NewGuid().ToString('N')
+        $taskPath='\Alpha Software\'
+        Ensure-AutoRunnerTaskFolder -TaskPath $taskPath
+        $action=New-ScheduledTaskAction -Execute $Path -WorkingDirectory $installRoot
+        $principal=New-ScheduledTaskPrincipal -UserId $interactiveUser -LogonType Interactive -RunLevel Limited
+        $settings=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 2)
+        $task=New-ScheduledTask -Action $action -Principal $principal -Settings $settings
+        Register-ScheduledTask -TaskName $taskName -TaskPath $taskPath -InputObject $task -Force | Out-Null
+        try{Start-ScheduledTask -TaskName $taskName -TaskPath $taskPath;Start-Sleep -Milliseconds 700}
+        finally{Unregister-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Confirm:$false -ErrorAction SilentlyContinue}
+        return $true
+    }catch{return $false}
 }
 function Start-ApplicationUnelevated([string]$Path){
     if(-not(Test-Path -LiteralPath $Path -PathType Leaf)){throw "Aplicativo não encontrado: $Path"}
@@ -311,7 +384,7 @@ function Get-ApplicationFiles {
             foreach($file in @(Get-ChildItem -LiteralPath $dir -Recurse -File -Force)){
                 if($file.Name -match '(?i)\.(log|tmp|bak|pyc)$'){continue}
                 $rel=$file.FullName.Substring($PayloadRoot.Length).TrimStart('\')
-                if($rel -match '(?i)^(scripts\\Setup-Wizard\.ps1|scripts\\Install-SQLBackupAndFTP-Auto\.ps1|scripts\\Uninstall-SQLBackupAndFTP-Auto\.ps1|scripts\\Manager\.ps1|scripts\\Run-SQLBackupAndFTPJob\.ps1|scripts\\Export-Diagnostics\.ps1|scripts\\Update-AutoRunner\.ps1|scripts\\Check-Updates\.ps1|modules\\|assets\\|docs\\|agent\\remote-control\\)'){$files.Add([pscustomobject]@{Source=$file.FullName;Relative=$rel})}
+                if($rel -match '(?i)^(scripts\\Setup-Wizard\.ps1|scripts\\Install-SQLBackupAndFTP-Auto\.ps1|scripts\\Uninstall-SQLBackupAndFTP-Auto\.ps1|scripts\\Manager\.ps1|scripts\\Run-SQLBackupAndFTPJob\.ps1|scripts\\Export-Diagnostics\.ps1|scripts\\Update-AutoRunner\.ps1|scripts\\Check-Updates\.ps1|scripts\\Invoke[-]QA\.ps1|modules\\|assets\\|docs\\|agent\\remote-control\\)'){$files.Add([pscustomobject]@{Source=$file.FullName;Relative=$rel})}
             }
         }
     }
@@ -332,13 +405,27 @@ function Install-Application([string]$Destination,[bool]$CreateDesktop,[bool]$La
     if(-not $packageCheck.IsPresent){throw 'Pacote sem inventário SHA256SUMS.txt.'}
     if(-not $packageCheck.IsValid){throw ('Integridade do pacote inválida: '+($packageCheck.Issues -join '; '))}
 
+    $isAutoUpdate=($env:ALPHA_SETUP_UPDATE -eq '1')
+    $relaunchIfRunning=($env:ALPHA_SETUP_RELAUNCH_IF_RUNNING -eq '1')
+    $oldUserSettings=Get-AutoRunnerUserSettings
+    if($isAutoUpdate -and $wasInstalled){
+        try{
+            $regDesktop=Get-ItemPropertyValue -LiteralPath $machineKey -Name 'DesktopShortcut' -ErrorAction Stop
+            $CreateDesktop=([int]$regDesktop -ne 0)
+        }catch{}
+        $HideTutorial=[bool]$oldUserSettings.TutorialDoNotShowAgain
+    }
+    $wasGuiRunning=$false
+    if($relaunchIfRunning -and (Test-Path -LiteralPath $Destination -PathType Container)){
+        $wasGuiRunning=Test-ApplicationInterfaceProcess -InstallRoot $Destination
+    }
+
     Recover-ApplicationTransactionResidue -Destination $Destination
     $stage=$null;$backup=$null;$integrationBackup=$null
     $regExe=Join-Path $env:SystemRoot 'System32\reg.exe'
     $machineRegFile=$null;$uninstallRegFile=$null
     $hadMachineKey=Test-Path -LiteralPath $machineKey
     $hadUninstallKey=Test-Path -LiteralPath $uninstallKey
-    $oldUserSettings=Get-AutoRunnerUserSettings
     $destinationModified=$false;$backupReady=$false;$integrationModified=$false;$settingsModified=$false
     try{
         $stage=New-ApplicationStageDirectory -Destination $Destination
@@ -358,6 +445,18 @@ function Install-Application([string]$Destination,[bool]$CreateDesktop,[bool]$La
         if($InstallerPath -and (Test-SetupInstallerExecutable -Path $InstallerPath)){Copy-Item -LiteralPath $InstallerPath -Destination (Join-Path $stage 'SQLBackupAndFTP-AutoRunner-Setup.exe') -Force}
         if(-not(Test-Path -LiteralPath (Join-Path $stage 'SQLBackupAndFTP-AutoRunner-Setup.exe') -PathType Leaf)){throw 'O instalador não pôde ser preservado para reparo e desinstalação.'}
         if(Test-AutoRunnerTreeHasReparsePoint -Path $stage){throw 'Staging contém link simbólico ou junction.'}
+
+        $stagePrefix=$stage.TrimEnd('\')+'\'
+        $manifestRelPaths=@(Get-ChildItem -LiteralPath $stage -Recurse -File -Force|Where-Object{$_.Name -ine 'manifest.json' -and $_.Name -ine 'SHA256SUMS.txt'}|ForEach-Object{$_.FullName.Substring($stagePrefix.Length)}|Sort-Object)
+        New-AutoRunnerManifest -RootPath $stage -RelativePaths $manifestRelPaths -OutputPath (Join-Path $stage 'manifest.json')|Out-Null
+        $checksumLines=[System.Collections.Generic.List[string]]::new()
+        foreach($item in @(Get-ChildItem -LiteralPath $stage -Recurse -File -Force|Where-Object{$_.Name -ine 'SHA256SUMS.txt'}|Sort-Object FullName)){
+            $relPosix=$item.FullName.Substring($stagePrefix.Length).Replace('\','/')
+            $fileHash=Get-AutoRunnerFileHash -Path $item.FullName
+            $checksumLines.Add("$fileHash *$relPosix")
+        }
+        [IO.File]::WriteAllLines((Join-Path $stage 'SHA256SUMS.txt'),$checksumLines,(New-Object Text.UTF8Encoding($false)))
+
         Protect-ApplicationDirectory -Path $stage
 
         if(Test-Path -LiteralPath $Destination -PathType Container){$backup=Move-ApplicationDirectoryForUpgrade -Path $Destination;$backupReady=($null -ne $backup)}
@@ -372,15 +471,50 @@ function Install-Application([string]$Destination,[bool]$CreateDesktop,[bool]$La
         if($CreateDesktop){New-Shortcut -Path $desktopShortcutPath -Target $launcher -WorkingDirectory $Destination -Icon $icon}else{Remove-Item -LiteralPath $desktopShortcutPath -Force -ErrorAction SilentlyContinue}
         Write-ApplicationRegistry -Destination $Destination -HasDesktopShortcut $CreateDesktop
         $settingsModified=$true
-        if($wasInstalled){Set-AutoRunnerUserSettings -TutorialDoNotShowAgain $HideTutorial -TutorialVersion $version}
+        if($isAutoUpdate -and $wasInstalled){
+            Set-AutoRunnerUserSettings -TutorialDoNotShowAgain ([bool]$oldUserSettings.TutorialDoNotShowAgain) -TutorialCompleted ([bool]$oldUserSettings.TutorialCompleted) -TutorialVersion ([string]$oldUserSettings.TutorialVersion)
+        }
+        elseif($wasInstalled){Set-AutoRunnerUserSettings -TutorialDoNotShowAgain $HideTutorial -TutorialVersion $version}
         else{Set-AutoRunnerUserSettings -TutorialDoNotShowAgain $HideTutorial -TutorialCompleted $false -TutorialVersion $version}
-        try{Get-SqlBackupAndFTPInstall -DeepSearch -AllowNotFound -SavePreference|Out-Null}catch{}
+        try{
+            $quickSql=Get-SqlBackupAndFTPInstall -Quick -AllowNotFound -SavePreference
+            if(-not $quickSql){Get-SqlBackupAndFTPInstall -DeepSearch -AllowNotFound -SavePreference|Out-Null}
+        }catch{}
+        try{Register-AutoRunnerAutoUpdateTask -ApplicationDir $Destination -SupportDir $supportDir|Out-Null}catch{}
+
+        if($isAutoUpdate -and (Test-Path -LiteralPath (Join-Path $supportDir 'config.json') -PathType Leaf)){
+            $supportInstaller=Join-Path $Destination 'scripts\Install-SQLBackupAndFTP-Auto.ps1'
+            if(Test-Path -LiteralPath $supportInstaller -PathType Leaf){
+                $repairArgs=@('-NoProfile','-ExecutionPolicy','Bypass','-File',$supportInstaller,'-Mode','Repair','-SupportDir',$supportDir,'-Quiet')
+                $repairProc=Start-Process -FilePath (Get-AutoRunnerWindowsPowerShellPath) -ArgumentList (Join-AutoRunnerProcessArguments -Arguments $repairArgs) -WorkingDirectory $Destination -WindowStyle Hidden -Wait -PassThru
+                try{$repairProc.Refresh()}catch{}
+                if($repairProc.ExitCode -ne 0){Write-Warning "Reparo automático do SupportDir retornou código $($repairProc.ExitCode)."}
+            }
+        }
+        if($isAutoUpdate){
+            try{
+                $agentTask=Get-ScheduledTask -TaskName 'SQLBackupAndFTP AutoRunner Remote Agent' -TaskPath '\Alpha Software\' -ErrorAction SilentlyContinue
+                if($agentTask){
+                    try{Stop-ScheduledTask -TaskName 'SQLBackupAndFTP AutoRunner Remote Agent' -TaskPath '\Alpha Software\' -ErrorAction SilentlyContinue}catch{}
+                    Start-Sleep -Milliseconds 300
+                    Start-ScheduledTask -TaskName 'SQLBackupAndFTP AutoRunner Remote Agent' -TaskPath '\Alpha Software\' -ErrorAction SilentlyContinue
+                }
+            }catch{}
+            try{
+                $updState=Get-AutoRunnerAutoUpdateState -SupportDir $supportDir
+                $updState.LastAppliedVersion=('v'+$version)
+                $updState.FailureCount=0
+                $updState.BackoffUntilUtc=''
+                Save-AutoRunnerAutoUpdateState -State $updState -SupportDir $supportDir
+            }catch{}
+        }
 
         if($backupReady -and $backup -and (Test-Path -LiteralPath $backup)){
             Remove-ApplicationUpgradeBackupSafe -BackupPath $backup -Destination $Destination
             $backupReady=$false;$backup=$null
         }
         if($Launch){try{[void](Start-ApplicationUnelevated -Path $launcher)}catch{$script:SetupPostInstallWarning='Aplicativo instalado, porém a abertura automática falhou: '+$_.Exception.Message;Write-Warning $script:SetupPostInstallWarning}}
+        elseif($relaunchIfRunning -and $wasGuiRunning){try{[void](Start-ApplicationInteractiveSession -Path $launcher)}catch{}}
     }catch{
         $originalException=$_.Exception
         $rollbackIssues=[System.Collections.Generic.List[string]]::new()
@@ -416,6 +550,8 @@ function Uninstall-Application([bool]$KeepData){
         $destination=$InstallDir
     }
     if($destination){$destination=Assert-SafeApplicationPath $destination}
+
+    try{Unregister-ScheduledTask -TaskName 'SQLBackupAndFTP AutoRunner AutoUpdate' -TaskPath '\Alpha Software\' -Confirm:$false -ErrorAction SilentlyContinue}catch{}
 
     # O agente remoto tem tarefa própria em execução como SYSTEM. Pare e remova essa
     # tarefa antes de excluir o diretório da aplicação, senão a desinstalação pode
@@ -466,7 +602,8 @@ function Uninstall-Application([bool]$KeepData){
             if(-not($destination -ieq $expected)){throw 'Remoção recusada: o destino sem Registro diverge do caminho de manutenção validado.'}
         }
         if(Test-AutoRunnerTreeHasReparsePoint -Path $destination){throw 'Remoção recusada: instalação contém junction ou link simbólico.'}
-        Remove-ApplicationDirectorySafe -Path $destination
+        Stop-ApplicationProcessesUnderPath -Path $destination
+        Invoke-SetupFileSystemRetry -Description 'Remoção do diretório da aplicação' -Operation { Remove-ApplicationDirectorySafe -Path $destination }
     }
 
     $cleanupIssues=[System.Collections.Generic.List[string]]::new()
@@ -480,7 +617,7 @@ function Uninstall-Application([bool]$KeepData){
         try{
             if(-not(Test-AutoRunnerSupportPath -Path $supportDir)){throw 'diretório de suporte inválido'}
             if(Test-AutoRunnerTreeHasReparsePoint -Path $supportDir){throw 'suporte contém junction ou link simbólico'}
-            Remove-Item -LiteralPath $supportDir -Recurse -Force -ErrorAction Stop
+            Remove-AutoRunnerTreeNoFollow -Path $supportDir -IgnoreMissing
         }catch{$cleanupIssues.Add('dados operacionais: '+$_.Exception.Message)}
     }
     if($cleanupIssues.Count -gt 0){throw ('A aplicação foi removida, mas a limpeza de integrações ficou incompleta: '+($cleanupIssues -join '; '))}
@@ -500,12 +637,20 @@ if(-not(Test-AutoRunnerAdministrator)){
     exit $p.ExitCode
 }
 $script:SetupMutex=$null
+$script:SetupMutexTaken=$false
+function Release-SetupMutex {
+    if($script:SetupMutex){
+        if($script:SetupMutexTaken){try{$script:SetupMutex.ReleaseMutex()}catch{}}
+        try{$script:SetupMutex.Dispose()}catch{}
+        $script:SetupMutex=$null
+        $script:SetupMutexTaken=$false
+    }
+}
 try{
     $created=$false
     $script:SetupMutex=New-Object Threading.Mutex($false,'Global\AlphaSoftware.SQLBackupAndFTPAutoRunner.Setup',[ref]$created)
-    $setupMutexTaken=$false
-    try{$setupMutexTaken=$script:SetupMutex.WaitOne(0,$false)}catch [Threading.AbandonedMutexException]{$setupMutexTaken=$true}
-    if(-not $setupMutexTaken){throw 'Outra instalação, reparação ou desinstalação do AutoRunner já está em andamento.'}
+    try{$script:SetupMutexTaken=$script:SetupMutex.WaitOne(0,$false)}catch [Threading.AbandonedMutexException]{$script:SetupMutexTaken=$true}
+    if(-not $script:SetupMutexTaken){throw 'Outra instalação, reparação ou desinstalação do AutoRunner já está em andamento.'}
 }catch{throw}
 $installedApp=Get-InstalledApplication
 $maintenanceRoot=''
@@ -547,8 +692,10 @@ if($maintenanceRoot -and $InstallerPath){
             if(-not $LaunchAfterInstall){$deferredArgs+='/nolaunch'}
             if(-not $PreserveData){$deferredArgs+='/purgedata'}
             if($DoNotShowTutorial){$deferredArgs+='/notutorial'}
+            Release-SetupMutex
             Start-Process -FilePath $deferredSetup -ArgumentList (Join-AutoRunnerProcessArguments -Arguments $deferredArgs) -WorkingDirectory $env:ProgramFiles -ErrorAction Stop|Out-Null
         }catch{
+            Release-SetupMutex
             try{Remove-SetupTemporaryDirectorySafe -Path $deferredDirectory -AllowedPrefixes @('AlphaAutoRunner-Maintenance-')}catch{}
             throw
         }
@@ -597,8 +744,14 @@ function Start-DeferredInstallerCleanup {
     }catch{}
 }
 if($Silent){
-    Invoke-SelectedMode $Mode $InstallDir ([bool]$DesktopShortcut) ([bool]$LaunchAfterInstall) ([bool]$DoNotShowTutorial) ([bool]$PreserveData)
-    Start-DeferredInstallerCleanup
+    $script:SetupPostInstallWarning=''
+    try{
+        Invoke-SelectedMode $Mode $InstallDir ([bool]$DesktopShortcut) ([bool]$LaunchAfterInstall) ([bool]$DoNotShowTutorial) ([bool]$PreserveData)
+        if($script:SetupPostInstallWarning){[Console]::Out.WriteLine($script:SetupPostInstallWarning)}
+        Start-DeferredInstallerCleanup
+    }finally{
+        Release-SetupMutex
+    }
     exit 0
 }
 $script:SetupOperationAttempted=$false
@@ -752,13 +905,19 @@ $brandPanel.Dock='Fill';$brandPanel.Margin=0;$brandPanel.Padding=0;$brandPanel.C
 [void]$brandPanel.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Absolute,58)))
 [void]$brandPanel.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Percent,100)))
 [void]$brandPanel.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Percent,100)))
+$setupLogo=$null
 $logoPath=Join-Path $PayloadRoot 'assets\AutoRunner.png'
 if(Test-Path -LiteralPath $logoPath){
+    $logoStream=$null;$tmpImg=$null
     try{
+        $logoBytes=[IO.File]::ReadAllBytes($logoPath)
+        $logoStream=New-Object IO.MemoryStream(,$logoBytes)
+        $tmpImg=[Drawing.Image]::FromStream($logoStream)
         $setupLogo=New-Object Windows.Forms.PictureBox
-        $setupLogo.Image=[Drawing.Image]::FromFile($logoPath);$setupLogo.SizeMode='Zoom';$setupLogo.Dock='Fill';$setupLogo.Margin=New-Object Windows.Forms.Padding(0,0,10,12)
+        $setupLogo.Image=New-Object Drawing.Bitmap($tmpImg);$setupLogo.SizeMode='Zoom';$setupLogo.Dock='Fill';$setupLogo.Margin=New-Object Windows.Forms.Padding(0,0,10,12)
         [void]$brandPanel.Controls.Add($setupLogo,0,0)
     }catch{Add-Content -LiteralPath $setupLogPath -Value ((Get-Date).ToString('s')+' LOGO_ERROR '+$_.Exception.Message) -Encoding UTF8 -ErrorAction SilentlyContinue}
+    finally{if($tmpImg){$tmpImg.Dispose()};if($logoStream){$logoStream.Dispose()}}
 }
 $brandText=New-Object Windows.Forms.TableLayoutPanel
 $brandText.Dock='Fill';$brandText.Margin=0;$brandText.Padding=0;$brandText.ColumnCount=1;$brandText.RowCount=2
@@ -885,41 +1044,79 @@ function Refresh-InstallerDetection([bool]$Deep){
 }
 function Select-InstallerSqlBackupFolder{
     $folder=New-Object Windows.Forms.FolderBrowserDialog
-    $folder.Description='Selecione a pasta do SQLBackupAndFTP que contém SqlBak.Job.Cli.exe.'
-    $folder.ShowNewFolderButton=$false
-    $settings=Get-AutoRunnerUserSettings
-    if($settings.PreferredSqlBackupPath -and (Test-Path -LiteralPath $settings.PreferredSqlBackupPath -PathType Container)){$folder.SelectedPath=$settings.PreferredSqlBackupPath}
-    if($folder.ShowDialog($form) -ne 'OK'){return}
-    $validated=Test-SqlBackupAndFTPDirectory -Path $folder.SelectedPath
-    if(-not $validated){[Windows.Forms.MessageBox]::Show('A pasta selecionada não contém SqlBak.Job.Cli.exe.','Pasta incompatível','OK','Error')|Out-Null;return}
-    $candidate=Get-SqlBackupAndFTPInstall -PreferredPath $folder.SelectedPath
-    Set-InstallerSqlBackupCandidate $candidate
-}
-$browseApp.Add_Click({$folder=New-Object Windows.Forms.FolderBrowserDialog;$folder.Description='Selecione a pasta pai. O instalador criará Alpha Software\SQLBackupAndFTP AutoRunner.';$folder.SelectedPath=Split-Path -Parent (Split-Path -Parent $txtPath.Text);if($folder.ShowDialog($form)-eq 'OK'){$txtPath.Text=Join-Path $folder.SelectedPath 'Alpha Software\SQLBackupAndFTP AutoRunner'}})
-$locateSql.Add_Click({try{$form.UseWaitCursor=$true;Refresh-InstallerDetection $true}finally{$form.UseWaitCursor=$false};if(-not $script:SetupSqlBackupCandidate){[Windows.Forms.MessageBox]::Show('A detecção automática não encontrou uma instalação válida. Você pode selecionar manualmente ou usar Baixar para obter o SQLBackupAndFTP.','SQLBackupAndFTP','OK','Information')|Out-Null;Select-InstallerSqlBackupFolder}})
-$browseSql.Add_Click({Select-InstallerSqlBackupFolder})
-$downloadSql.Add_Click({
-    $url=Get-SqlBackupAndFTPDownloadUrl
-    if([Windows.Forms.MessageBox]::Show("Deseja abrir o download oficial da versão mais recente do SQLBackupAndFTP?`r`n`r`n$url",'Baixar SQLBackupAndFTP','YesNo','Information') -eq 'Yes'){
-        try{Start-Process $url}catch{[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Falha ao abrir o download','OK','Error')|Out-Null}
-    }
-})
-$installBtn.Add_Click({
-    $script:SetupOperationAttempted=$true
     try{
-        if(-not $script:SetupSqlBackupCandidate){
-            $continue=[Windows.Forms.MessageBox]::Show('O SQLBackupAndFTP ainda não foi localizado. O aplicativo pode ser instalado, mas a automação só poderá ser configurada depois da localização. Continuar?','SQLBackupAndFTP não localizado','YesNo','Warning')
-            if($continue -ne 'Yes'){return}
-        }
-        $form.Enabled=$false
-        $progress.Visible=$true
-        $statusDot.ForeColor=$setupBlue
-        $lblStatus.Text='Instalando e protegendo os arquivos. Aguarde...'
-        $selected=if($installedApp.Installed){'Repair'}else{'Install'}
-        $script:SetupPostInstallWarning=''
-        Invoke-SelectedMode $selected $txtPath.Text $desktop.Checked $launch.Checked (-not $tutorial.Checked) $keep.Checked
+        $folder.Description='Selecione a pasta do SQLBackupAndFTP que contém SqlBak.Job.Cli.exe.'
+        $folder.ShowNewFolderButton=$false
+        $settings=Get-AutoRunnerUserSettings
+        if($settings.PreferredSqlBackupPath -and (Test-Path -LiteralPath $settings.PreferredSqlBackupPath -PathType Container)){$folder.SelectedPath=$settings.PreferredSqlBackupPath}
+        if($folder.ShowDialog($form) -ne 'OK'){return}
+        $validated=Test-SqlBackupAndFTPDirectory -Path $folder.SelectedPath
+        if(-not $validated){[Windows.Forms.MessageBox]::Show('A pasta selecionada não contém SqlBak.Job.Cli.exe.','Pasta incompatível','OK','Error')|Out-Null;return}
+        $candidate=Get-SqlBackupAndFTPInstall -PreferredPath $folder.SelectedPath
+        Set-InstallerSqlBackupCandidate $candidate
+    }finally{$folder.Dispose()}
+}
+$script:SetupWorkerProcess=$null
+$script:SetupWorkerOutLog=''
+$script:SetupWorkerErrLog=''
+$script:SetupWorkerMode=''
+$setupWorkerTimer=New-Object Windows.Forms.Timer
+$setupWorkerTimer.Interval=90
+
+function Start-SetupModeAsync([string]$SelectedMode,[string]$Destination,[bool]$CreateDesktop,[bool]$Launch,[bool]$HideTutorial,[bool]$KeepData){
+    $form.Enabled=$false
+    $progress.Visible=$true
+    $statusDot.ForeColor=$setupBlue
+    $lblStatus.Text=if($SelectedMode -eq 'Uninstall'){'Removendo o AutoRunner. Aguarde...'}else{'Instalando e protegendo os arquivos. Aguarde...'}
+    $script:SetupPostInstallWarning=''
+    $script:SetupWorkerMode=$SelectedMode
+    $workerId=[Guid]::NewGuid().ToString('N')
+    $script:SetupWorkerOutLog=Join-Path $setupLogDirectory ('worker-out-'+$workerId+'.log')
+    $script:SetupWorkerErrLog=Join-Path $setupLogDirectory ('worker-err-'+$workerId+'.log')
+    $args=@('-NoProfile','-STA','-NonInteractive','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',$PSCommandPath,'-PayloadRoot',$PayloadRoot,'-Mode',$SelectedMode,'-InstallDir',$Destination,'-Silent')
+    if(-not [string]::IsNullOrWhiteSpace($InstallerPath)){$args+=@('-InstallerPath',$InstallerPath)}
+    if($Deferred){$args+='-Deferred'}
+    if($CreateDesktop){$args+='-DesktopShortcut'}
+    if($Launch){$args+='-LaunchAfterInstall'}
+    if($HideTutorial){$args+='-DoNotShowTutorial'}
+    if($KeepData){$args+='-PreserveData'}
+    $argLine=Join-AutoRunnerProcessArguments -Arguments $args
+    Release-SetupMutex
+    try{
+        $script:SetupWorkerProcess=Start-Process -FilePath (Get-AutoRunnerWindowsPowerShellPath) -ArgumentList $argLine -WorkingDirectory $env:ProgramFiles -WindowStyle Hidden -RedirectStandardOutput $script:SetupWorkerOutLog -RedirectStandardError $script:SetupWorkerErrLog -PassThru
+        $setupWorkerTimer.Start()
+    }catch{
+        try{$created=$false;$script:SetupMutex=New-Object Threading.Mutex($false,'Global\AlphaSoftware.SQLBackupAndFTPAutoRunner.Setup',[ref]$created);$script:SetupMutexTaken=$script:SetupMutex.WaitOne(0,$false)}catch{}
+        $form.Enabled=$true
+        $progress.Visible=$false
+        throw
+    }
+}
+
+$setupWorkerTimer.Add_Tick({
+    if(-not $script:SetupWorkerProcess){$setupWorkerTimer.Stop();return}
+    if(-not $script:SetupWorkerProcess.HasExited){return}
+    $setupWorkerTimer.Stop()
+    $rc=1
+    try{$script:SetupWorkerProcess.Refresh();$rc=[int]$script:SetupWorkerProcess.ExitCode}catch{$rc=1}
+    try{$script:SetupWorkerProcess.Dispose()}catch{}
+    $script:SetupWorkerProcess=$null
+    $outText='';$errText=''
+    try{if($script:SetupWorkerOutLog -and (Test-Path -LiteralPath $script:SetupWorkerOutLog)){$outText=(Get-Content -LiteralPath $script:SetupWorkerOutLog -Raw -ErrorAction SilentlyContinue);Remove-Item -LiteralPath $script:SetupWorkerOutLog -Force -ErrorAction SilentlyContinue}}catch{}
+    try{if($script:SetupWorkerErrLog -and (Test-Path -LiteralPath $script:SetupWorkerErrLog)){$errText=(Get-Content -LiteralPath $script:SetupWorkerErrLog -Raw -ErrorAction SilentlyContinue);Remove-Item -LiteralPath $script:SetupWorkerErrLog -Force -ErrorAction SilentlyContinue}}catch{}
+    $script:SetupWorkerOutLog='';$script:SetupWorkerErrLog=''
+    if($form.IsDisposed){return}
+    if($rc -eq 0){
         $script:SetupOperationSucceeded=$true
         $progress.Visible=$false
+        if($script:SetupWorkerMode -eq 'Uninstall'){
+            [Windows.Forms.MessageBox]::Show('AutoRunner removido.','AutoRunner','OK','Information')|Out-Null
+            $form.Close()
+            return
+        }
+        if($outText -match 'Aplicativo instalado, porém a abertura automática falhou:[^\r\n]+'){
+            $script:SetupPostInstallWarning=$Matches[0]
+        }
         $nextStep='No topo do painel do AutoRunner, use “Instalar automação” ou “Reconfigurar automação” para escolher os jobs.'
         $paragraphBreak=[Environment]::NewLine*2
         if($script:SetupPostInstallWarning){
@@ -935,13 +1132,55 @@ $installBtn.Add_Click({
             [Windows.Forms.MessageBox]::Show(($message+$nextStep),'AutoRunner','OK','Information')|Out-Null
         }
         $form.Close()
+        return
+    }
+    try{$created=$false;$script:SetupMutex=New-Object Threading.Mutex($false,'Global\AlphaSoftware.SQLBackupAndFTPAutoRunner.Setup',[ref]$created);$script:SetupMutexTaken=$script:SetupMutex.WaitOne(0,$false)}catch{}
+    $form.Enabled=$true
+    $progress.Visible=$false
+    $detail=if(-not [string]::IsNullOrWhiteSpace($errText)){$errText.Trim()}elseif(-not [string]::IsNullOrWhiteSpace($outText)){$outText.Trim()}else{"Operação falhou com código $rc."}
+    if($script:SetupWorkerMode -eq 'Uninstall'){
+        $statusDot.ForeColor=[Drawing.Color]::FromArgb(204,62,68)
+        $lblStatus.Text='A desinstalação falhou. Consulte a mensagem para detalhes.'
+        [Windows.Forms.MessageBox]::Show($detail,'Falha na desinstalação','OK','Error')|Out-Null
+    }else{
+        $statusDot.ForeColor=[Drawing.Color]::FromArgb(204,62,68)
+        $lblStatus.Text='A instalação falhou. Consulte a mensagem e o log para detalhes.'
+        [Windows.Forms.MessageBox]::Show($detail,'Falha na instalação','OK','Error')|Out-Null
+    }
+})
+
+$browseApp.Add_Click({
+    $folder=New-Object Windows.Forms.FolderBrowserDialog
+    try{
+        $folder.Description='Selecione a pasta pai. O instalador criará Alpha Software\SQLBackupAndFTP AutoRunner.'
+        $folder.SelectedPath=Split-Path -Parent (Split-Path -Parent $txtPath.Text)
+        if($folder.ShowDialog($form)-eq 'OK'){$txtPath.Text=Join-Path $folder.SelectedPath 'Alpha Software\SQLBackupAndFTP AutoRunner'}
+    }finally{$folder.Dispose()}
+})
+$locateSql.Add_Click({try{$form.UseWaitCursor=$true;Refresh-InstallerDetection $true}finally{$form.UseWaitCursor=$false};if(-not $script:SetupSqlBackupCandidate){[Windows.Forms.MessageBox]::Show('A detecção automática não encontrou uma instalação válida. Você pode selecionar manualmente ou usar Baixar para obter o SQLBackupAndFTP.','SQLBackupAndFTP','OK','Information')|Out-Null;Select-InstallerSqlBackupFolder}})
+$browseSql.Add_Click({Select-InstallerSqlBackupFolder})
+$downloadSql.Add_Click({
+    $url=Get-SqlBackupAndFTPDownloadUrl
+    if([Windows.Forms.MessageBox]::Show("Deseja abrir o download oficial da versão mais recente do SQLBackupAndFTP?`r`n`r`n$url",'Baixar SQLBackupAndFTP','YesNo','Information') -eq 'Yes'){
+        try{Start-Process $url}catch{[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Falha ao abrir o download','OK','Error')|Out-Null}
+    }
+})
+$installBtn.Add_Click({
+    $script:SetupOperationAttempted=$true
+    try{
+        if(-not $script:SetupSqlBackupCandidate){
+            $continue=[Windows.Forms.MessageBox]::Show('O SQLBackupAndFTP ainda não foi localizado. O aplicativo pode ser instalado, mas a automação só poderá ser configurada depois da localização. Continuar?','SQLBackupAndFTP não localizado','YesNo','Warning')
+            if($continue -ne 'Yes'){return}
+        }
+        $selected=if($installedApp.Installed){'Repair'}else{'Install'}
+        Start-SetupModeAsync $selected $txtPath.Text $desktop.Checked $launch.Checked (-not $tutorial.Checked) $keep.Checked
     }
     catch{$form.Enabled=$true;$progress.Visible=$false;$statusDot.ForeColor=[Drawing.Color]::FromArgb(204,62,68);$lblStatus.Text='A instalação falhou. Consulte a mensagem e o log para detalhes.';[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Falha na instalação','OK','Error')|Out-Null}
 })
 $uninstallBtn.Add_Click({
     if([Windows.Forms.MessageBox]::Show('Remover o AutoRunner? Os jobs do SQLBackupAndFTP não serão apagados.','Desinstalar','YesNo','Warning') -ne 'Yes'){return}
     $script:SetupOperationAttempted=$true
-    try{$form.Enabled=$false;$progress.Visible=$true;Invoke-SelectedMode 'Uninstall' $txtPath.Text $false $false $true $keep.Checked;$script:SetupOperationSucceeded=$true;$progress.Visible=$false;[Windows.Forms.MessageBox]::Show('AutoRunner removido.','AutoRunner','OK','Information')|Out-Null;$form.Close()}
+    try{Start-SetupModeAsync 'Uninstall' $txtPath.Text $false $false $true $keep.Checked}
     catch{$form.Enabled=$true;$progress.Visible=$false;[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Falha na desinstalação','OK','Error')|Out-Null}
 })
 $startupForegroundTimer=New-Object Windows.Forms.Timer
@@ -986,12 +1225,21 @@ $form.Add_Shown({
     $startupForegroundTimer.Start()
     $initialDetectionTimer.Start()
 })
+$form.Add_FormClosing({
+    if($script:SetupWorkerProcess -and -not $script:SetupWorkerProcess.HasExited){$_.Cancel=$true}
+})
 $form.Add_FormClosed({
     try{$startupForegroundTimer.Stop();$startupForegroundTimer.Dispose()}catch{}
     try{$initialDetectionTimer.Stop();$initialDetectionTimer.Dispose()}catch{}
+    try{$setupWorkerTimer.Stop();$setupWorkerTimer.Dispose()}catch{}
+    try{if($setupLogo -and $setupLogo.Image){$setupLogo.Image.Dispose()}}catch{}
 })
-[Windows.Forms.Application]::Run($form)
-$form.Dispose()
+try{
+    [Windows.Forms.Application]::Run($form)
+}finally{
+    if(-not $form.IsDisposed){$form.Dispose()}
+    Release-SetupMutex
+}
 Start-DeferredInstallerCleanup
 if($script:SetupOperationSucceeded){exit 0}
 if($script:SetupOperationAttempted){exit 1}
