@@ -83,6 +83,9 @@ export function verifyCompactToken(token, secret = config.realtimeSigningSecret)
   }
 }
 
+// v1 ciphertexts already stored in ar_webhook_endpoints stay readable without AAD.
+const WEBHOOK_SECRET_V2_AAD = Buffer.from('autorunner:webhook-secret:v2', 'utf8');
+
 function deriveWebhookKeyV2() {
   return Buffer.from(
     crypto.hkdfSync(
@@ -103,6 +106,7 @@ export function encryptSecret(plainText) {
   const key = deriveWebhookKeyV2();
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
+  cipher.setAAD(WEBHOOK_SECRET_V2_AAD);
   const encrypted = Buffer.concat([cipher.update(String(plainText), 'utf8'), cipher.final()]);
   const tag = cipher.getAuthTag();
   return `v2.${iv.toString('base64url')}.${tag.toString('base64url')}.${encrypted.toString('base64url')}`;
@@ -124,5 +128,6 @@ export function decryptSecret(cipherText) {
   const key = version === 'v2' ? deriveWebhookKeyV2() : deriveWebhookKeyV1();
   const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
   decipher.setAuthTag(tag);
+  if (version === 'v2') decipher.setAAD(WEBHOOK_SECRET_V2_AAD);
   return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
 }
