@@ -1,23 +1,155 @@
 ﻿Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Security
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+} catch {}
 
 $script:AgentRegistry = 'HKLM:\SOFTWARE\Alpha Software\SQLBackupAndFTP AutoRunner\RemoteAgent'
 $script:AgentTaskName = 'SQLBackupAndFTP AutoRunner Remote Agent'
+$script:AgentUpdateTaskName = 'SQLBackupAndFTP AutoRunner SelfUpdate'
 $script:AgentTaskPath = '\Alpha Software\'
 $script:ProtocolVersion = 1
 $script:MaxMessageBytes = 1024 * 1024
 $script:CommandCacheLimit = 200
+$script:MaxSummaryBytes = 4096
+$script:MaxErrorSummaryChars = 2000
+$script:MaxCliOutputBytes = 65536
+$script:CoreModuleImported = $false
+$script:CommandCache = $null
+$script:CommandCacheLoadedPath = $null
+$script:ActiveRunnerMutex = $null
+$script:AgentStartedUtc = [DateTime]::UtcNow
+
+function Get-RemoteAgentCoreModule {
+    Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'modules\AutoRunner.Core.psm1'
+}
+
+function Import-RemoteAgentCore {
+    param([switch]$Force)
+    if (-not $Force -and ($script:CoreModuleImported -or (Get-Command Get-AutoRunnerControlPlaneUrl -ErrorAction SilentlyContinue))) {
+        $script:CoreModuleImported = $true
+        return
+    }
+    $path = Get-RemoteAgentCoreModule
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        throw "AutoRunner.Core.psm1 não encontrado: $path"
+    }
+    Import-Module $path -Force:$Force -DisableNameChecking
+    $script:CoreModuleImported = $true
+}
+
+function Get-RemoteAgentReparseStopRoot {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if (Test-AutoRunnerPathIsWithin -ChildPath $Path -ParentPath $env:ProgramData) {
+        return $env:ProgramData
+    }
+    return [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Path))
+}
+
+function Assert-RemoteAgentSafePath {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    Import-RemoteAgentCore
+    $stopAt = Get-RemoteAgentReparseStopRoot -Path $Path
+    if (Test-AutoRunnerPathHasReparsePoint -Path $Path -StopAtPath $stopAt) {
+        throw "Caminho inseguro do Remote Agent (reparse point detectado): $Path"
+    }
+}
+
+function Protect-RemoteAgentFileSystemAcl {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [switch]$AllowAuthenticatedReadOnFile
+    )
+    Assert-RemoteAgentSafePath -Path $Path
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    $isDir = Test-Path -LiteralPath $Path -PathType Container
+    if ($isDir) {
+        $acl = [Security.AccessControl.DirectorySecurity]::new()
+        $inheritance = [Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit
+    } else {
+        $acl = [Security.AccessControl.FileSecurity]::new()
+        $inheritance = [Security.AccessControl.InheritanceFlags]::None
+    }
+    $acl.SetAccessRuleProtection($true, $false)
+    $adminsSid = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+    $acl.SetOwner($adminsSid)
+    $propagation = [Security.AccessControl.PropagationFlags]::None
+    $allow = [Security.AccessControl.AccessControlType]::Allow
+    foreach ($sidText in @('S-1-5-18', 'S-1-5-32-544')) {
+        $sid = [Security.Principal.SecurityIdentifier]::new($sidText)
+        $rule = [Security.AccessControl.FileSystemAccessRule]::new($sid, [Security.AccessControl.FileSystemRights]::FullControl, $inheritance, $propagation, $allow)
+        $acl.AddAccessRule($rule)
+    }
+    if (-not $isDir -and $AllowAuthenticatedReadOnFile) {
+        $authSid = [Security.Principal.SecurityIdentifier]::new('S-1-5-11')
+        $readRule = [Security.AccessControl.FileSystemAccessRule]::new($authSid, [Security.AccessControl.FileSystemRights]::Read, $inheritance, $propagation, $allow)
+        $acl.AddAccessRule($readRule)
+    }
+    if ($isDir) {
+        [IO.Directory]::SetAccessControl($Path, $acl)
+    } else {
+        [IO.File]::SetAccessControl($Path, $acl)
+    }
+}
 
 function Get-RemoteAgentRoot {
     param([switch]$Create)
+    Import-RemoteAgentCore
     $root = Join-Path $env:ProgramData 'SQLBackupAndFTPAuto\remote-agent'
-    if ($Create -and -not (Test-Path -LiteralPath $root)) { New-Item -ItemType Directory -Path $root -Force | Out-Null }
+    Assert-RemoteAgentSafePath -Path $root
+    if ($Create) {
+        if (-not (Test-Path -LiteralPath $root -PathType Container)) {
+            New-Item -ItemType Directory -Path $root -Force | Out-Null
+        }
+        Assert-RemoteAgentSafePath -Path $root
+        if (Test-AutoRunnerAdministrator) {
+            Protect-RemoteAgentFileSystemAcl -Path $root
+        }
+    }
+    return $root
+}
+
+function Get-RemoteAgentDiagnosticsRoot {
+    param([switch]$Create)
+    Import-RemoteAgentCore
+    $root = Join-Path $env:ProgramData 'SQLBackupAndFTPAuto-Diagnostics'
+    Assert-RemoteAgentSafePath -Path $root
+    if ($Create) {
+        if (-not (Test-Path -LiteralPath $root -PathType Container)) {
+            New-Item -ItemType Directory -Path $root -Force | Out-Null
+        }
+        Assert-RemoteAgentSafePath -Path $root
+        if (Test-AutoRunnerAdministrator) {
+            Protect-RemoteAgentFileSystemAcl -Path $root
+        }
+    }
     return $root
 }
 
 function Get-RemoteAgentConfigPath { Join-Path (Get-RemoteAgentRoot) 'agent.json' }
 function Get-RemoteAgentCommandCachePath { Join-Path (Get-RemoteAgentRoot) 'command-cache.json' }
+function Get-RemoteAgentUpdateStatePath { Join-Path (Get-RemoteAgentRoot) 'update-state.json' }
+function Get-RemoteAgentLogPath { Join-Path (Join-Path (Get-RemoteAgentRoot) 'logs') 'agent.log' }
+
+function Write-RemoteAgentLog {
+    param(
+        [Parameter(Mandatory = $true)][string]$Message,
+        [ValidateSet('TRACE', 'INFO', 'WARN', 'ERROR', 'SUCCESS')][string]$Level = 'INFO'
+    )
+    try {
+        $root = Get-RemoteAgentRoot -Create
+        $logDir = Join-Path $root 'logs'
+        Assert-RemoteAgentSafePath -Path $logDir
+        if (-not (Test-Path -LiteralPath $logDir -PathType Container)) {
+            New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+            if (Test-AutoRunnerAdministrator) { Protect-RemoteAgentFileSystemAcl -Path $logDir }
+        }
+        $logPath = Join-Path $logDir 'agent.log'
+        Assert-RemoteAgentSafePath -Path $logPath
+        Write-AutoRunnerLog -Path $logPath -Message $Message -Level $Level -Component 'RemoteAgent' -NoConsole -MaxSizeMB 10 -KeepFiles 5 -RetentionDays 30
+    } catch {}
+}
 
 function Protect-RemoteAgentIdentityRegistry {
     if (-not (Test-Path -LiteralPath $script:AgentRegistry)) { New-Item -Path $script:AgentRegistry -Force | Out-Null }
@@ -49,16 +181,15 @@ function Protect-RemoteAgentIdentityRegistry {
     }
 }
 
+function Clear-RemoteAgentEnrollmentRequestId {
+    if (Test-Path -LiteralPath $script:AgentRegistry) {
+        Remove-ItemProperty -LiteralPath $script:AgentRegistry -Name 'EnrollmentRequestId' -ErrorAction SilentlyContinue
+    }
+}
+
 function Get-RemoteAgentWebSocketUrl {
     $central = [uri](Get-AutoRunnerControlPlaneUrl)
     return ('wss://' + $central.Host + '/ws/agent')
-}
-
-function Get-RemoteAgentCoreModule { Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'modules\AutoRunner.Core.psm1' }
-function Import-RemoteAgentCore {
-    $path = Get-RemoteAgentCoreModule
-    if (-not (Test-Path -LiteralPath $path)) { throw "AutoRunner.Core.psm1 não encontrado: $path" }
-    Import-Module $path -Force -DisableNameChecking
 }
 
 function ConvertTo-AgentBase64Url([byte[]]$Bytes) { [Convert]::ToBase64String($Bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_') }
@@ -82,16 +213,19 @@ function Get-RemoteAgentIdentity {
     if (-not (Test-Path -LiteralPath $script:AgentRegistry)) { return $null }
     $row = Get-ItemProperty -Path $script:AgentRegistry -ErrorAction SilentlyContinue
     if (-not $row) { return $null }
+    $secretCipher = [string](Get-AutoRunnerPropertyValue -InputObject $row -Name 'SecretProtected' -Default '')
     $secret = ''
-    try { $secret = Unprotect-AgentSecret ([string]$row.SecretProtected) } catch {}
+    if (-not [string]::IsNullOrWhiteSpace($secretCipher)) {
+        try { $secret = Unprotect-AgentSecret $secretCipher } catch {}
+    }
     if ([string]::IsNullOrWhiteSpace($secret)) { return $null }
     [pscustomobject]@{
-        AgentId = [string]$row.AgentId
+        AgentId = [string](Get-AutoRunnerPropertyValue -InputObject $row -Name 'AgentId' -Default '')
         Secret = $secret
-        InstallId = [string]$row.InstallId
-        BaseUrl = [string]$row.BaseUrl
-        WsUrl = [string]$row.WsUrl
-        MachineId = [string]$row.MachineId
+        InstallId = [string](Get-AutoRunnerPropertyValue -InputObject $row -Name 'InstallId' -Default '')
+        BaseUrl = [string](Get-AutoRunnerPropertyValue -InputObject $row -Name 'BaseUrl' -Default '')
+        WsUrl = [string](Get-AutoRunnerPropertyValue -InputObject $row -Name 'WsUrl' -Default '')
+        MachineId = [string](Get-AutoRunnerPropertyValue -InputObject $row -Name 'MachineId' -Default '')
     }
 }
 
@@ -112,7 +246,8 @@ function Save-RemoteAgentIdentity($Identity) {
 function Get-OrCreateRemoteRegistryId([string]$Name) {
     try {
         $row = Get-ItemProperty -LiteralPath $script:AgentRegistry -Name $Name -ErrorAction Stop
-        if ($row.$Name) { return [string]$row.$Name }
+        $existing = [string](Get-AutoRunnerPropertyValue -InputObject $row -Name $Name -Default '')
+        if ($existing) { return $existing }
     } catch {}
     $value = [Guid]::NewGuid().ToString()
     Protect-RemoteAgentIdentityRegistry
@@ -132,7 +267,7 @@ function Get-AgentStableMachineKey {
 function Get-AgentCapabilities {
     [ordered]@{
         jobList = $true; jobRun = $true; jobRunBackupType = $true; inventoryRefresh = $true
-        diagnostics = $true; commandCancel = $true; agentUpdate = $false
+        diagnostics = $true; commandCancel = $true; agentUpdate = $true
         jobCreate = $false; jobUpdate = $false; jobDelete = $false
     }
 }
@@ -156,39 +291,187 @@ function Convert-AgentConfidence($Value) {
 function Get-RemoteAgentInventory {
     Import-RemoteAgentCore
     $install = $null; $discovery = $null; $jobs = @()
+    $cliTrusted = $false; $cliSecurityIssues = @()
     try {
         $all = @(Find-SqlBackupAndFTPInstallations -Quick)
         if ($all.Count -eq 0) { $all = @(Find-SqlBackupAndFTPInstallations -DeepSearch) }
-        if ($all.Count -gt 0) { $install = $all[0] }
+        if ($all.Count -gt 0) {
+            foreach ($candidate in $all) {
+                $candidateCli = [string](Get-AutoRunnerPropertyValue -InputObject $candidate -Name 'CliPath' -Default '')
+                if (-not $candidateCli) {
+                    $candidateDir = [string](Get-AutoRunnerPropertyValue -InputObject $candidate -Name 'InstallDir' -Default '')
+                    if ($candidateDir) { $candidateCli = Join-Path $candidateDir 'SqlBak.Job.Cli.exe' }
+                }
+                if ($candidateCli -and (Test-Path -LiteralPath $candidateCli -PathType Leaf)) {
+                    try {
+                        $sec = Test-AutoRunnerExecutionPathSecurity -ExecutablePath $candidateCli
+                        if ($sec.IsSafe) {
+                            $install = $candidate
+                            $cliTrusted = $true
+                            break
+                        }
+                    } catch {}
+                }
+            }
+            if ($null -eq $install) { $install = $all[0] }
+        }
     } catch {}
-    if ($install) { try { $discovery = Get-SqlBakJobs -InstallInfo $install; $jobs = @($discovery.Jobs) } catch {} }
+
+    $installDir = ''
+    $cliPath = ''
+    if ($install) {
+        $installDir = [string](Get-AutoRunnerPropertyValue -InputObject $install -Name 'InstallDir' -Default '')
+        $cliPath = [string](Get-AutoRunnerPropertyValue -InputObject $install -Name 'CliPath' -Default '')
+        if (-not $cliPath -and $installDir) { $cliPath = Join-Path $installDir 'SqlBak.Job.Cli.exe' }
+        if (-not $cliTrusted -and $cliPath -and (Test-Path -LiteralPath $cliPath -PathType Leaf)) {
+            try {
+                $sec = Test-AutoRunnerExecutionPathSecurity -ExecutablePath $cliPath
+                $cliTrusted = [bool]$sec.IsSafe
+                if (-not $cliTrusted) { $cliSecurityIssues = @($sec.Issues) }
+            } catch {
+                $cliTrusted = $false
+                $cliSecurityIssues = @($_.Exception.Message)
+            }
+        }
+        try {
+            if ($cliTrusted) {
+                $discovery = Get-SqlBakJobs -InstallInfo $install
+            } else {
+                $discovery = Get-SqlBakJobs -InstallInfo $install -DisableCliFallback
+            }
+            $jobs = @(Get-AutoRunnerPropertyValue -InputObject $discovery -Name 'Jobs' -Default @())
+        } catch {}
+    }
+
     $mapped = @()
     foreach ($job in $jobs) {
-        $stable = if ($job.Id) { [string]$job.Id } else { [string]$job.Name }
+        $jobId = Get-AutoRunnerPropertyValue -InputObject $job -Name 'Id'
+        $jobName = [string](Get-AutoRunnerPropertyValue -InputObject $job -Name 'Name' -Default '')
+        if ([string]::IsNullOrWhiteSpace($jobName)) { continue }
+        $stable = if ($jobId) { [string]$jobId } else { $jobName }
         $mapped += [ordered]@{
-            stableKey = $stable; nativeJobId = $(if ($job.Id) { [string]$job.Id } else { $null }); name = [string]$job.Name
-            jobType = [string]$job.Type; isScheduled = $job.IsScheduled; scheduleState = $null; lastNativeRunAt = $job.LastRunAt
-            source = [string]$job.Source; confidence = Convert-AgentConfidence $job.Confidence; databases = @(); destinations = @()
-            metadata = @{ selectable = $job.Selectable; rawType = $job.RawType }
+            stableKey = $stable
+            nativeJobId = $(if ($jobId) { [string]$jobId } else { $null })
+            name = $jobName
+            jobType = [string](Get-AutoRunnerPropertyValue -InputObject $job -Name 'Type' -Default 'Desconhecido')
+            isScheduled = Get-AutoRunnerPropertyValue -InputObject $job -Name 'IsScheduled'
+            scheduleState = $null
+            lastNativeRunAt = Get-AutoRunnerPropertyValue -InputObject $job -Name 'LastRunAt'
+            source = [string](Get-AutoRunnerPropertyValue -InputObject $job -Name 'Source' -Default '')
+            confidence = Convert-AgentConfidence (Get-AutoRunnerPropertyValue -InputObject $job -Name 'Confidence' -Default '')
+            databases = @()
+            destinations = @()
+            metadata = @{
+                selectable = Get-AutoRunnerPropertyValue -InputObject $job -Name 'Selectable' -Default $true
+                rawType = Get-AutoRunnerPropertyValue -InputObject $job -Name 'RawType'
+            }
         }
     }
+
     $sqlBackup = [ordered]@{ present = $false }
     if ($install) {
+        $serviceName = [string](Get-AutoRunnerPropertyValue -InputObject $install -Name 'ServiceName' -Default '')
+        $serviceState = [string](Get-AutoRunnerPropertyValue -InputObject $install -Name 'ServiceState' -Default '')
+        if (([string]::IsNullOrWhiteSpace($serviceName) -or [string]::IsNullOrWhiteSpace($serviceState)) -and -not [string]::IsNullOrWhiteSpace($installDir)) {
+            try {
+                $svc = Get-SqlBackupAndFTPService -InstallDir $installDir
+                if ($svc) {
+                    if ([string]::IsNullOrWhiteSpace($serviceName)) { $serviceName = [string](Get-AutoRunnerPropertyValue -InputObject $svc -Name 'Name' -Default '') }
+                    if ([string]::IsNullOrWhiteSpace($serviceState)) { $serviceState = [string](Get-AutoRunnerPropertyValue -InputObject $svc -Name 'State' -Default '') }
+                }
+            } catch {}
+        }
+        $detectionSources = @(Get-AutoRunnerPropertyValue -InputObject $install -Name 'DetectionSources' -Default @())
+        $scoreVal = Get-AutoRunnerPropertyValue -InputObject $install -Name 'Score' -Default $null
+        if ($null -eq $scoreVal) {
+            $scoreVal = Get-AutoRunnerPropertyValue -InputObject $install -Name 'DetectionScore' -Default 0
+        }
         $sqlBackup = [ordered]@{
-            present = $true; installPath = [string]$install.InstallDir; appVersion = [string]$install.AppVersion; cliVersion = [string]$install.CliVersion
-            serviceName = [string]$install.ServiceName; serviceStatus = [string]$install.ServiceDisplayName
-            discoverySource = [string](@($install.Sources) -join '; '); discoveryConfidence = [int]$install.Score
-            raw = @{ configRoot = $(if ($discovery) { $discovery.ConfigRoot } else { $null }) }
+            present = $true
+            installPath = $installDir
+            appVersion = [string](Get-AutoRunnerPropertyValue -InputObject $install -Name 'AppVersion' -Default '')
+            cliVersion = [string](Get-AutoRunnerPropertyValue -InputObject $install -Name 'CliVersion' -Default '')
+            serviceName = $serviceName
+            serviceStatus = $serviceState
+            discoverySource = [string]($detectionSources -join '; ')
+            discoveryConfidence = [int]$scoreVal
+            raw = @{
+                configRoot = $(if ($discovery) { Get-AutoRunnerPropertyValue -InputObject $discovery -Name 'ConfigRoot' } else { $null })
+                cliTrusted = $cliTrusted
+                cliSecurityIssues = @($cliSecurityIssues)
+            }
         }
     }
     [ordered]@{ inventoryComplete = $true; machine = Get-AgentMachineInfo; capabilities = Get-AgentCapabilities; sqlBackup = $sqlBackup; jobs = $mapped }
 }
 
+function Get-AgentUtf8Head {
+    param([Parameter(Mandatory = $true)][string]$Text, [Parameter(Mandatory = $true)][int]$MaxBytes)
+    if ($MaxBytes -le 0 -or [string]::IsNullOrEmpty($Text)) { return '' }
+    $enc = [Text.Encoding]::UTF8
+    if ($enc.GetByteCount($Text) -le $MaxBytes) { return $Text }
+    $low = 0
+    $high = $Text.Length
+    while ($low -lt $high) {
+        $mid = [int][Math]::Ceiling(($low + $high) / 2)
+        if ($enc.GetByteCount($Text.Substring(0, $mid)) -le $MaxBytes) { $low = $mid }
+        else { $high = $mid - 1 }
+    }
+    if ($low -gt 0 -and [char]::IsHighSurrogate($Text[$low - 1])) { $low-- }
+    return $Text.Substring(0, $low)
+}
+
+function Get-AgentUtf8Tail {
+    param([Parameter(Mandatory = $true)][string]$Text, [Parameter(Mandatory = $true)][int]$MaxBytes)
+    if ($MaxBytes -le 0 -or [string]::IsNullOrEmpty($Text)) { return '' }
+    $enc = [Text.Encoding]::UTF8
+    if ($enc.GetByteCount($Text) -le $MaxBytes) { return $Text }
+    $low = 0
+    $high = $Text.Length
+    while ($low -lt $high) {
+        $mid = [int][Math]::Floor(($low + $high) / 2)
+        if ($enc.GetByteCount($Text.Substring($mid)) -le $MaxBytes) { $high = $mid }
+        else { $low = $mid + 1 }
+    }
+    if ($high -lt $Text.Length -and [char]::IsLowSurrogate($Text[$high])) { $high++ }
+    return $Text.Substring($high)
+}
+
+function Format-AgentUtf8Truncated {
+    param([AllowNull()][string]$Text, [int]$MaxBytes = 4096)
+    if ([string]::IsNullOrEmpty($Text)) { return '' }
+    $enc = [Text.Encoding]::UTF8
+    if ($enc.GetByteCount($Text) -le $MaxBytes) { return $Text }
+    $suffix = '...'
+    $budget = [Math]::Max(0, $MaxBytes - $enc.GetByteCount($suffix))
+    return (Get-AgentUtf8Head -Text $Text -MaxBytes $budget) + $suffix
+}
+
+function Format-AgentCliOutputBounded {
+    param([AllowNull()][string]$Text, [int]$MaxBytes = 65536)
+    if ([string]::IsNullOrEmpty($Text)) { return '' }
+    $enc = [Text.Encoding]::UTF8
+    $totalBytes = $enc.GetByteCount($Text)
+    if ($totalBytes -le $MaxBytes) { return $Text }
+    $marker = "`n... [saída truncada: total $totalBytes bytes, limite $MaxBytes bytes] ...`n"
+    $markerBytes = $enc.GetByteCount($marker)
+    if ($markerBytes -ge $MaxBytes) { return (Format-AgentUtf8Truncated -Text $Text -MaxBytes $MaxBytes) }
+    $remaining = $MaxBytes - $markerBytes
+    $headBudget = [int][Math]::Floor($remaining / 2)
+    $tailBudget = $remaining - $headBudget
+    $head = Get-AgentUtf8Head -Text $Text -MaxBytes $headBudget
+    $tail = Get-AgentUtf8Tail -Text $Text -MaxBytes $tailBudget
+    return ($head + $marker + $tail)
+}
+
 function New-AgentEnvelope([string]$Type, $Payload, [string]$CorrelationId = $null) {
-    [ordered]@{ protocolVersion = $script:ProtocolVersion; messageId = [Guid]::NewGuid().ToString(); type = $Type; sentAt = (Get-Date).ToUniversalTime().ToString('o'); correlationId = $CorrelationId; payload = $Payload }
+    [ordered]@{ protocolVersion = $script:ProtocolVersion; messageId = [Guid]::NewGuid().ToString(); type = $Type; sentAt = ([DateTime]::UtcNow.ToString('o')); correlationId = $CorrelationId; payload = $Payload }
 }
 
 function Send-AgentEnvelope($Socket, $Envelope, [int]$TimeoutMilliseconds = 15000) {
+    if ($null -eq $Socket -or $Socket.State -ne [Net.WebSockets.WebSocketState]::Open) {
+        throw 'WebSocket não está conectado.'
+    }
     $json = $Envelope | ConvertTo-Json -Depth 15 -Compress
     $bytes = [Text.Encoding]::UTF8.GetBytes($json)
     if ($bytes.Length -gt $script:MaxMessageBytes) { throw 'Envelope excede o limite local de tamanho.' }
@@ -214,12 +497,18 @@ function Receive-AgentEnvelope($Socket, $ReceiveState, [int]$TimeoutMilliseconds
         if ($null -eq $ReceiveState.Pending) {
             $ReceiveState.Pending = $Socket.ReceiveAsync($ReceiveState.Segment, [Threading.CancellationToken]::None)
         }
-        # O timeout da sondagem cede o controle ao loop sem abortar o socket.
         $remaining = [Math]::Max(0, $TimeoutMilliseconds - [int]$elapsed.ElapsedMilliseconds)
         if (-not $ReceiveState.Pending.Wait($remaining)) { return $null }
         $result = $ReceiveState.Pending.GetAwaiter().GetResult()
         $ReceiveState.Pending = $null
-        if ($result.MessageType -eq [Net.WebSockets.WebSocketMessageType]::Close) { throw 'WebSocket fechado pelo servidor.' }
+        if ($result.MessageType -eq [Net.WebSockets.WebSocketMessageType]::Close) {
+            $closeCode = if ($null -ne $Socket.CloseStatus) { [int]$Socket.CloseStatus } elseif ($null -ne $result.CloseStatus) { [int]$result.CloseStatus } else { 0 }
+            $closeReason = if ($Socket.CloseStatusDescription) { [string]$Socket.CloseStatusDescription } else { [string]$result.CloseStatusDescription }
+            $ex = [InvalidOperationException]::new("WebSocket fechado pelo servidor ($closeCode $closeReason).")
+            $ex.Data['WebSocketCloseCode'] = $closeCode
+            $ex.Data['WebSocketCloseReason'] = $closeReason
+            throw $ex
+        }
         if ($result.MessageType -ne [Net.WebSockets.WebSocketMessageType]::Text) { throw 'Mensagem WebSocket precisa usar texto.' }
         if (($ReceiveState.Stream.Length + $result.Count) -gt $script:MaxMessageBytes) { throw 'Mensagem WebSocket excede o limite local.' }
         $ReceiveState.Stream.Write($ReceiveState.Segment.Array, 0, $result.Count)
@@ -230,35 +519,129 @@ function Receive-AgentEnvelope($Socket, $ReceiveState, [int]$TimeoutMilliseconds
     return ($text | ConvertFrom-Json -ErrorAction Stop)
 }
 
-function Read-AgentCommandCache {
+function Initialize-AgentCommandCache {
+    Import-RemoteAgentCore
     $path = Get-RemoteAgentCommandCachePath
-    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return @() }
-    try { return @((Get-Content -LiteralPath $path -Raw -ErrorAction Stop) | ConvertFrom-Json -ErrorAction Stop) } catch { return @() }
+    if ($null -ne $script:CommandCache -and $script:CommandCacheLoadedPath -ceq $path) { return }
+    $list = [System.Collections.Generic.List[object]]::new()
+    Assert-RemoteAgentSafePath -Path $path
+    if (Test-Path -LiteralPath $path -PathType Leaf) {
+        try {
+            $loaded = Read-AutoRunnerJson -Path $path -AllowMissing
+            foreach ($item in @($loaded)) {
+                if ($null -ne $item) { [void]$list.Add($item) }
+            }
+        } catch {}
+    }
+    $script:CommandCache = $list
+    $script:CommandCacheLoadedPath = $path
+}
+
+function Persist-AgentCommandCache {
+    [void](Get-RemoteAgentRoot -Create)
+    $path = Get-RemoteAgentCommandCachePath
+    Assert-RemoteAgentSafePath -Path $path
+    Write-AutoRunnerJsonAtomic -InputObject @($script:CommandCache.ToArray()) -Path $path -Depth 15
+    if (Test-AutoRunnerAdministrator) { Protect-RemoteAgentFileSystemAcl -Path $path }
+}
+
+function Read-AgentCommandCache {
+    Initialize-AgentCommandCache
+    return @($script:CommandCache.ToArray())
 }
 
 function Get-CachedAgentCommand([string]$CommandId) {
-    $matches = @((Read-AgentCommandCache) | Where-Object { [string]$_.commandId -eq $CommandId })
-    if ($matches.Count -eq 0) { return $null }
-    return $matches[$matches.Count - 1]
+    Initialize-AgentCommandCache
+    for ($i = $script:CommandCache.Count - 1; $i -ge 0; $i--) {
+        $item = $script:CommandCache[$i]
+        if ([string](Get-AutoRunnerPropertyValue -InputObject $item -Name 'commandId' -Default '') -eq $CommandId) {
+            return $item
+        }
+    }
+    return $null
 }
 
-function Save-CachedAgentCommand([string]$CommandId, [string]$Type, $CompletedPayload, $ExecutionPayload = $null) {
-    $records = @(Read-AgentCommandCache | Where-Object { [string]$_.commandId -ne $CommandId })
-    $records += [pscustomobject]@{ commandId = $CommandId; type = $Type; completedPayload = $CompletedPayload; executionPayload = $ExecutionPayload; completedAt = (Get-Date).ToUniversalTime().ToString('o') }
-    if ($records.Count -gt $script:CommandCacheLimit) { $records = @($records | Select-Object -Last $script:CommandCacheLimit) }
-    [void](Get-RemoteAgentRoot -Create)
-    $path = Get-RemoteAgentCommandCachePath
-    $temp = $path + '.tmp.' + [Guid]::NewGuid().ToString('N')
-    [IO.File]::WriteAllText($temp, ($records | ConvertTo-Json -Depth 15), (New-Object Text.UTF8Encoding($false)))
-    Move-Item -LiteralPath $temp -Destination $path -Force
+function Save-CachedAgentCommand {
+    param(
+        [Parameter(Mandatory = $true)][string]$CommandId,
+        [Parameter(Mandatory = $true)][string]$Type,
+        [Parameter(Mandatory = $true)]$CompletedPayload,
+        $ExecutionPayload = $null,
+        $ExtraEnvelope = $null,
+        [bool]$PendingDelivery = $false
+    )
+    Initialize-AgentCommandCache
+    $next = [System.Collections.Generic.List[object]]::new()
+    foreach ($item in $script:CommandCache) {
+        if ([string](Get-AutoRunnerPropertyValue -InputObject $item -Name 'commandId' -Default '') -ne $CommandId) {
+            [void]$next.Add($item)
+        }
+    }
+    $record = [pscustomobject]@{
+        commandId = $CommandId
+        type = $Type
+        completedPayload = $CompletedPayload
+        executionPayload = $ExecutionPayload
+        extraEnvelope = $ExtraEnvelope
+        pendingDelivery = $PendingDelivery
+        completedAt = ([DateTime]::UtcNow.ToString('o'))
+    }
+    [void]$next.Add($record)
+    while ($next.Count -gt $script:CommandCacheLimit) { $next.RemoveAt(0) }
+    $script:CommandCache = $next
+    Persist-AgentCommandCache
+}
+
+function Set-CachedAgentCommandDelivered([string]$CommandId) {
+    Initialize-AgentCommandCache
+    $changed = $false
+    foreach ($item in $script:CommandCache) {
+        if ([string](Get-AutoRunnerPropertyValue -InputObject $item -Name 'commandId' -Default '') -eq $CommandId) {
+            if ($item.PSObject.Properties['pendingDelivery']) {
+                if ([bool]$item.pendingDelivery) {
+                    $item.pendingDelivery = $false
+                    $changed = $true
+                }
+            }
+        }
+    }
+    if ($changed) { Persist-AgentCommandCache }
 }
 
 function Replay-CachedAgentCommand($Socket, $Cached) {
     if (-not $Cached) { return $false }
-    $commandId = [string]$Cached.commandId
-    if ($Cached.executionPayload) { Send-AgentEnvelope $Socket (New-AgentEnvelope 'execution.completed' $Cached.executionPayload $commandId) }
-    Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.completed' $Cached.completedPayload $commandId)
+    $commandId = [string](Get-AutoRunnerPropertyValue -InputObject $Cached -Name 'commandId' -Default '')
+    $extra = Get-AutoRunnerPropertyValue -InputObject $Cached -Name 'extraEnvelope'
+    if ($extra) {
+        $extraType = [string](Get-AutoRunnerPropertyValue -InputObject $extra -Name 'type' -Default '')
+        $extraPayload = Get-AutoRunnerPropertyValue -InputObject $extra -Name 'payload'
+        if ($extraType) {
+            Send-AgentEnvelope $Socket (New-AgentEnvelope $extraType $extraPayload $commandId)
+        }
+    }
+    $execPayload = Get-AutoRunnerPropertyValue -InputObject $Cached -Name 'executionPayload'
+    if ($execPayload) { Send-AgentEnvelope $Socket (New-AgentEnvelope 'execution.completed' $execPayload $commandId) }
+    $completedPayload = Get-AutoRunnerPropertyValue -InputObject $Cached -Name 'completedPayload'
+    Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.completed' $completedPayload $commandId)
+    Set-CachedAgentCommandDelivered -CommandId $commandId
     return $true
+}
+
+function Flush-PendingAgentDeliveries($Socket) {
+    Initialize-AgentCommandCache
+    $pending = @($script:CommandCache | Where-Object {
+        [bool](Get-AutoRunnerPropertyValue -InputObject $_ -Name 'pendingDelivery' -Default $false)
+    })
+    foreach ($item in $pending) {
+        if ($null -eq $Socket -or $Socket.State -ne [Net.WebSockets.WebSocketState]::Open) { break }
+        try {
+            [void](Replay-CachedAgentCommand $Socket $item)
+        } catch {
+            $itemId = [string](Get-AutoRunnerPropertyValue -InputObject $item -Name 'commandId' -Default '')
+            Write-RemoteAgentLog ("Falha ao reenviar entrega pendente ($itemId): $($_.Exception.Message)") 'WARN'
+            break
+        }
+    }
 }
 
 function Stop-AgentEnrollment([int]$Code) {
@@ -267,16 +650,18 @@ function Stop-AgentEnrollment([int]$Code) {
     throw $failure
 }
 
-function Save-RemoteAgentLinkDetails($Identity, $Payload) {
+function Save-RemoteAgentLinkDetails($Identity, $Payload, [string]$RevokedAt = '') {
     $path = Get-RemoteAgentConfigPath
+    Assert-RemoteAgentSafePath -Path $path
     $previous = $null
     try { $previous = Read-AutoRunnerJson -Path $path -AllowMissing } catch {}
     $previousId = [string](Get-AutoRunnerPropertyValue -InputObject $previous -Name 'agentId' -Default '')
     $previousClient = [string](Get-AutoRunnerPropertyValue -InputObject $previous -Name 'clientName' -Default '')
     $previousOrg = [string](Get-AutoRunnerPropertyValue -InputObject $previous -Name 'organizationName' -Default '')
+    $previousRevoked = [string](Get-AutoRunnerPropertyValue -InputObject $previous -Name 'revokedAt' -Default '')
     $client = [string](Get-AutoRunnerPropertyValue -InputObject $Payload -Name 'clientName' -Default $previousClient)
     $organization = [string](Get-AutoRunnerPropertyValue -InputObject $Payload -Name 'organizationName' -Default $previousOrg)
-    if ($previousId -eq $Identity.AgentId -and $client -ceq $previousClient -and $organization -ceq $previousOrg) { return }
+    if ($previousId -eq $Identity.AgentId -and $client -ceq $previousClient -and $organization -ceq $previousOrg -and $RevokedAt -ceq $previousRevoked) { return }
     [void](Get-RemoteAgentRoot -Create)
     $cfg = [ordered]@{
         schemaVersion = 1; agentId = $Identity.AgentId; machineId = $Identity.MachineId
@@ -284,7 +669,9 @@ function Save-RemoteAgentLinkDetails($Identity, $Payload) {
         clientName = $client; organizationName = $organization
         enrolledAt = Get-AutoRunnerPropertyValue -InputObject $previous -Name 'enrolledAt' -Default ([DateTime]::UtcNow.ToString('o'))
     }
+    if (-not [string]::IsNullOrWhiteSpace($RevokedAt)) { $cfg['revokedAt'] = $RevokedAt }
     Write-AutoRunnerJsonAtomic -Path $path -InputObject $cfg -Depth 6
+    if (Test-AutoRunnerAdministrator) { Protect-RemoteAgentFileSystemAcl -Path $path -AllowAuthenticatedReadOnFile }
 }
 
 function Invoke-AgentEnrollment {
@@ -334,147 +721,1121 @@ function Invoke-AgentEnrollment {
     return $identity
 }
 
+function Stop-RemoteAgentProcesses {
+    param([int]$WaitSeconds = 5)
+    try { Stop-ScheduledTask -TaskName $script:AgentTaskName -TaskPath $script:AgentTaskPath -ErrorAction SilentlyContinue } catch {}
+    $deadline = [DateTime]::UtcNow.AddSeconds($WaitSeconds)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $lingering = @(Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe' OR Name = 'pwsh.exe'" -ErrorAction SilentlyContinue | Where-Object {
+            $_.ProcessId -ne $PID -and
+            [string]$_.CommandLine -match 'AutoRunner\.RemoteAgent\.ps1' -and
+            [string]$_.CommandLine -notmatch '(?i)-(InstallTask|UninstallTask|Enroll|EnrollmentRequestPath|Inventory)\b'
+        })
+        if ($lingering.Count -eq 0) { break }
+        foreach ($proc in $lingering) {
+            try { Stop-Process -Id ([int]$proc.ProcessId) -Force -ErrorAction SilentlyContinue } catch {}
+        }
+        Start-Sleep -Milliseconds 300
+    }
+}
+
 function Install-RemoteAgentTask {
     [CmdletBinding()] param()
     Import-RemoteAgentCore
     Ensure-AutoRunnerTaskFolder -TaskPath $script:AgentTaskPath
+    Stop-RemoteAgentProcesses -WaitSeconds 5
     $scriptPath = Join-Path $PSScriptRoot 'AutoRunner.RemoteAgent.ps1'
-    $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $action = New-ScheduledTaskAction -Execute $powershell -Argument ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $scriptPath + '" -Run')
+    $powershell = Get-AutoRunnerWindowsPowerShellPath
+    $argLine = Join-AutoRunnerProcessArguments -Arguments @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', $scriptPath, '-Run')
+    $action = New-ScheduledTaskAction -Execute $powershell -Argument $argLine -WorkingDirectory (Split-Path -Parent $scriptPath)
     $trigger = New-ScheduledTaskTrigger -AtStartup; $trigger.Delay = 'PT45S'
     $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-    $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -RestartCount 10 -RestartInterval (New-TimeSpan -Minutes 1)
+    $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
     Register-ScheduledTask -TaskName $script:AgentTaskName -TaskPath $script:AgentTaskPath -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
     Start-ScheduledTask -TaskName $script:AgentTaskName -TaskPath $script:AgentTaskPath -ErrorAction Stop
 }
 
 function Uninstall-RemoteAgentTask {
+    Import-RemoteAgentCore
+    Stop-RemoteAgentProcesses -WaitSeconds 5
     Unregister-ScheduledTask -TaskName $script:AgentTaskName -TaskPath $script:AgentTaskPath -Confirm:$false -ErrorAction SilentlyContinue
+    Unregister-ScheduledTask -TaskName $script:AgentUpdateTaskName -TaskPath $script:AgentTaskPath -Confirm:$false -ErrorAction SilentlyContinue
     if (Test-Path -LiteralPath $script:AgentRegistry) { Remove-Item $script:AgentRegistry -Recurse -Force -ErrorAction SilentlyContinue }
-    foreach ($path in @((Get-RemoteAgentConfigPath), (Get-RemoteAgentCommandCachePath))) { if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue } }
+    $root = Get-RemoteAgentRoot
+    if (Test-Path -LiteralPath $root -PathType Container) {
+        Assert-RemoteAgentSafePath -Path $root
+        foreach ($path in @((Get-RemoteAgentConfigPath), (Get-RemoteAgentCommandCachePath), (Get-RemoteAgentUpdateStatePath))) {
+            if (Test-Path -LiteralPath $path -PathType Leaf) {
+                Assert-RemoteAgentSafePath -Path $path
+                Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+            }
+        }
+        $logDir = Join-Path $root 'logs'
+        if (Test-Path -LiteralPath $logDir -PathType Container) {
+            Assert-RemoteAgentSafePath -Path $logDir
+            Remove-AutoRunnerTreeNoFollow -Path $logDir -IgnoreMissing
+        }
+    }
+    $script:CommandCache = $null
+    $script:CommandCacheLoadedPath = $null
 }
 
-function Start-AgentJobExecution($Command) {
+function Test-AgentJobNameValid([AllowNull()][string]$JobName) {
+    if ([string]::IsNullOrWhiteSpace($JobName)) { return $false }
+    if ($JobName.Length -gt 250) { return $false }
+    if ($JobName -match '[\x00-\x1F\x7F]') { return $false }
+    if ($JobName.TrimStart().StartsWith('-')) { return $false }
+    return $true
+}
+
+function Get-LocalAutoRunnerMutexName {
     Import-RemoteAgentCore
-    $inventory = Get-RemoteAgentInventory
-    if (-not $inventory.sqlBackup.present) { throw 'SQLBackupAndFTP não encontrado.' }
-    $cli = Join-Path ([string]$inventory.sqlBackup.installPath) 'SqlBak.Job.Cli.exe'
-    if (-not (Test-Path -LiteralPath $cli -PathType Leaf)) { throw 'SqlBak.Job.Cli.exe não encontrado.' }
-    $payload = $Command.payload.payload
-    $jobName = [string]$payload.jobName
-    if ([string]::IsNullOrWhiteSpace($jobName)) { throw 'Nome do job ausente no comando.' }
-    $backupType = [string]$payload.backupType
+    $supportDir = Get-AutoRunnerDefaultSupportDir
+    $configPath = Join-Path $supportDir 'config.json'
+    if (Test-Path -LiteralPath $configPath -PathType Leaf) {
+        try {
+            Assert-RemoteAgentSafePath -Path $configPath
+            $cfg = Read-AutoRunnerJson -Path $configPath -AllowMissing
+            $installId = [string](Get-AutoRunnerPropertyValue -InputObject $cfg -Name 'InstallId' -Default '')
+            $sanitized = $installId -replace '[^A-Za-z0-9-]', ''
+            if (-not [string]::IsNullOrWhiteSpace($sanitized)) {
+                return ('Global\SQLBackupAndFTPAutoRunner-' + $sanitized)
+            }
+        } catch {}
+    }
+    return $null
+}
+
+function Test-LocalAutoRunnerMutexHeld {
+    if ($null -ne $script:ActiveRunnerMutex) { return $true }
+    $mutexName = Get-LocalAutoRunnerMutexName
+    if ([string]::IsNullOrWhiteSpace($mutexName)) { return $false }
+    $mutex = $null
+    $acquired = $false
+    try {
+        $created = $false
+        $mutex = [Threading.Mutex]::new($false, $mutexName, [ref]$created)
+        try {
+            $acquired = $mutex.WaitOne(0)
+        } catch [Threading.AbandonedMutexException] {
+            $acquired = $true
+        }
+        return (-not $acquired)
+    } catch [UnauthorizedAccessException] {
+        return $true
+    } catch {
+        return $false
+    } finally {
+        if ($acquired -and $null -ne $mutex) {
+            try { $mutex.ReleaseMutex() } catch {}
+        }
+        if ($null -ne $mutex) {
+            try { $mutex.Dispose() } catch {}
+        }
+    }
+}
+
+function Acquire-AgentRunnerMutex {
+    if ($null -ne $script:ActiveRunnerMutex) { return }
+    $mutexName = Get-LocalAutoRunnerMutexName
+    if ([string]::IsNullOrWhiteSpace($mutexName)) {
+        $fallbackId = ((Get-OrCreateRemoteInstallId) -replace '[^A-Za-z0-9-]', '')
+        if ([string]::IsNullOrWhiteSpace($fallbackId)) { return }
+        $mutexName = 'Global\SQLBackupAndFTPAutoRunner-' + $fallbackId
+    }
+    $created = $false
+    $mutex = [Threading.Mutex]::new($false, $mutexName, [ref]$created)
+    $acquired = $false
+    try {
+        try {
+            $acquired = $mutex.WaitOne(0)
+        } catch [Threading.AbandonedMutexException] {
+            $acquired = $true
+            Write-RemoteAgentLog 'Mutex global do AutoRunner recuperado após abandono anterior.' 'WARN'
+        }
+        if (-not $acquired) {
+            $ex = [InvalidOperationException]::new('Uma execução local do AutoRunner já está ativa neste servidor.')
+            $ex.Data['AgentCommandErrorCode'] = 'RUNNER_BUSY'
+            throw $ex
+        }
+        $script:ActiveRunnerMutex = $mutex
+    } catch {
+        if (-not $acquired -and $null -ne $mutex) {
+            try { $mutex.Dispose() } catch {}
+        }
+        throw
+    }
+}
+
+function Release-AgentRunnerMutexIfIdle($Running) {
+    if ($null -ne $Running -and $Running.Count -gt 0) { return }
+    if ($null -ne $script:ActiveRunnerMutex) {
+        try { $script:ActiveRunnerMutex.ReleaseMutex() } catch {}
+        try { $script:ActiveRunnerMutex.Dispose() } catch {}
+        $script:ActiveRunnerMutex = $null
+    }
+}
+
+function New-AgentCommandException([string]$Message, [string]$ErrorCode) {
+    $ex = [InvalidOperationException]::new($Message)
+    $ex.Data['AgentCommandErrorCode'] = $ErrorCode
+    return $ex
+}
+
+function Start-AgentJobExecution($Command, $Running) {
+    Import-RemoteAgentCore
+    $cmdObj = Get-AutoRunnerPropertyValue -InputObject $Command -Name 'payload'
+    $payload = Get-AutoRunnerPropertyValue -InputObject $cmdObj -Name 'payload'
+    $jobName = [string](Get-AutoRunnerPropertyValue -InputObject $payload -Name 'jobName' -Default '')
+    if (-not (Test-AgentJobNameValid $jobName)) {
+        throw (New-AgentCommandException 'Nome do job ausente ou inválido no comando.' 'INVALID_JOB_NAME')
+    }
+    $backupType = [string](Get-AutoRunnerPropertyValue -InputObject $payload -Name 'backupType' -Default 'Default')
     if ([string]::IsNullOrWhiteSpace($backupType)) { $backupType = 'Default' }
-    if ($backupType -notin @('Default', 'Full', 'FullCopy', 'Diff', 'TranLog', 'TranLogCopy')) { throw 'Tipo de backup inválido.' }
-    return Start-Job -ScriptBlock {
-        param($module, $cliPath, $name, $bt)
-        Import-Module $module -Force -DisableNameChecking
-        Invoke-SqlBakJobCli -CliPath $cliPath -JobName $name -BackupType $bt
-    } -ArgumentList (Get-RemoteAgentCoreModule), $cli, $jobName, $backupType
+    if ($backupType -notin @('Default', 'Full', 'FullCopy', 'Diff', 'TranLog', 'TranLogCopy')) {
+        throw (New-AgentCommandException 'Tipo de backup inválido.' 'INVALID_BACKUP_TYPE')
+    }
+
+    $inventory = Get-RemoteAgentInventory
+    if (-not $inventory.sqlBackup.present) {
+        throw (New-AgentCommandException 'SQLBackupAndFTP não encontrado.' 'SQLBACKUP_NOT_FOUND')
+    }
+
+    $matchedJob = @($inventory.jobs | Where-Object { [string]$_.name -ceq $jobName } | Select-Object -First 1)
+    if ($matchedJob.Count -eq 0) {
+        $matchedJob = @($inventory.jobs | Where-Object { [string]$_.name -ieq $jobName } | Select-Object -First 1)
+    }
+    if ($matchedJob.Count -eq 0) {
+        throw (New-AgentCommandException "Job '$jobName' não encontrado no inventário local." 'JOB_NOT_FOUND')
+    }
+    $canonicalJobName = [string]$matchedJob[0].name
+    if (-not (Test-AgentJobNameValid $canonicalJobName)) {
+        throw (New-AgentCommandException 'Nome do job descoberto contém caracteres inválidos.' 'INVALID_JOB_NAME')
+    }
+
+    foreach ($active in @($Running.Values)) {
+        if ([string]$active.JobName -ieq $canonicalJobName -and $active.Process -and -not $active.Process.HasExited) {
+            throw (New-AgentCommandException "O job '$canonicalJobName' já está em execução neste agente." 'JOB_ALREADY_RUNNING')
+        }
+    }
+
+    $cli = Join-Path ([string]$inventory.sqlBackup.installPath) 'SqlBak.Job.Cli.exe'
+    if (-not (Test-Path -LiteralPath $cli -PathType Leaf)) {
+        throw (New-AgentCommandException 'SqlBak.Job.Cli.exe não encontrado.' 'CLI_NOT_FOUND')
+    }
+    $cliSec = Test-AutoRunnerExecutionPathSecurity -ExecutablePath $cli
+    if (-not $cliSec.IsSafe) {
+        throw (New-AgentCommandException ('Execução recusada: caminho da CLI inseguro (' + ($cliSec.Issues -join '; ') + ').') 'CLI_SECURITY_ERROR')
+    }
+
+    Acquire-AgentRunnerMutex
+    $cliArgs = @('-runJob', '-jobName', $canonicalJobName)
+    if ($backupType -ne 'Default') { $cliArgs += @('-backupType', $backupType) }
+
+    $psi = [Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = $cli
+    $psi.Arguments = Join-AutoRunnerProcessArguments -Arguments $cliArgs
+    $psi.WorkingDirectory = Split-Path -Parent $cli
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+
+    $proc = [Diagnostics.Process]::new()
+    $proc.StartInfo = $psi
+    try {
+        if (-not $proc.Start()) {
+            throw (New-AgentCommandException 'Não foi possível iniciar SqlBak.Job.Cli.exe.' 'PROCESS_START_FAILED')
+        }
+        $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+        $stderrTask = $proc.StandardError.ReadToEndAsync()
+        return [pscustomobject]@{
+            Process = $proc
+            StdoutTask = $stdoutTask
+            StderrTask = $stderrTask
+            JobName = $canonicalJobName
+            Cancelled = $false
+        }
+    } catch {
+        try { $proc.Dispose() } catch {}
+        Release-AgentRunnerMutexIfIdle $Running
+        throw
+    }
+}
+
+function Stop-AgentProcessTree([System.Diagnostics.Process]$Process) {
+    if ($null -eq $Process -or $Process.HasExited) { return $false }
+    $procId = $Process.Id
+    if ($Process.HasExited) { return $false }
+
+    function Stop-ChildTree([int]$ParentId, [System.Collections.Generic.HashSet[int]]$Visited) {
+        if (-not $Visited.Add($ParentId)) { return }
+        $children = @(Get-CimInstance Win32_Process -Filter ("ParentProcessId = " + $ParentId) -ErrorAction SilentlyContinue)
+        foreach ($child in $children) {
+            $childId = [int]$child.ProcessId
+            Stop-ChildTree -ParentId $childId -Visited $Visited
+            try { Stop-Process -Id $childId -Force -ErrorAction SilentlyContinue } catch {}
+        }
+    }
+
+    $killed = $false
+    $taskkill = Join-Path $env:SystemRoot 'System32\taskkill.exe'
+    if (Test-Path -LiteralPath $taskkill -PathType Leaf) {
+        try {
+            & $taskkill /PID $procId /T /F 2>&1 | Out-Null
+            if ($LASTEXITCODE -eq 0) { $killed = $true }
+        } catch {}
+    }
+    if (-not $Process.HasExited) {
+        try { Stop-ChildTree -ParentId $procId -Visited ([System.Collections.Generic.HashSet[int]]::new()) } catch {}
+        try {
+            $Process.Kill()
+            $killed = $true
+        } catch {}
+    }
+    [void]$Process.WaitForExit(5000)
+    return $killed
+}
+
+function Complete-AgentProcessEntry([string]$CommandId, $Entry, $Socket, $Running) {
+    $proc = $Entry.Process
+    $exitCode = $null
+    $combinedOutput = ''
+    $errorText = $null
+    try {
+        try {
+            $tasks = @($Entry.StdoutTask, $Entry.StderrTask) | Where-Object { $null -ne $_ }
+            if ($tasks.Count -gt 0) {
+                [void][Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]$tasks, 5000)
+            }
+        } catch {}
+        $stdout = if ($Entry.StdoutTask -and $Entry.StdoutTask.IsCompleted -and -not $Entry.StdoutTask.IsFaulted) { [string]$Entry.StdoutTask.Result } else { '' }
+        $stderr = if ($Entry.StderrTask -and $Entry.StderrTask.IsCompleted -and -not $Entry.StderrTask.IsFaulted) { [string]$Entry.StderrTask.Result } else { '' }
+        $parts = @($stdout.TrimEnd(), $stderr.TrimEnd()) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+        $combinedOutput = ($parts -join "`n")
+        $exitCode = [int]$proc.ExitCode
+    } catch {
+        $errorText = $_.Exception.Message
+    } finally {
+        try { $proc.Dispose() } catch {}
+        [void]$Running.Remove($CommandId)
+        Release-AgentRunnerMutexIfIdle $Running
+    }
+
+    $status = 'failed'
+    if ([bool]$Entry.Cancelled) { $status = 'cancelled' }
+    elseif ($null -eq $errorText -and $null -ne $exitCode -and $exitCode -eq 0) { $status = 'succeeded' }
+
+    $completedUtc = [DateTime]::UtcNow
+    $durationSeconds = [math]::Round(($completedUtc - $Entry.StartedUtc).TotalSeconds, 2)
+    $rawSummary = if ($errorText) { $errorText } elseif (-not [string]::IsNullOrWhiteSpace($combinedOutput)) { $combinedOutput } else { $status }
+    $boundedSummary = Format-AgentUtf8Truncated -Text $rawSummary -MaxBytes $script:MaxSummaryBytes
+    $boundedCliOutput = Format-AgentCliOutputBounded -Text $combinedOutput -MaxBytes $script:MaxCliOutputBytes
+    $boundedErrorSummary = if ($status -eq 'succeeded') { $null } else {
+        $s = Format-AgentUtf8Truncated -Text $rawSummary -MaxBytes $script:MaxErrorSummaryChars
+        if ($s.Length -gt $script:MaxErrorSummaryChars) { $s.Substring(0, $script:MaxErrorSummaryChars) } else { $s }
+    }
+
+    $executionPayload = [ordered]@{
+        commandId = $CommandId
+        executionId = $Entry.ExecutionId
+        jobId = $Entry.JobId
+        status = $status
+        completedAt = $completedUtc.ToString('o')
+        durationSeconds = $durationSeconds
+        exitCode = $exitCode
+        summary = $boundedSummary
+        cliOutput = $boundedCliOutput
+    }
+    $completedPayload = [ordered]@{
+        commandId = $CommandId
+        status = $status
+        success = ($status -eq 'succeeded')
+        result = @{ executionId = $Entry.ExecutionId; exitCode = $exitCode }
+        errorCode = $(if ($status -eq 'succeeded') { $null } elseif ($status -eq 'cancelled') { 'COMMAND_CANCELLED' } else { 'SQLBAK_JOB_FAILED' })
+        errorSummary = $boundedErrorSummary
+    }
+    $extraEnvelope = if (-not [bool]$Entry.ExecutionStartedSent -and $Entry.ExecutionStartedPayload) {
+        @{ type = 'execution.started'; payload = $Entry.ExecutionStartedPayload }
+    } else { $null }
+
+    Save-CachedAgentCommand -CommandId $CommandId -Type 'executeJob' -CompletedPayload $completedPayload -ExecutionPayload $executionPayload -ExtraEnvelope $extraEnvelope -PendingDelivery $true
+    Write-RemoteAgentLog ("Execução concluída: commandId=$CommandId job='$($Entry.JobName)' status=$status exitCode=$exitCode duration=${durationSeconds}s") ($(if ($status -eq 'succeeded') { 'SUCCESS' } else { 'WARN' }))
+
+    if ($null -ne $Socket -and $Socket.State -eq [Net.WebSockets.WebSocketState]::Open) {
+        try {
+            if ($extraEnvelope) {
+                Send-AgentEnvelope $Socket (New-AgentEnvelope $extraEnvelope.type $extraEnvelope.payload $CommandId)
+            }
+            Send-AgentEnvelope $Socket (New-AgentEnvelope 'execution.completed' $executionPayload $CommandId)
+            Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.completed' $completedPayload $CommandId)
+            Set-CachedAgentCommandDelivered -CommandId $CommandId
+        } catch {
+            Write-RemoteAgentLog ("Falha ao enviar conclusão da execução ($CommandId); retida na fila de entrega: $($_.Exception.Message)") 'WARN'
+        }
+    }
 }
 
 function Complete-RunningAgentJobs($Socket, $Running) {
     foreach ($key in @($Running.Keys)) {
         $entry = $Running[$key]
-        if ($entry.Job.State -notin @('Completed', 'Failed', 'Stopped')) { continue }
-        $result = $null; $errorText = $null
-        try { $result = Receive-Job $entry.Job -ErrorAction Stop | Select-Object -Last 1 } catch { $errorText = $_.Exception.Message }
-        $status = 'failed'
-        if ($entry.Job.State -eq 'Completed' -and $result -and [int]$result.ExitCode -eq 0) { $status = 'succeeded' }
-        elseif ($entry.Job.State -eq 'Stopped') { $status = 'cancelled' }
-        $completed = Get-Date
-        $summary = if ($errorText) { $errorText } elseif ($result) { (@($result.Output) -join "`n") } else { $status }
-        $executionPayload = [ordered]@{
-            commandId = $key; executionId = $entry.ExecutionId; jobId = $entry.JobId; status = $status
-            completedAt = $completed.ToUniversalTime().ToString('o'); durationSeconds = [math]::Round(($completed - $entry.Started).TotalSeconds, 2)
-            exitCode = $(if ($result) { [int]$result.ExitCode } else { $null }); summary = $summary; cliOutput = $(if ($result) { @($result.Output) -join "`n" } else { '' })
-        }
-        $completedPayload = [ordered]@{
-            commandId = $key; status = $status; success = ($status -eq 'succeeded')
-            result = @{ executionId = $entry.ExecutionId; exitCode = $executionPayload.exitCode }
-            errorCode = $(if ($status -eq 'succeeded') { $null } elseif ($status -eq 'cancelled') { 'COMMAND_CANCELLED' } else { 'SQLBAK_JOB_FAILED' })
-            errorSummary = $(if ($status -eq 'succeeded') { $null } else { $summary })
-        }
-        Send-AgentEnvelope $Socket (New-AgentEnvelope 'execution.completed' $executionPayload $key)
-        Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.completed' $completedPayload $key)
-        Save-CachedAgentCommand -CommandId $key -Type 'executeJob' -CompletedPayload $completedPayload -ExecutionPayload $executionPayload
-        Remove-Job $entry.Job -Force -ErrorAction SilentlyContinue
-        $Running.Remove($key)
+        if ($null -eq $entry.Process -or -not $entry.Process.HasExited) { continue }
+        Complete-AgentProcessEntry -CommandId $key -Entry $entry -Socket $Socket -Running $Running
     }
 }
 
-function Process-AgentCommand($Socket, $Message, $Running) {
-    $cmd = $Message.payload; $commandId = [string]$cmd.commandId
+function Start-AgentBackgroundTask {
+    param(
+        [Parameter(Mandatory = $true)][string]$CommandId,
+        [Parameter(Mandatory = $true)][string]$TaskType,
+        [Parameter(Mandatory = $true)][scriptblock]$ScriptBlock,
+        [hashtable]$Parameters = @{}
+    )
+    $runspace = [RunspaceFactory]::CreateRunspace()
+    $ps = $null
+    try {
+        $runspace.Open()
+        $ps = [PowerShell]::Create()
+        $ps.Runspace = $runspace
+        [void]$ps.AddScript($ScriptBlock)
+        foreach ($entry in $Parameters.GetEnumerator()) {
+            [void]$ps.AddParameter($entry.Key, $entry.Value)
+        }
+        $asyncResult = $ps.BeginInvoke()
+        return [pscustomobject]@{
+            CommandId = $CommandId
+            TaskType = $TaskType
+            PowerShell = $ps
+            Runspace = $runspace
+            AsyncResult = $asyncResult
+            StartedUtc = [DateTime]::UtcNow
+        }
+    } catch {
+        if ($ps) { try { $ps.Dispose() } catch {} }
+        if ($runspace) { try { $runspace.Dispose() } catch {} }
+        throw
+    }
+}
+
+function Start-AsyncInventoryTask([string]$CommandId) {
+    $modulePath = Join-Path $PSScriptRoot 'AutoRunner.RemoteAgent.psm1'
+    $corePath = Get-RemoteAgentCoreModule
+    return Start-AgentBackgroundTask -CommandId $CommandId -TaskType 'refreshInventory' -Parameters @{
+        ModulePath = $modulePath
+        CorePath = $corePath
+    } -ScriptBlock {
+        param([string]$ModulePath, [string]$CorePath)
+        Set-StrictMode -Version 2.0
+        $ErrorActionPreference = 'Stop'
+        Import-Module $CorePath -Force -DisableNameChecking
+        Import-Module $ModulePath -Force -DisableNameChecking
+        return (Get-RemoteAgentInventory)
+    }
+}
+
+function Start-AsyncDiagnosticsTask([string]$CommandId) {
+    $modulePath = Join-Path $PSScriptRoot 'AutoRunner.RemoteAgent.psm1'
+    $corePath = Get-RemoteAgentCoreModule
+    $diagRoot = Get-RemoteAgentDiagnosticsRoot -Create
+    return Start-AgentBackgroundTask -CommandId $CommandId -TaskType 'collectDiagnostics' -Parameters @{
+        ModulePath = $modulePath
+        CorePath = $corePath
+        DiagRoot = $diagRoot
+    } -ScriptBlock {
+        param([string]$ModulePath, [string]$CorePath, [string]$DiagRoot)
+        Set-StrictMode -Version 2.0
+        $ErrorActionPreference = 'Stop'
+        Import-Module $CorePath -Force -DisableNameChecking
+        Import-Module $ModulePath -Force -DisableNameChecking
+        Assert-RemoteAgentSafePath -Path $DiagRoot
+        $cutoff = [DateTime]::UtcNow.AddDays(-1)
+        Get-ChildItem -LiteralPath $DiagRoot -File -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTimeUtc -lt $cutoff } |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+        $diag = Export-AutoRunnerDiagnostics -DestinationDirectory $DiagRoot
+        try {
+            Assert-RemoteAgentSafePath -Path $diag
+            $fileItem = Get-Item -LiteralPath $diag -Force -ErrorAction Stop
+            $sha256 = Get-AutoRunnerFileHash -Path $diag
+            return [ordered]@{
+                path = [IO.Path]::GetFileName($diag)
+                size = [int64]$fileItem.Length
+                sha256 = $sha256
+                cleanedUp = $true
+                note = 'Diagnóstico processado em diretório isolado e removido após envio do resumo ao Control Plane.'
+            }
+        } finally {
+            Remove-Item -LiteralPath $diag -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function Get-AgentCryptoRandomInt {
+    param([Parameter(Mandatory = $true)][int]$MinInclusive, [Parameter(Mandatory = $true)][int]$MaxExclusive)
+    if ($MaxExclusive -le $MinInclusive) { return $MinInclusive }
+    if (Get-Command Get-AutoRunnerCryptoRandomInt -ErrorAction SilentlyContinue) {
+        return (Get-AutoRunnerCryptoRandomInt -MinInclusive $MinInclusive -MaxExclusive $MaxExclusive)
+    }
+    $range = [uint64]($MaxExclusive - $MinInclusive)
+    $rng = [Security.Cryptography.RNGCryptoServiceProvider]::new()
+    try {
+        $bytes = New-Object byte[] 8
+        $limit = [uint64]::MaxValue - ([uint64]::MaxValue % $range)
+        while ($true) {
+            $rng.GetBytes($bytes)
+            $val = [BitConverter]::ToUInt64($bytes, 0)
+            if ($val -lt $limit) {
+                return ($MinInclusive + [int]($val % $range))
+            }
+        }
+    } finally {
+        $rng.Dispose()
+    }
+}
+
+function Read-AgentUpdateState {
+    $path = Get-RemoteAgentUpdateStatePath
+    Assert-RemoteAgentSafePath -Path $path
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
+    try { return (Read-AutoRunnerJson -Path $path -AllowMissing) } catch { return $null }
+}
+
+function Save-AgentUpdateState($State) {
+    [void](Get-RemoteAgentRoot -Create)
+    $path = Get-RemoteAgentUpdateStatePath
+    Assert-RemoteAgentSafePath -Path $path
+    Write-AutoRunnerJsonAtomic -InputObject $State -Path $path -Depth 8
+    if (Test-AutoRunnerAdministrator) { Protect-RemoteAgentFileSystemAcl -Path $path }
+}
+
+function Test-AgentReleaseDescriptorAssets($ReleaseObject, [string]$Tag, [string]$Repo) {
+    $label = $Tag.Trim()
+    if ($label.StartsWith('v', [StringComparison]::OrdinalIgnoreCase)) { $label = $label.Substring(1) }
+    $setupName = 'SQLBackupAndFTP-AutoRunner-Setup-v' + $label + '.exe'
+    $assets = @(Get-AutoRunnerPropertyValue -InputObject $ReleaseObject -Name 'assets' -Default @())
+    $setupAsset = $assets | Where-Object { [string](Get-AutoRunnerPropertyValue -InputObject $_ -Name 'name' -Default '') -ieq $setupName } | Select-Object -First 1
+    $sumAsset = $assets | Where-Object { [string](Get-AutoRunnerPropertyValue -InputObject $_ -Name 'name' -Default '') -ieq 'SHA256SUMS.txt' } | Select-Object -First 1
+    if (-not $setupAsset -or -not $sumAsset) { return $null }
+    $setupUrl = [string](Get-AutoRunnerPropertyValue -InputObject $setupAsset -Name 'browser_download_url' -Default '')
+    $sumUrl = [string](Get-AutoRunnerPropertyValue -InputObject $sumAsset -Name 'browser_download_url' -Default '')
+    foreach ($url in @($setupUrl, $sumUrl)) {
+        try {
+            $uri = [Uri]$url
+            if ($uri.Scheme -ne 'https' -or $uri.Host -ine 'github.com' -or -not $uri.AbsolutePath.StartsWith('/' + $Repo + '/releases/download/', [StringComparison]::OrdinalIgnoreCase)) {
+                return $null
+            }
+        } catch { return $null }
+    }
+    return [pscustomobject]@{ SetupName = $setupName; SetupUrl = $setupUrl; SumUrl = $sumUrl }
+}
+
+function Test-AgentReleaseAssetReachable {
+    param(
+        [Parameter(Mandatory = $true)][string]$Uri,
+        [Parameter(Mandatory = $true)][string]$UserAgent,
+        [int]$TimeoutSeconds = 10
+    )
+    $req = [Net.HttpWebRequest]::Create($Uri)
+    $req.Method = 'HEAD'
+    $req.AllowAutoRedirect = $false
+    $req.UserAgent = $UserAgent
+    $req.Timeout = $TimeoutSeconds * 1000
+    $req.ReadWriteTimeout = $TimeoutSeconds * 1000
+    $resp = $null
+    try {
+        $resp = [Net.HttpWebResponse]$req.GetResponse()
+        $code = [int]$resp.StatusCode
+        if ($code -eq 200) { return $true }
+        if ($code -in @(301, 302, 303, 307, 308)) {
+            $loc = [string]$resp.Headers['Location']
+            if ($loc) {
+                $targetUri = [Uri]::new([Uri]$Uri, $loc)
+                return ($targetUri.Scheme -eq 'https')
+            }
+        }
+        return $false
+    } catch {
+        return $false
+    } finally {
+        if ($resp) { try { $resp.Dispose() } catch {} }
+    }
+}
+
+function Find-AgentGitHubUpdateByRedirect {
+    param(
+        [Parameter(Mandatory = $true)][string]$Repo,
+        [Parameter(Mandatory = $true)]$CurrentDescriptor,
+        [Parameter(Mandatory = $true)][string]$UserAgent,
+        [int]$TimeoutSeconds = 10
+    )
+    $latestWebUri = 'https://github.com/' + $Repo + '/releases/latest'
+    $req = [Net.HttpWebRequest]::Create($latestWebUri)
+    $req.Method = 'HEAD'
+    $req.AllowAutoRedirect = $false
+    $req.UserAgent = $UserAgent
+    $req.Timeout = $TimeoutSeconds * 1000
+    $req.ReadWriteTimeout = $TimeoutSeconds * 1000
+    $resp = $null
+    try {
+        $resp = [Net.HttpWebResponse]$req.GetResponse()
+        $code = [int]$resp.StatusCode
+        if ($code -notin @(301, 302, 303, 307, 308)) { return $null }
+        $loc = [string]$resp.Headers['Location']
+        if ([string]::IsNullOrWhiteSpace($loc)) { return $null }
+        $resolved = [Uri]::new([Uri]$latestWebUri, $loc)
+        if ($resolved.Scheme -ne 'https' -or $resolved.Host -ine 'github.com') { return $null }
+        $prefix = '/' + $Repo + '/releases/tag/'
+        if (-not $resolved.AbsolutePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { return $null }
+        $tag = [Uri]::UnescapeDataString($resolved.AbsolutePath.Substring($prefix.Length)).Trim('/')
+        if ($tag -notmatch '^v?\d+\.\d+\.\d+$') { return $null }
+        $descriptor = ConvertTo-AutoRunnerReleaseDescriptor -Tag $tag
+        if (-not $descriptor -or $descriptor.Channel -ne 'Stable') { return $null }
+        if ((Compare-AutoRunnerReleaseDescriptor -Left $descriptor -Right $CurrentDescriptor) -le 0) { return $null }
+        $label = $tag.Trim()
+        if ($label.StartsWith('v', [StringComparison]::OrdinalIgnoreCase)) { $label = $label.Substring(1) }
+        $setupUrl = 'https://github.com/' + $Repo + '/releases/download/' + [Uri]::EscapeDataString($tag) + '/SQLBackupAndFTP-AutoRunner-Setup-v' + $label + '.exe'
+        $sumUrl = 'https://github.com/' + $Repo + '/releases/download/' + [Uri]::EscapeDataString($tag) + '/SHA256SUMS.txt'
+        if (-not (Test-AgentReleaseAssetReachable -Uri $sumUrl -UserAgent $UserAgent -TimeoutSeconds $TimeoutSeconds)) { return $null }
+        if (-not (Test-AgentReleaseAssetReachable -Uri $setupUrl -UserAgent $UserAgent -TimeoutSeconds $TimeoutSeconds)) { return $null }
+        return [pscustomobject]@{
+            IsUpdateAvailable = $true
+            Tag = $tag
+            Version = $descriptor.Version.ToString(3)
+            Descriptor = $descriptor
+        }
+    } catch {
+        return $null
+    } finally {
+        if ($resp) { try { $resp.Dispose() } catch {} }
+    }
+}
+
+function Find-AgentGitHubUpdate {
+    param([int]$TimeoutSeconds = 10)
+    Import-RemoteAgentCore
+    $repo = Get-AutoRunnerRepository
+    $current = Get-AutoRunnerCurrentReleaseDescriptor
+    $userAgent = 'SQLBackupAndFTP-AutoRunner-Agent/' + (Get-AutoRunnerVersion)
+    $headers = @{
+        'User-Agent' = $userAgent
+        'Accept' = 'application/vnd.github+json'
+    }
+    $state = $null
+    try { $state = Read-AgentUpdateState } catch {}
+    $etag = [string](Get-AutoRunnerPropertyValue -InputObject $state -Name 'etag' -Default '')
+
+    $selected = $null
+    $notModified = $false
+    $newEtag = $etag
+    $releasesUri = 'https://api.github.com/repos/' + $repo + '/releases?per_page=20'
+    $reqHeaders = @{} + $headers
+    if (-not [string]::IsNullOrWhiteSpace($etag)) { $reqHeaders['If-None-Match'] = $etag }
+
+    $usedConditional = $false
+    try {
+        $resp = Invoke-WebRequest -Uri $releasesUri -Headers $reqHeaders -Method Get -UseBasicParsing -TimeoutSec $TimeoutSeconds -ErrorAction Stop
+        $usedConditional = $true
+        $respEtag = $resp.Headers['ETag']
+        if ($respEtag) { $newEtag = ([string](@($respEtag) | Select-Object -First 1)).Trim() }
+        $releases = @($resp.Content | ConvertFrom-Json -ErrorAction Stop)
+        foreach ($release in $releases) {
+            if ([bool](Get-AutoRunnerPropertyValue -InputObject $release -Name 'draft' -Default $false)) { continue }
+            if ([bool](Get-AutoRunnerPropertyValue -InputObject $release -Name 'prerelease' -Default $false)) { continue }
+            $tag = [string](Get-AutoRunnerPropertyValue -InputObject $release -Name 'tag_name' -Default '')
+            $descriptor = ConvertTo-AutoRunnerReleaseDescriptor -Tag $tag
+            if (-not $descriptor -or $descriptor.Channel -ne 'Stable') { continue }
+            if ((Compare-AutoRunnerReleaseDescriptor -Left $descriptor -Right $current) -le 0) { continue }
+            $assetCheck = Test-AgentReleaseDescriptorAssets -ReleaseObject $release -Tag $tag -Repo $repo
+            if (-not $assetCheck) { continue }
+            if ($null -eq $selected -or (Compare-AutoRunnerReleaseDescriptor -Left $descriptor -Right $selected.Descriptor) -gt 0) {
+                $selected = [pscustomobject]@{
+                    IsUpdateAvailable = $true
+                    Tag = $tag
+                    Version = $descriptor.Version.ToString(3)
+                    Descriptor = $descriptor
+                }
+            }
+        }
+    } catch {
+        $response = Get-AutoRunnerPropertyValue -InputObject $_.Exception -Name 'Response'
+        $statusCode = if ($response) { [int]$response.StatusCode } else { 0 }
+        if ($statusCode -eq 304) {
+            $notModified = $true
+            $usedConditional = $true
+        }
+    }
+
+    if (-not $usedConditional -and -not $notModified) {
+        $selected = Find-AgentGitHubUpdateByRedirect -Repo $repo -CurrentDescriptor $current -UserAgent $userAgent -TimeoutSeconds $TimeoutSeconds
+    }
+
+    if ($null -eq $selected -and -not $usedConditional -and -not $notModified) {
+        try {
+            $latestUri = 'https://api.github.com/repos/' + $repo + '/releases/latest'
+            $latest = Invoke-RestMethod -Uri $latestUri -Headers $headers -Method Get -TimeoutSec $TimeoutSeconds -ErrorAction Stop
+            if ($latest -and -not [bool](Get-AutoRunnerPropertyValue -InputObject $latest -Name 'draft' -Default $false) -and -not [bool](Get-AutoRunnerPropertyValue -InputObject $latest -Name 'prerelease' -Default $false)) {
+                $tag = [string](Get-AutoRunnerPropertyValue -InputObject $latest -Name 'tag_name' -Default '')
+                $descriptor = ConvertTo-AutoRunnerReleaseDescriptor -Tag $tag
+                if ($descriptor -and $descriptor.Channel -eq 'Stable' -and (Compare-AutoRunnerReleaseDescriptor -Left $descriptor -Right $current) -gt 0) {
+                    if (Test-AgentReleaseDescriptorAssets -ReleaseObject $latest -Tag $tag -Repo $repo) {
+                        $selected = [pscustomobject]@{
+                            IsUpdateAvailable = $true
+                            Tag = $tag
+                            Version = $descriptor.Version.ToString(3)
+                            Descriptor = $descriptor
+                        }
+                    }
+                }
+            }
+        } catch {}
+    }
+
+    try {
+        $cachedTag = if ($notModified) { [string](Get-AutoRunnerPropertyValue -InputObject $state -Name 'latestStableTag' -Default '') } elseif ($selected) { $selected.Tag } else { '' }
+        Save-AgentUpdateState ([ordered]@{
+            etag = $newEtag
+            lastCheckedUtc = ([DateTime]::UtcNow.ToString('o'))
+            latestStableTag = $cachedTag
+        })
+        if ($notModified -and -not [string]::IsNullOrWhiteSpace($cachedTag)) {
+            $desc = ConvertTo-AutoRunnerReleaseDescriptor -Tag $cachedTag
+            if ($desc -and $desc.Channel -eq 'Stable' -and (Compare-AutoRunnerReleaseDescriptor -Left $desc -Right $current) -gt 0) {
+                $selected = [pscustomobject]@{
+                    IsUpdateAvailable = $true
+                    Tag = $cachedTag
+                    Version = $desc.Version.ToString(3)
+                    Descriptor = $desc
+                }
+            }
+        }
+    } catch {}
+
+    if ($selected) { return $selected }
+    return [pscustomobject]@{ IsUpdateAvailable = $false; Tag = ''; Version = (Get-AutoRunnerVersion) }
+}
+
+function Test-AgentReleaseTagStrict([Parameter(Mandatory = $true)][string]$Tag) {
+    Import-RemoteAgentCore
+    $trimmed = $Tag.Trim()
+    if ($trimmed -notmatch '^v?\d+\.\d+\.\d+$') {
+        throw (New-AgentCommandException 'Tag de atualização inválida; somente releases estáveis semver são aceitas.' 'INVALID_UPDATE_TAG')
+    }
+    $descriptor = ConvertTo-AutoRunnerReleaseDescriptor -Tag $trimmed
+    if (-not $descriptor -or $descriptor.Channel -ne 'Stable') {
+        throw (New-AgentCommandException 'Tag de atualização inválida.' 'INVALID_UPDATE_TAG')
+    }
+    $current = Get-AutoRunnerCurrentReleaseDescriptor
+    if ((Compare-AutoRunnerReleaseDescriptor -Left $descriptor -Right $current) -le 0) {
+        throw (New-AgentCommandException "A versão solicitada ($($descriptor.Display)) não é mais nova que a instalada ($($current.Display))." 'UPDATE_NOT_NEWER')
+    }
+    $repo = Get-AutoRunnerRepository
+    $escaped = [Uri]::EscapeDataString($trimmed)
+    $uri = 'https://api.github.com/repos/' + $repo + '/releases/tags/' + $escaped
+    $headers = @{
+        'User-Agent' = ('SQLBackupAndFTP-AutoRunner-Agent/' + (Get-AutoRunnerVersion))
+        'Accept' = 'application/vnd.github+json'
+    }
+    $release = $null
+    try {
+        $release = Invoke-RestMethod -Uri $uri -Headers $headers -Method Get -TimeoutSec 12 -ErrorAction Stop
+    } catch {
+        throw (New-AgentCommandException "Release '$trimmed' não confirmada no GitHub Releases." 'RELEASE_NOT_FOUND')
+    }
+    if (-not $release -or [bool](Get-AutoRunnerPropertyValue -InputObject $release -Name 'draft' -Default $false) -or [bool](Get-AutoRunnerPropertyValue -InputObject $release -Name 'prerelease' -Default $false)) {
+        throw (New-AgentCommandException 'Release solicitada é rascunho ou pré-lançamento.' 'RELEASE_NOT_STABLE')
+    }
+    $canonicalTag = [string](Get-AutoRunnerPropertyValue -InputObject $release -Name 'tag_name' -Default '')
+    if ($canonicalTag -ine $trimmed) {
+        throw (New-AgentCommandException 'Tag retornada pelo GitHub diverge da solicitada.' 'RELEASE_TAG_MISMATCH')
+    }
+    if (-not (Test-AgentReleaseDescriptorAssets -ReleaseObject $release -Tag $canonicalTag -Repo $repo)) {
+        throw (New-AgentCommandException 'Release não contém os assets oficiais esperados no GitHub.' 'RELEASE_ASSETS_INVALID')
+    }
+    return [pscustomobject]@{
+        Tag = $canonicalTag
+        Version = $descriptor.Version.ToString(3)
+    }
+}
+
+function Start-AgentDetachedSelfUpdate {
+    param(
+        [Parameter(Mandatory = $true)][string]$Tag,
+        [string]$InitiatedBy = 'auto',
+        $Socket = $null,
+        [string]$CorrelationId = $null
+    )
+    Import-RemoteAgentCore
+    $appRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+    $updater = Join-Path $appRoot 'scripts\Update-AutoRunner.ps1'
+    if (-not (Test-Path -LiteralPath $updater -PathType Leaf)) {
+        throw (New-AgentCommandException "Update-AutoRunner.ps1 não encontrado: $updater" 'UPDATER_NOT_FOUND')
+    }
+    $sec = Test-AutoRunnerExecutionPathSecurity -ExecutablePath $updater
+    if (-not $sec.IsSafe) {
+        throw (New-AgentCommandException ('Update-AutoRunner.ps1 em caminho inseguro: ' + ($sec.Issues -join '; ')) 'UPDATER_SECURITY_ERROR')
+    }
+
+    $updaterArgs = @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', $updater, '-Tag', $Tag)
+    $updaterCmd = Get-Command -Name $updater -ErrorAction SilentlyContinue
+    # Update-AutoRunner.ps1 is an advanced script: an undeclared switch aborts it with NamedParameterNotFound.
+    $updaterParams = if ($null -ne $updaterCmd) { $updaterCmd.Parameters } else { @{} }
+    foreach ($switchName in @('Silent', 'AutoApply', 'RelaunchGuiIfRunning')) {
+        if ($updaterParams.ContainsKey($switchName)) { $updaterArgs += ('-' + $switchName) }
+    }
+    if (-not $updaterParams.ContainsKey('Silent') -and $updaterParams.ContainsKey('NoLaunchAfterUpdate')) {
+        $updaterArgs += @('-NoLaunchAfterUpdate')
+    }
+
+    $powershell = Get-AutoRunnerWindowsPowerShellPath
+    $argLine = Join-AutoRunnerProcessArguments -Arguments $updaterArgs
+    $system32 = Join-Path $env:SystemRoot 'System32'
+    Ensure-AutoRunnerTaskFolder -TaskPath $script:AgentTaskPath
+    $action = New-ScheduledTaskAction -Execute $powershell -Argument $argLine -WorkingDirectory $system32
+    $trigger = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddSeconds(3))
+    $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+    $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 30)
+    Register-ScheduledTask -TaskName $script:AgentUpdateTaskName -TaskPath $script:AgentTaskPath -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+
+    if ($null -ne $Socket -and $Socket.State -eq [Net.WebSockets.WebSocketState]::Open) {
+        try {
+            $updatingPayload = [ordered]@{
+                currentVersion = (Get-AutoRunnerDisplayVersion).Replace(' ', '-')
+                targetTag = $Tag
+                channel = Get-AutoRunnerReleaseChannel
+                initiatedBy = $InitiatedBy
+            }
+            Send-AgentEnvelope $Socket (New-AgentEnvelope 'agent.updating' $updatingPayload $CorrelationId)
+        } catch {}
+    }
+
+    Start-ScheduledTask -TaskName $script:AgentUpdateTaskName -TaskPath $script:AgentTaskPath -ErrorAction Stop
+    Write-RemoteAgentLog "Auto-atualização iniciada para tag '$Tag' (origem=$InitiatedBy)." 'INFO'
+}
+
+function Start-AsyncUpdateCheckTask {
+    $modulePath = Join-Path $PSScriptRoot 'AutoRunner.RemoteAgent.psm1'
+    $corePath = Get-RemoteAgentCoreModule
+    return Start-AgentBackgroundTask -CommandId ('__autoupdate_' + [Guid]::NewGuid().ToString('N')) -TaskType 'autoUpdateCheck' -Parameters @{
+        ModulePath = $modulePath
+        CorePath = $corePath
+    } -ScriptBlock {
+        param([string]$ModulePath, [string]$CorePath)
+        Set-StrictMode -Version 2.0
+        $ErrorActionPreference = 'Stop'
+        Import-Module $CorePath -Force -DisableNameChecking
+        Import-Module $ModulePath -Force -DisableNameChecking
+        return (Find-AgentGitHubUpdate -TimeoutSeconds 10)
+    }
+}
+
+function Complete-AgentBackgroundTasks {
+    param($Socket, $BackgroundTasks, $Running, [ref]$PendingUpdateTag)
+    foreach ($key in @($BackgroundTasks.Keys)) {
+        $task = $BackgroundTasks[$key]
+        if (-not $task.AsyncResult.IsCompleted) { continue }
+        $result = $null
+        $errMsg = $null
+        try {
+            $output = $task.PowerShell.EndInvoke($task.AsyncResult)
+            if ($task.PowerShell.Streams.Error.Count -gt 0 -and -not $output) {
+                $errMsg = [string]$task.PowerShell.Streams.Error[0].Exception.Message
+            } else {
+                $result = @($output) | Select-Object -Last 1
+            }
+        } catch {
+            $errMsg = $_.Exception.Message
+        } finally {
+            try { $task.PowerShell.Dispose() } catch {}
+            try { $task.Runspace.Dispose() } catch {}
+            [void]$BackgroundTasks.Remove($key)
+        }
+
+        switch ($task.TaskType) {
+            'initialInventory' {
+                if ($errMsg) {
+                    Write-RemoteAgentLog ("Falha na coleta assíncrona inicial de inventário: $errMsg") 'WARN'
+                } elseif ($result -and $null -ne $Socket -and $Socket.State -eq [Net.WebSockets.WebSocketState]::Open) {
+                    try { Send-AgentEnvelope $Socket (New-AgentEnvelope 'inventory.snapshot' $result) } catch {}
+                }
+            }
+            'refreshInventory' {
+                if ($errMsg) {
+                    $errSummary = Format-AgentUtf8Truncated -Text $errMsg -MaxBytes $script:MaxErrorSummaryChars
+                    $done = [ordered]@{ commandId = $key; status = 'failed'; success = $false; errorCode = 'INVENTORY_ERROR'; errorSummary = $errSummary }
+                    Save-CachedAgentCommand -CommandId $key -Type 'refreshInventory' -CompletedPayload $done -PendingDelivery $true
+                    if ($null -ne $Socket -and $Socket.State -eq [Net.WebSockets.WebSocketState]::Open) {
+                        try {
+                            Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.completed' $done $key)
+                            Set-CachedAgentCommandDelivered -CommandId $key
+                        } catch {}
+                    }
+                } else {
+                    $done = [ordered]@{ commandId = $key; status = 'succeeded'; success = $true; result = @{ refreshed = $true } }
+                    $extra = @{ type = 'inventory.snapshot'; payload = $result }
+                    Save-CachedAgentCommand -CommandId $key -Type 'refreshInventory' -CompletedPayload $done -ExtraEnvelope $extra -PendingDelivery $true
+                    if ($null -ne $Socket -and $Socket.State -eq [Net.WebSockets.WebSocketState]::Open) {
+                        try {
+                            Send-AgentEnvelope $Socket (New-AgentEnvelope 'inventory.snapshot' $result $key)
+                            Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.completed' $done $key)
+                            Set-CachedAgentCommandDelivered -CommandId $key
+                        } catch {}
+                    }
+                }
+            }
+            'collectDiagnostics' {
+                if ($errMsg) {
+                    $errSummary = Format-AgentUtf8Truncated -Text $errMsg -MaxBytes $script:MaxErrorSummaryChars
+                    $done = [ordered]@{ commandId = $key; status = 'failed'; success = $false; errorCode = 'DIAGNOSTICS_ERROR'; errorSummary = $errSummary }
+                    Save-CachedAgentCommand -CommandId $key -Type 'collectDiagnostics' -CompletedPayload $done -PendingDelivery $true
+                    if ($null -ne $Socket -and $Socket.State -eq [Net.WebSockets.WebSocketState]::Open) {
+                        try {
+                            Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.completed' $done $key)
+                            Set-CachedAgentCommandDelivered -CommandId $key
+                        } catch {}
+                    }
+                } else {
+                    $diagPayload = @{ commandId = $key; summary = $result; payload = @{} }
+                    $done = [ordered]@{ commandId = $key; status = 'succeeded'; success = $true; result = $result }
+                    $extra = @{ type = 'diagnostic.completed'; payload = $diagPayload }
+                    Save-CachedAgentCommand -CommandId $key -Type 'collectDiagnostics' -CompletedPayload $done -ExtraEnvelope $extra -PendingDelivery $true
+                    if ($null -ne $Socket -and $Socket.State -eq [Net.WebSockets.WebSocketState]::Open) {
+                        try {
+                            Send-AgentEnvelope $Socket (New-AgentEnvelope 'diagnostic.completed' $diagPayload $key)
+                            Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.completed' $done $key)
+                            Set-CachedAgentCommandDelivered -CommandId $key
+                        } catch {}
+                    }
+                }
+            }
+            'autoUpdateCheck' {
+                if ($errMsg) {
+                    Write-RemoteAgentLog ("Verificação automática de atualização falhou: $errMsg") 'WARN'
+                } elseif ($result -and [bool](Get-AutoRunnerPropertyValue -InputObject $result -Name 'IsUpdateAvailable' -Default $false)) {
+                    $PendingUpdateTag.Value = [string]$result.Tag
+                    Write-RemoteAgentLog ("Nova versão estável detectada no GitHub: $($PendingUpdateTag.Value).") 'INFO'
+                }
+            }
+        }
+    }
+}
+
+function Process-AgentCommand($Socket, $Message, $Running, $BackgroundTasks) {
+    $cmd = Get-AutoRunnerPropertyValue -InputObject $Message -Name 'payload'
+    $commandId = [string](Get-AutoRunnerPropertyValue -InputObject $cmd -Name 'commandId' -Default '')
     if ([string]::IsNullOrWhiteSpace($commandId)) { return }
-    if ($Running.ContainsKey($commandId)) {
+    if ($Running.ContainsKey($commandId) -or $BackgroundTasks.ContainsKey($commandId)) {
         Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.accepted' @{ commandId = $commandId } $commandId)
         Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.progress' @{ commandId = $commandId; progress = $null; state = 'running' } $commandId)
         return
     }
     $cached = Get-CachedAgentCommand $commandId
     if ($cached) { [void](Replay-CachedAgentCommand $Socket $cached); return }
+
+    $cmdType = [string](Get-AutoRunnerPropertyValue -InputObject $Message -Name 'type' -Default '')
     try {
-        switch ([string]$Message.type) {
+        switch ($cmdType) {
             'command.executeJob' {
                 Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.accepted' @{ commandId = $commandId } $commandId)
                 $execId = [Guid]::NewGuid().ToString()
-                Send-AgentEnvelope $Socket (New-AgentEnvelope 'execution.started' @{ commandId = $commandId; executionId = $execId; jobId = $cmd.jobId; backupType = $cmd.payload.backupType; startedAt = (Get-Date).ToUniversalTime().ToString('o') } $commandId)
-                $job = Start-AgentJobExecution $Message
-                $Running[$commandId] = [pscustomobject]@{ Job = $job; ExecutionId = $execId; JobId = $cmd.jobId; Started = Get-Date }
+                $startedInfo = Start-AgentJobExecution -Command $Message -Running $Running
+                $startedUtc = [DateTime]::UtcNow
+                $cmdPayload = Get-AutoRunnerPropertyValue -InputObject $cmd -Name 'payload'
+                $cmdJobId = Get-AutoRunnerPropertyValue -InputObject $cmd -Name 'jobId' -Default $null
+                $backupType = [string](Get-AutoRunnerPropertyValue -InputObject $cmdPayload -Name 'backupType' -Default 'Default')
+                if ([string]::IsNullOrWhiteSpace($backupType)) { $backupType = 'Default' }
+                $startedPayload = @{
+                    commandId = $commandId
+                    executionId = $execId
+                    jobId = $cmdJobId
+                    backupType = $backupType
+                    startedAt = $startedUtc.ToString('o')
+                }
+                $entry = [pscustomobject]@{
+                    Process = $startedInfo.Process
+                    StdoutTask = $startedInfo.StdoutTask
+                    StderrTask = $startedInfo.StderrTask
+                    JobName = $startedInfo.JobName
+                    Cancelled = $false
+                    ExecutionId = $execId
+                    JobId = $cmdJobId
+                    StartedUtc = $startedUtc
+                    ExecutionStartedSent = $false
+                    ExecutionStartedPayload = $startedPayload
+                }
+                $Running[$commandId] = $entry
+                Write-RemoteAgentLog ("Execução iniciada: commandId=$commandId job='$($entry.JobName)' backupType=$backupType") 'INFO'
+                try {
+                    Send-AgentEnvelope $Socket (New-AgentEnvelope 'execution.started' $startedPayload $commandId)
+                    $entry.ExecutionStartedSent = $true
+                } catch {
+                    Write-RemoteAgentLog ("Falha ao enviar execution.started ($commandId): $($_.Exception.Message)") 'WARN'
+                }
             }
             'command.refreshInventory' {
                 Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.accepted' @{ commandId = $commandId } $commandId)
-                Send-AgentEnvelope $Socket (New-AgentEnvelope 'inventory.snapshot' (Get-RemoteAgentInventory) $commandId)
-                $done = [ordered]@{ commandId = $commandId; status = 'succeeded'; success = $true; result = @{ refreshed = $true } }
-                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.completed' $done $commandId)
-                Save-CachedAgentCommand $commandId 'refreshInventory' $done
+                $BackgroundTasks[$commandId] = Start-AsyncInventoryTask -CommandId $commandId
             }
             'command.collectDiagnostics' {
                 Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.accepted' @{ commandId = $commandId } $commandId)
-                $diag = Export-AutoRunnerDiagnostics -DestinationDirectory (Get-RemoteAgentRoot -Create)
-                $summary = @{ path = [IO.Path]::GetFileName($diag); size = (Get-Item $diag).Length; note = 'Arquivo permanece local nesta RC; resumo enviado ao Control Plane.' }
-                Send-AgentEnvelope $Socket (New-AgentEnvelope 'diagnostic.completed' @{ commandId = $commandId; summary = $summary; payload = @{} } $commandId)
-                $done = [ordered]@{ commandId = $commandId; status = 'succeeded'; success = $true; result = $summary }
-                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.completed' $done $commandId)
-                Save-CachedAgentCommand $commandId 'collectDiagnostics' $done
+                $BackgroundTasks[$commandId] = Start-AsyncDiagnosticsTask -CommandId $commandId
             }
             'command.cancel' {
-                $target = [string]$cmd.payload.targetCommandId
+                $cmdPayload = Get-AutoRunnerPropertyValue -InputObject $cmd -Name 'payload'
+                $target = [string](Get-AutoRunnerPropertyValue -InputObject $cmdPayload -Name 'targetCommandId' -Default '')
                 if ($Running.ContainsKey($target)) {
-                    Stop-Job $Running[$target].Job -ErrorAction SilentlyContinue
-                    $done = [ordered]@{ commandId = $commandId; status = 'succeeded'; success = $true; result = @{ cancelled = $target } }
+                    $targetEntry = $Running[$target]
+                    if ($targetEntry.Process -and $targetEntry.Process.HasExited) {
+                        Complete-AgentProcessEntry -CommandId $target -Entry $targetEntry -Socket $Socket -Running $Running
+                        $done = [ordered]@{ commandId = $commandId; status = 'failed'; success = $false; errorCode = 'TARGET_ALREADY_COMPLETED'; errorSummary = 'Comando alvo já foi concluído.' }
+                    } else {
+                        $stopped = Stop-AgentProcessTree -Process $targetEntry.Process
+                        if ($stopped) {
+                            $targetEntry.Cancelled = $true
+                            Complete-AgentProcessEntry -CommandId $target -Entry $targetEntry -Socket $Socket -Running $Running
+                            $done = [ordered]@{ commandId = $commandId; status = 'succeeded'; success = $true; result = @{ cancelled = $target } }
+                        } else {
+                            Complete-AgentProcessEntry -CommandId $target -Entry $targetEntry -Socket $Socket -Running $Running
+                            $done = [ordered]@{ commandId = $commandId; status = 'failed'; success = $false; errorCode = 'TARGET_ALREADY_COMPLETED'; errorSummary = 'Comando alvo já foi concluído.' }
+                        }
+                    }
                 } else {
-                    $done = [ordered]@{ commandId = $commandId; status = 'failed'; success = $false; errorCode = 'TARGET_NOT_RUNNING'; errorSummary = 'Comando alvo não está em execução.' }
+                    $targetCached = Get-CachedAgentCommand $target
+                    if ($targetCached) {
+                        $done = [ordered]@{ commandId = $commandId; status = 'failed'; success = $false; errorCode = 'TARGET_ALREADY_COMPLETED'; errorSummary = 'Comando alvo já foi concluído.' }
+                    } else {
+                        $done = [ordered]@{ commandId = $commandId; status = 'failed'; success = $false; errorCode = 'TARGET_NOT_RUNNING'; errorSummary = 'Comando alvo não está em execução.' }
+                    }
                 }
+                Save-CachedAgentCommand -CommandId $commandId -Type 'cancel' -CompletedPayload $done -PendingDelivery $true
                 Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.completed' $done $commandId)
-                Save-CachedAgentCommand $commandId 'cancel' $done
+                Set-CachedAgentCommandDelivered -CommandId $commandId
             }
             'command.updateAgent' {
-                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.rejected' @{ commandId = $commandId; errorCode = 'CAPABILITY_DISABLED'; errorSummary = 'Atualização remota do agente está desabilitada nesta RC.' } $commandId)
+                $payloadObj = Get-AutoRunnerPropertyValue -InputObject $cmd -Name 'payload'
+                foreach ($forbiddenUrlProp in @('url', 'downloadUrl', 'setupUrl', 'installerUrl', 'sourceUrl')) {
+                    if ($null -ne (Get-AutoRunnerPropertyValue -InputObject $payloadObj -Name $forbiddenUrlProp)) {
+                        throw (New-AgentCommandException 'URLs arbitrárias não são aceitas para atualização do agente.' 'UNTRUSTED_UPDATE_URL')
+                    }
+                }
+                $requestedTag = [string](Get-AutoRunnerPropertyValue -InputObject $payloadObj -Name 'tag' -Default '')
+                if ([string]::IsNullOrWhiteSpace($requestedTag)) {
+                    $requestedTag = [string](Get-AutoRunnerPropertyValue -InputObject $payloadObj -Name 'targetTag' -Default '')
+                }
+                if ([string]::IsNullOrWhiteSpace($requestedTag)) {
+                    $requestedTag = [string](Get-AutoRunnerPropertyValue -InputObject $payloadObj -Name 'version' -Default '')
+                }
+                if ([string]::IsNullOrWhiteSpace($requestedTag)) {
+                    throw (New-AgentCommandException 'Tag de atualização ausente no comando.' 'INVALID_UPDATE_TAG')
+                }
+                if ($Running.Count -gt 0 -or $BackgroundTasks.Count -gt 0 -or (Test-LocalAutoRunnerMutexHeld)) {
+                    throw (New-AgentCommandException 'Agente ocupado executando backup ou tarefa; tente atualizar quando estiver ocioso.' 'AGENT_BUSY')
+                }
+                $verified = Test-AgentReleaseTagStrict -Tag $requestedTag
+                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.accepted' @{ commandId = $commandId } $commandId)
+                Start-AgentDetachedSelfUpdate -Tag $verified.Tag -InitiatedBy 'command' -Socket $Socket -CorrelationId $commandId
+                $done = [ordered]@{ commandId = $commandId; status = 'succeeded'; success = $true; result = @{ tag = $verified.Tag; version = $verified.Version; updating = $true } }
+                Save-CachedAgentCommand -CommandId $commandId -Type 'updateAgent' -CompletedPayload $done -PendingDelivery $true
+                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.completed' $done $commandId)
+                Set-CachedAgentCommandDelivered -CommandId $commandId
             }
             default {
                 Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.rejected' @{ commandId = $commandId; errorCode = 'UNSUPPORTED_COMMAND'; errorSummary = 'Comando não suportado.' } $commandId)
             }
         }
     } catch {
-        $done = [ordered]@{ commandId = $commandId; status = 'failed'; success = $false; errorCode = 'AGENT_COMMAND_ERROR'; errorSummary = $_.Exception.Message }
-        Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.completed' $done $commandId)
-        Save-CachedAgentCommand $commandId 'error' $done
+        $errorCode = [string](Get-AutoRunnerPropertyValue -InputObject $_.Exception.Data -Name 'AgentCommandErrorCode' -Default '')
+        if ([string]::IsNullOrWhiteSpace($errorCode) -and $_.Exception.Data -and $_.Exception.Data.Contains('AgentCommandErrorCode')) {
+            $errorCode = [string]$_.Exception.Data['AgentCommandErrorCode']
+        }
+        if ([string]::IsNullOrWhiteSpace($errorCode)) { $errorCode = 'AGENT_COMMAND_ERROR' }
+        $errSummary = Format-AgentUtf8Truncated -Text $_.Exception.Message -MaxBytes $script:MaxErrorSummaryChars
+        if ($errSummary.Length -gt $script:MaxErrorSummaryChars) { $errSummary = $errSummary.Substring(0, $script:MaxErrorSummaryChars) }
+        $done = [ordered]@{ commandId = $commandId; status = 'failed'; success = $false; errorCode = $errorCode; errorSummary = $errSummary }
+        Save-CachedAgentCommand -CommandId $commandId -Type 'error' -CompletedPayload $done -PendingDelivery $true
+        Write-RemoteAgentLog ("Comando $commandId falhou ($errorCode): $errSummary") 'WARN'
+        try {
+            Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.completed' $done $commandId)
+            Set-CachedAgentCommandDelivered -CommandId $commandId
+        } catch {}
+    }
+}
+
+function Invoke-AgentAutoUpdateStep {
+    param(
+        $Socket,
+        $Running,
+        $BackgroundTasks,
+        [ref]$NextCheckUtc,
+        [ref]$PendingUpdateTag,
+        [ref]$LastTriggeredTag,
+        [ref]$LastTriggeredUtc
+    )
+    $now = [DateTime]::UtcNow
+    $hasCheckRunning = (@($BackgroundTasks.Values | Where-Object { $_.TaskType -eq 'autoUpdateCheck' }).Count -gt 0)
+    if ($now -ge $NextCheckUtc.Value -and -not $hasCheckRunning) {
+        $intervalSeconds = Get-AgentCryptoRandomInt -MinInclusive 7200 -MaxExclusive 21601
+        $NextCheckUtc.Value = $now.AddSeconds($intervalSeconds)
+        $checkTask = Start-AsyncUpdateCheckTask
+        $BackgroundTasks[$checkTask.CommandId] = $checkTask
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($PendingUpdateTag.Value)) {
+        $nonUpdateActive = (@($BackgroundTasks.Values | Where-Object { $_.TaskType -ne 'autoUpdateCheck' }).Count -gt 0)
+        $cooldownPassed = ($LastTriggeredTag.Value -ine $PendingUpdateTag.Value) -or (($now - $LastTriggeredUtc.Value).TotalMinutes -ge 30)
+        if ($Running.Count -eq 0 -and -not $nonUpdateActive -and $cooldownPassed -and -not (Test-LocalAutoRunnerMutexHeld)) {
+            $tagToApply = $PendingUpdateTag.Value
+            $PendingUpdateTag.Value = ''
+            $LastTriggeredTag.Value = $tagToApply
+            $LastTriggeredUtc.Value = $now
+            try {
+                Start-AgentDetachedSelfUpdate -Tag $tagToApply -InitiatedBy 'auto' -Socket $Socket
+            } catch {
+                Write-RemoteAgentLog ("Falha ao disparar auto-atualização para '$tagToApply': $($_.Exception.Message)") 'WARN'
+            }
+        }
     }
 }
 
 function Start-RemoteAgentLoop {
     [CmdletBinding()] param()
     Import-RemoteAgentCore
+    if (Test-AutoRunnerAdministrator) {
+        if (Test-Path -LiteralPath $script:AgentRegistry) {
+            Protect-RemoteAgentIdentityRegistry
+            Clear-RemoteAgentEnrollmentRequestId
+        }
+        [void](Get-RemoteAgentRoot -Create)
+        [void](Get-RemoteAgentDiagnosticsRoot -Create)
+        try {
+            $existingUpdateTask = Get-ScheduledTask -TaskName $script:AgentUpdateTaskName -TaskPath $script:AgentTaskPath -ErrorAction SilentlyContinue
+            if ($existingUpdateTask -and $existingUpdateTask.State -ne 'Running') {
+                Unregister-ScheduledTask -TaskName $script:AgentUpdateTaskName -TaskPath $script:AgentTaskPath -Confirm:$false -ErrorAction SilentlyContinue
+            }
+        } catch {}
+    }
+
     $identity = Get-RemoteAgentIdentity
     if (-not $identity) { throw 'Agente ainda não matriculado. Execute -Enroll primeiro.' }
     if ($identity.BaseUrl -cne (Get-AutoRunnerControlPlaneUrl)) { throw 'Faça uma nova matrícula na Central oficial antes de iniciar o agente.' }
     $uri = [uri](Get-RemoteAgentWebSocketUrl)
     $backoff = 2
     $running = @{}
+    $backgroundTasks = @{}
+    $script:AgentStartedUtc = [DateTime]::UtcNow
+
+    $initialUpdateDelay = Get-AgentCryptoRandomInt -MinInclusive 20 -MaxExclusive 46
+    $nextUpdateCheckUtc = [DateTime]::UtcNow.AddSeconds($initialUpdateDelay)
+    $pendingUpdateTag = ''
+    $lastTriggeredTag = ''
+    $lastTriggeredUtc = [DateTime]::MinValue
+
+    Write-RemoteAgentLog ("Remote Agent iniciado. Versão=$((Get-AutoRunnerDisplayVersion)) Canal=$(Get-AutoRunnerReleaseChannel) NextUpdateCheckIn=${initialUpdateDelay}s") 'INFO'
+
     while ($true) {
         $socket = $null
         $receiveState = $null
+        $closeCode = 0
+        $revokedByMessage = $false
         try {
             $socket = New-Object Net.WebSockets.ClientWebSocket
             $socket.Options.SetRequestHeader('Authorization', ('Agent ' + $identity.AgentId + '.' + $identity.Secret))
@@ -484,33 +1845,90 @@ function Start-RemoteAgentLoop {
             finally { $dial.Dispose() }
             $receiveState = New-AgentReceiveState
             $welcome = Receive-AgentEnvelope $socket $receiveState 20000
-            if (!$welcome -or $welcome.type -ne 'welcome') { throw 'A Central não confirmou a abertura da conexão.' }
-            try { Save-RemoteAgentLinkDetails $identity $welcome.payload } catch {}
+            if (!$welcome -or [string](Get-AutoRunnerPropertyValue -InputObject $welcome -Name 'type' -Default '') -ne 'welcome') { throw 'A Central não confirmou a abertura da conexão.' }
+            $welcomePayload = Get-AutoRunnerPropertyValue -InputObject $welcome -Name 'payload'
+            try { Save-RemoteAgentLinkDetails $identity $welcomePayload '' } catch {}
             $backoff = 2
+            Write-RemoteAgentLog 'Conectado ao Control Plane via WebSocket.' 'SUCCESS'
             Send-AgentEnvelope $socket (New-AgentEnvelope 'hello' ([ordered]@{ version = (Get-AutoRunnerDisplayVersion).Replace(' ', '-'); channel = Get-AutoRunnerReleaseChannel; capabilities = Get-AgentCapabilities }))
-            try { Send-AgentEnvelope $socket (New-AgentEnvelope 'inventory.snapshot' (Get-RemoteAgentInventory)) } catch {}
-            $lastHeartbeat = Get-Date
-            $lastResponse = $lastHeartbeat
+            Flush-PendingAgentDeliveries -Socket $socket
+
+            $initInvKey = '__initial_inventory_' + [Guid]::NewGuid().ToString('N')
+            $initInvTask = Start-AsyncInventoryTask -CommandId $initInvKey
+            $initInvTask.TaskType = 'initialInventory'
+            $backgroundTasks[$initInvKey] = $initInvTask
+
+            $heartbeatTimer = [Diagnostics.Stopwatch]::StartNew()
+            $responseTimer = [Diagnostics.Stopwatch]::StartNew()
             while ($socket.State -eq [Net.WebSockets.WebSocketState]::Open) {
-                if (((Get-Date) - $lastHeartbeat).TotalSeconds -ge 25) {
-                    Send-AgentEnvelope $socket (New-AgentEnvelope 'heartbeat' ([ordered]@{ uptimeSeconds = [Environment]::TickCount / 1000 }))
-                    $lastHeartbeat = Get-Date
+                if ($heartbeatTimer.Elapsed.TotalSeconds -ge 25) {
+                    $uptimeSeconds = [int64][math]::Floor(([DateTime]::UtcNow - $script:AgentStartedUtc).TotalSeconds)
+                    Send-AgentEnvelope $socket (New-AgentEnvelope 'heartbeat' ([ordered]@{ uptimeSeconds = $uptimeSeconds }))
+                    $heartbeatTimer.Restart()
                 }
                 Complete-RunningAgentJobs -Socket $socket -Running $running
+                Complete-AgentBackgroundTasks -Socket $socket -BackgroundTasks $backgroundTasks -Running $running -PendingUpdateTag ([ref]$pendingUpdateTag)
+                Invoke-AgentAutoUpdateStep -Socket $socket -Running $running -BackgroundTasks $backgroundTasks -NextCheckUtc ([ref]$nextUpdateCheckUtc) -PendingUpdateTag ([ref]$pendingUpdateTag) -LastTriggeredTag ([ref]$lastTriggeredTag) -LastTriggeredUtc ([ref]$lastTriggeredUtc)
+
                 $msg = Receive-AgentEnvelope $socket $receiveState 750
                 if ($msg) {
-                    $lastResponse = Get-Date
-                    if ($msg.type -eq 'welcome') { try { Save-RemoteAgentLinkDetails $identity $msg.payload } catch {} }
-                    elseif (([string]$msg.type).StartsWith('command.')) { Process-AgentCommand -Socket $socket -Message $msg -Running $running }
+                    $responseTimer.Restart()
+                    $msgType = [string](Get-AutoRunnerPropertyValue -InputObject $msg -Name 'type' -Default '')
+                    $msgPayload = Get-AutoRunnerPropertyValue -InputObject $msg -Name 'payload'
+                    if ($msgType -eq 'welcome') {
+                        try { Save-RemoteAgentLinkDetails $identity $msgPayload '' } catch {}
+                    } elseif ($msgType -eq 'ping') {
+                        $corrId = [string](Get-AutoRunnerPropertyValue -InputObject $msg -Name 'correlationId' -Default '')
+                        if ([string]::IsNullOrWhiteSpace($corrId)) { $corrId = $null }
+                        Send-AgentEnvelope $socket (New-AgentEnvelope 'pong' ([ordered]@{ serverTime = ([DateTime]::UtcNow.ToString('o')) }) $corrId)
+                    } elseif ($msgType -eq 'session.revoke') {
+                        $revokedByMessage = $true
+                        Write-RemoteAgentLog 'Sessão revogada pelo Control Plane (session.revoke).' 'WARN'
+                        try { Save-RemoteAgentLinkDetails $identity $null ([DateTime]::UtcNow.ToString('o')) } catch {}
+                        try {
+                            $closeCts = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(3))
+                            try { $socket.CloseAsync([Net.WebSockets.WebSocketCloseStatus]::NormalClosure, 'session-revoked', $closeCts.Token).GetAwaiter().GetResult() }
+                            finally { $closeCts.Dispose() }
+                        } catch {}
+                        break
+                    } elseif ($msgType.StartsWith('command.')) {
+                        Process-AgentCommand -Socket $socket -Message $msg -Running $running -BackgroundTasks $backgroundTasks
+                    }
                 }
-                if (((Get-Date) - $lastResponse).TotalSeconds -gt 90) { throw 'A Central deixou de confirmar a conexão.' }
+                if ($responseTimer.Elapsed.TotalSeconds -gt 90) { throw 'A Central deixou de confirmar a conexão.' }
+            }
+            if ($null -ne $socket -and $null -ne $socket.CloseStatus) {
+                $closeCode = [int]$socket.CloseStatus
             }
         } catch {
-            Start-Sleep -Seconds ($backoff + (Get-Random -Minimum 0 -Maximum 3))
-            $backoff = [Math]::Min(60, $backoff * 2)
+            if ($_.Exception.Data -and $_.Exception.Data.Contains('WebSocketCloseCode')) {
+                $closeCode = [int]$_.Exception.Data['WebSocketCloseCode']
+            } elseif ($null -ne $socket -and $null -ne $socket.CloseStatus) {
+                $closeCode = [int]$socket.CloseStatus
+            }
+            Write-RemoteAgentLog ("Conexão WebSocket encerrada/falhou (closeCode=$closeCode): $($_.Exception.Message)") 'WARN'
         } finally {
             if ($socket) { try { $socket.Dispose() } catch {} }
-            if ($receiveState) { $receiveState.Stream.Dispose() }
+            if ($receiveState) { try { $receiveState.Stream.Dispose() } catch {} }
+        }
+
+        if ($revokedByMessage -or $closeCode -in @(4401, 4403)) {
+            $sleepSeconds = Get-AgentCryptoRandomInt -MinInclusive 900 -MaxExclusive 3601
+            $backoff = 300
+            Write-RemoteAgentLog ("Backoff prolongado após rejeição/revogação (code=$closeCode revoked=$revokedByMessage): aguardando ${sleepSeconds}s.") 'WARN'
+        } else {
+            $sleepSeconds = Get-AgentCryptoRandomInt -MinInclusive 0 -MaxExclusive ($backoff + 1)
+            $backoff = [Math]::Min(300, $backoff * 2)
+        }
+
+        $sleepUntil = [DateTime]::UtcNow.AddSeconds($sleepSeconds)
+        while ([DateTime]::UtcNow -lt $sleepUntil) {
+            Complete-RunningAgentJobs -Socket $null -Running $running
+            Complete-AgentBackgroundTasks -Socket $null -BackgroundTasks $backgroundTasks -Running $running -PendingUpdateTag ([ref]$pendingUpdateTag)
+            Invoke-AgentAutoUpdateStep -Socket $null -Running $running -BackgroundTasks $backgroundTasks -NextCheckUtc ([ref]$nextUpdateCheckUtc) -PendingUpdateTag ([ref]$pendingUpdateTag) -LastTriggeredTag ([ref]$lastTriggeredTag) -LastTriggeredUtc ([ref]$lastTriggeredUtc)
+            $remainingSec = ($sleepUntil - [DateTime]::UtcNow).TotalSeconds
+            if ($remainingSec -le 0) { break }
+            Start-Sleep -Milliseconds ([int]([Math]::Min(5000, [Math]::Max(200, $remainingSec * 1000))))
         }
     }
 }

@@ -16,6 +16,8 @@ function Read-EnrollmentRequestPinned {
     param([string]$Path,[string]$ExpectedSha256)
     $full=[IO.Path]::GetFullPath($Path)
     if(-not(Test-Path -LiteralPath $full -PathType Leaf)){throw 'Arquivo de enrollment não encontrado.'}
+    $item=Get-Item -LiteralPath $full -Force
+    if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'Arquivo de enrollment não pode ser reparse point.'}
     $bytes=[IO.File]::ReadAllBytes($full)
     $sha=[Security.Cryptography.SHA256]::Create()
     try{$actual=([BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-','')}finally{$sha.Dispose()}
@@ -25,11 +27,15 @@ function Read-EnrollmentRequestPinned {
 }
 
 $mode=$PSCmdlet.ParameterSetName
+$corePath=Join-Path $PSScriptRoot '..\..\modules\AutoRunner.Core.psm1'
 $modulePath=Join-Path $PSScriptRoot 'AutoRunner.RemoteAgent.psm1'
 if($mode -in @('Enroll','EnrollFile','Install')){
     try {
-        Import-Module (Join-Path $PSScriptRoot '..\..\modules\AutoRunner.Core.psm1') -Force -DisableNameChecking
+        Import-Module $corePath -Force -DisableNameChecking
         Import-Module $modulePath -Force -DisableNameChecking
+        if($mode -eq 'Enroll'){
+            Write-Warning 'O parâmetro -Token está obsoleto por expor o token na linha de comando. Prefira -EnrollmentRequestPath com -EnrollmentRequestSha256.'
+        }
         if($mode -eq 'EnrollFile'){
             $request=Read-EnrollmentRequestPinned -Path $EnrollmentRequestPath -ExpectedSha256 $EnrollmentRequestSha256
             $Token=[string](Get-AutoRunnerPropertyValue -InputObject $request -Name 'Token')
@@ -37,6 +43,7 @@ if($mode -in @('Enroll','EnrollFile','Install')){
         if($mode -ne 'Install'){
             if([string]::IsNullOrWhiteSpace($Token)){Write-Warning (Get-AutoRunnerEnrollmentErrorMessage 20);exit 20}
             $identity=Invoke-AgentEnrollment -Token $Token
+            Clear-RemoteAgentEnrollmentRequestId
         }
     } catch {
         $failureCode=$_.Exception.Data['AutoRunnerEnrollmentCode']
@@ -55,6 +62,7 @@ if($mode -in @('Enroll','EnrollFile','Install')){
     exit 0
 }
 
+Import-Module $corePath -Force -DisableNameChecking
 Import-Module $modulePath -Force -DisableNameChecking
 switch($mode){
  'Uninstall'{Uninstall-RemoteAgentTask;Write-Host 'Remote Agent removido.'}
