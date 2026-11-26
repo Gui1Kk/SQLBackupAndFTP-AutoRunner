@@ -95,10 +95,42 @@ vercel=json.loads(rd('vercel.json'))
 vroutes={x.get('source'):x.get('destination') for x in vercel.get('rewrites',[])}
 vfunctions=vercel.get('functions',{})
 add('Vercel expõe painel, REST, GraphQL e WSS',all(x in vroutes for x in ('/','/api/v1/:path*','/graphql','/ws/agent','/ws/ui')),'rotas públicas mapeadas')
+global_headers={str(h.get('key','')).lower():str(h.get('value','')) for rule in vercel.get('headers',[]) if rule.get('source')=='/(.*)' for h in rule.get('headers',[])}
+add('Vercel aplica headers mínimos de segurança','strict-transport-security' in global_headers and global_headers.get('x-content-type-options','').lower()=='nosniff',', '.join(sorted(global_headers)) or 'ausentes')
 add('Vercel WSS usa função de longa duração',vfunctions.get('api/realtime.ts',{}).get('maxDuration')==300,'maxDuration=300')
 add('Servidores Node preservam Docker e exportam para Vercel',"if(!process.env.VERCEL)" in msb and "export default server" in msb and "if(!process.env.VERCEL)" in rd('services/ms-c-realtime/src/server.ts') and "export default server" in rd('services/ms-c-realtime/src/server.ts'),'listen local + export serverless')
 add('Webhooks têm drain serverless e worker WSS','drainWebhookQueue' in rd('services/ms-b-query-events/src/serverless-webhooks.ts') and 'process.env.VERCEL' in msa and 'startWebhookWorkers' in rd('services/ms-c-realtime/src/server.ts'),'REST/GraphQL drenam + realtime mantém worker')
 add('URL WSS deriva da URL pública da Vercel sem localhost','VERCEL_URL' in configtxt and 'publicWsEnv' in configtxt and 'config.publicWsUrl' in rd('services/ms-a-rest/src/domain.ts'),'enrollment/realtime com URL pública')
+
+# Contract alignment & typecheck gates
+schemes=openapi.get('components',{}).get('securitySchemes',{})
+add('OpenAPI define esquema agentBearer','agentBearer' in schemes and schemes['agentBearer'].get('type')=='http' and schemes['agentBearer'].get('scheme')=='bearer','bearer declarado')
+session_only_routes=[
+    paths.get('/api/v1/organizations',{}).get('post',{}),
+    paths.get('/api/v1/integrations/api-keys',{}).get('get',{}),
+    paths.get('/api/v1/integrations/api-keys',{}).get('post',{}),
+]
+add('OpenAPI exige sessionCookie em criação de organização e API keys',all(op.get('security')==[{'sessionCookie':[]}] for op in session_only_routes),'security explícito')
+ws_ui=paths.get('/ws/ui',{}).get('get',{})
+ws_ui_params={p.get('name') for p in ws_ui.get('parameters',[]) if isinstance(p,dict)}
+add('OpenAPI documenta handshakes WS de UI e agente',ws_ui.get('security')==[] and 'Sec-WebSocket-Protocol' in ws_ui_params and paths.get('/ws/agent',{}).get('get',{}).get('security')==[{'agentBearer':[]}],'ws/ui subprotocol + ws/agent bearer')
+dl_responses=paths.get('/download/windows',{}).get('get',{}).get('responses',{})
+ver_props=openapi.get('components',{}).get('schemas',{}).get('Version',{}).get('properties',{})
+add('OpenAPI alinha /download/windows e /api/v1/version',all(k in dl_responses for k in ('302','200','503')) and 'latestInstallerVersion' in ver_props,'redirect 302 + latestInstallerVersion')
+schemas=openapi.get('components',{}).get('schemas',{})
+patch_schemas=[
+    paths.get('/api/v1/organizations/{organizationId}',{}).get('patch',{}).get('requestBody',{}).get('content',{}).get('application/json',{}).get('schema',{}),
+    paths.get('/api/v1/machines/{machineId}',{}).get('patch',{}).get('requestBody',{}).get('content',{}).get('application/json',{}).get('schema',{}),
+    schemas.get('ClientUpdate',{}),
+]
+rename_max=openapi.get('components',{}).get('requestBodies',{}).get('Rename',{}).get('content',{}).get('application/json',{}).get('schema',{}).get('properties',{}).get('name',{}).get('maxLength')
+webhook_max=schemas.get('WebhookCreate',{}).get('properties',{}).get('name',{}).get('maxLength')
+proto_min=schemas.get('AgentEnrollmentRequest',{}).get('properties',{}).get('protocolVersion',{}).get('minimum')
+add('OpenAPI valida PATCH, WebhookCreate e protocolVersion',all(s.get('minProperties')==1 and s.get('additionalProperties') is False for s in patch_schemas) and rename_max==100 and webhook_max==100 and isinstance(proto_min,int) and proto_min>=1,'schemas estritos e limites alinhados')
+add('Contratos e READMEs sem texto obsoleto','nesta RC' not in rd('contracts/openapi.yaml') and 'intencionalmente vazios' not in rd('services/ms-b-query-events/README.md') and version in rd('contracts/README.md'),'versão e descrições atualizadas')
+tsconfig=json.loads(rd('tsconfig.json'))
+pkg=json.loads(rd('package.json'))
+add('Typecheck e suite unitária Node habilitados',tsconfig.get('compilerOptions',{}).get('noCheck') is not True and 'test:unit' in pkg.get('scripts',{}) and (ROOT/'tests/control-plane.unit.test.mjs').is_file(),'tsconfig sem noCheck + test:unit')
 report={'tool':'ControlPlane-Contract-QA.py','passed':sum(r['passed'] for r in RESULTS),'failed':sum(not r['passed'] for r in RESULTS),'results':RESULTS}
 (ROOT/'test-results').mkdir(exist_ok=True)
 (ROOT/'test-results/control-plane-contract.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')

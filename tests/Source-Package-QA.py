@@ -121,7 +121,20 @@ def main() -> int:
             "tests/upgrade-transaction-model.py",
         }
         check("Fonte completa", required <= rels, ", ".join(sorted(required - rels)) or "arquivos críticos presentes")
-        forbidden = [rel for rel in rels if rel.startswith(("downloads/", "dist/", "test-results/", ".git/")) or rel.endswith((".pfx", ".p12", ".lib", ".obj", ".pdb"))]
+        def is_forbidden_rel(rel: str) -> bool:
+            parts = PurePosixPath(rel).parts
+            name = parts[-1] if parts else rel
+            if rel.startswith(("downloads/", "dist/", "test-results/", ".git/", "backups/", "deploy/backups/")):
+                return True
+            if "node_modules" in parts or "backups" in parts:
+                return True
+            if name == ".env" or (name.startswith(".env.") and name != ".env.example"):
+                return True
+            if rel.endswith((".pfx", ".p12", ".lib", ".obj", ".pdb", ".dump", ".key", ".pem")):
+                return True
+            return False
+
+        forbidden = sorted(rel for rel in rels if is_forbidden_rel(rel))
         check("Sem artefatos históricos ou segredos", not forbidden, ", ".join(forbidden[:10]) or "limpo")
 
     report = {"suite": "source-package-qa", "source": str(path), "sha256": actual_hash, "failed": failures, "results": results}

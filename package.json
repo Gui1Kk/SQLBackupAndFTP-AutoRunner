@@ -13,9 +13,11 @@
     "migrate:domain": "node deploy/scripts/migrate-domain.ts",
     "migrate:auth": "auth migrate --config services/ms-a-rest/src/auth.ts --yes",
     "bootstrap:admin": "node deploy/scripts/bootstrap-admin.ts",
-    "check:syntax": "python3 tests/ControlPlane-Syntax-QA.py",
-    "test:control-plane": "python3 tests/ControlPlane-Contract-QA.py",
-    "test": "npm run check:syntax && npm run test:control-plane"
+    "check:syntax": "node -e \"const cp=require('node:child_process'),bins=process.platform==='win32'?['python','py','python3']:['python3','python'];for(const b of bins){const r=cp.spawnSync(b,b==='py'?['-3','tests/ControlPlane-Syntax-QA.py']:['tests/ControlPlane-Syntax-QA.py'],{stdio:'inherit'});if(!r.error)process.exit(r.status??1);}console.error('Python 3 not found');process.exit(1);\"",
+    "test:control-plane": "node -e \"const cp=require('node:child_process'),bins=process.platform==='win32'?['python','py','python3']:['python3','python'];for(const b of bins){const r=cp.spawnSync(b,b==='py'?['-3','tests/ControlPlane-Contract-QA.py']:['tests/ControlPlane-Contract-QA.py'],{stdio:'inherit'});if(!r.error)process.exit(r.status??1);}console.error('Python 3 not found');process.exit(1);\"",
+    "test:unit": "node --test tests/control-plane.unit.test.mjs",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "npm run check:syntax && npm run test:control-plane && npm run test:unit"
   },
   "dependencies": {
     "@better-auth/api-key": "1.7.28",
@@ -31,5 +33,9 @@
     "graphql-yoga": "5.24.6",
     "pg": "8.22.0",
     "ws": "8.21.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "typescript": "7.0.2"
   }
 }
