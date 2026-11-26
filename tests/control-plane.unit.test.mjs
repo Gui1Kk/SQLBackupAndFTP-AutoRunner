@@ -69,6 +69,14 @@ test('SSRF: isBlockedIp blocks private, loopback, link-local, CGNAT, reserved IP
     '::ffff:127.0.0.1',
     '::ffff:169.254.169.254',
     '::ffff:10.0.0.1',
+    '64:ff9b::7f00:1',
+    '64:ff9b::808:808',
+    '::7f00:1',
+    '2002:7f00:1::',
+    '2001::1',
+    'fe80::1%eth0',
+    '[::1]',
+    'not-an-ip',
   ];
   for (const ip of blocked) {
     assert.equal(isBlockedIp(ip), true, `Expected ${ip} to be blocked`);
@@ -128,7 +136,7 @@ test('Crypto: hashing, stableJson, timingSafeHexEqual, compact tokens and AES-25
 
   const cipherA = encryptSecret('super-secret-value');
   const cipherB = encryptSecret('super-secret-value');
-  assert.ok(cipherA.startsWith('v1.'));
+  assert.ok(cipherA.startsWith('v2.'));
   assert.notEqual(cipherA, cipherB);
   assert.equal(decryptSecret(cipherA), 'super-secret-value');
   assert.equal(decryptSecret(cipherB), 'super-secret-value');
@@ -237,8 +245,8 @@ test('Config & Contracts: frozen config defaults, tsconfig typecheck and GraphQL
   assert.equal(config.eventRetentionDays, 90);
   assert.equal(config.webhookMaxAttempts, 8);
 
-  const version = fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').replace(/^\uFEFF/, '').trim();
-  assert.equal(config.approvedAgentVersion, version);
+  // No hardcoded agent version: it is only set through APPROVED_AGENT_VERSION.
+  assert.equal(config.approvedAgentVersion, process.env.APPROVED_AGENT_VERSION ?? null);
 
   const tsconfig = JSON.parse(fs.readFileSync(path.join(ROOT, 'tsconfig.json'), 'utf8'));
   assert.notEqual(tsconfig.compilerOptions?.noCheck, true);
@@ -270,4 +278,67 @@ test('Config & Contracts: frozen config defaults, tsconfig typecheck and GraphQL
     const invalidDoc = graphqlPkg.parse('{ nonExistentRootField { id } }');
     assert.ok(graphqlPkg.validate(schema, invalidDoc).length > 0);
   }
+});
+
+test('Crypto: timingSafeHexEqual rejects empty/non-hex input and decryptSecret keeps legacy v1 readable', async () => {
+  assert.equal(timingSafeHexEqual('', ''), false);
+  assert.equal(timingSafeHexEqual('zz', 'zz'), false);
+  const crypto = await import('node:crypto');
+  const key = crypto.createHash('sha256').update(config.webhookEncryptionKey).digest();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const data = Buffer.concat([cipher.update('legacy-secret', 'utf8'), cipher.final()]);
+  const v1 = `v1.${iv.toString('base64url')}.${cipher.getAuthTag().toString('base64url')}.${data.toString('base64url')}`;
+  assert.equal(decryptSecret(v1), 'legacy-secret');
+  const parts = encryptSecret('abc').split('.');
+  parts[0] = 'v1';
+  assert.throws(() => decryptSecret(parts.join('.')));
+});
+
+test('Authz: apiKeyHasPermission requires array actions and never honours wildcards', async () => {
+  const { apiKeyHasPermission } = await import('../services/shared/src/authz.ts');
+  const key = (permissions) => ({ kind: 'apiKey', permissions });
+  assert.equal(apiKeyHasPermission(key({ jobs: ['read'] }), 'jobs:read'), true);
+  assert.equal(apiKeyHasPermission(key({ jobs: 'read' }), 'jobs:read'), false);
+  assert.equal(apiKeyHasPermission(key({ jobs: ['*'] }), 'jobs:read'), false);
+  assert.equal(apiKeyHasPermission(key({ '*': ['*'] }), 'jobs:read'), false);
+  assert.equal(apiKeyHasPermission(key(['jobs:read']), 'jobs:read'), false);
+  assert.equal(apiKeyHasPermission(key({ integrations: ['manage'] }), 'integrations:manage'), false);
+});
+
+test('Download: latest Windows release resolver validates assets, caches with ETag and falls back safely', async () => {
+  const { createLatestReleaseResolver, GITHUB_LATEST_RELEASE_PAGE, ALLOWED_RELEASE_DOWNLOAD_PREFIX } = await import('../services/ms-a-rest/src/releases.ts');
+  let clock = 0;
+  const calls = [];
+  const responses = [];
+  const fetchImpl = async (url, init) => { calls.push(init.headers['if-none-match'] || null); return responses.shift(); };
+  const ok = (body, etag) => ({ ok: true, status: 200, headers: new Headers({ etag }), json: async () => body });
+  const asset = `${ALLOWED_RELEASE_DOWNLOAD_PREFIX}v9.9.9/SQLBackupAndFTP-AutoRunner-Setup-v9.9.9.exe`;
+  const resolve = createLatestReleaseResolver({ fetchImpl, now: () => clock, ttlMs: 1000, githubToken: null });
+
+  responses.push(ok({ tag_name: 'v9.9.9', assets: [
+    { name: 'evil.exe', browser_download_url: 'https://evil.example/evil.exe' },
+    { name: 'SQLBackupAndFTP-AutoRunner-Setup-v9.9.9.exe', browser_download_url: asset },
+  ] }, '"e1"'));
+  const first = await resolve();
+  assert.equal(first.downloadUrl, asset);
+  assert.equal(first.version, '9.9.9');
+
+  assert.equal((await resolve()).source, 'cache');
+  assert.equal(calls.length, 1);
+
+  clock = 2000;
+  responses.push({ ok: false, status: 304, headers: new Headers({ etag: '"e1"' }) });
+  const revalidated = await resolve();
+  assert.equal(calls.at(-1), '"e1"');
+  assert.equal(revalidated.downloadUrl, asset);
+
+  clock = 4000;
+  responses.push({ ok: false, status: 503, headers: new Headers() });
+  assert.equal((await resolve()).source, 'stale-cache');
+
+  const cold = createLatestReleaseResolver({ fetchImpl: async () => { throw new Error('offline'); }, now: () => 0, githubToken: null });
+  const fallback = await cold();
+  assert.equal(fallback.source, 'fallback');
+  assert.equal(fallback.downloadUrl, GITHUB_LATEST_RELEASE_PAGE);
 });

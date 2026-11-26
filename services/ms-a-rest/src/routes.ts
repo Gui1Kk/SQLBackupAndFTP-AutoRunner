@@ -1,5 +1,9 @@
-import { Readable } from 'node:stream';
-import { requirePrincipal, resolveOrganizationScope } from '../../shared/src/authz.ts';
+import {
+  ALLOWED_API_KEY_PERMISSIONS,
+  hasPermission,
+  requirePrincipal,
+  resolveOrganizationScope,
+} from '../../shared/src/authz.ts';
 import { pool, one, many, tx } from '../../shared/src/db.ts';
 import { DomainError } from '../../shared/src/problem.ts';
 import { config } from '../../shared/src/config.ts';
@@ -12,159 +16,916 @@ import { appendEvent } from '../../shared/src/events.ts';
 import { normalizeSlug } from '../../shared/src/ids.ts';
 import { log } from '../../shared/src/logger.ts';
 import { registerManagementRoutes } from './management.ts';
+import { resolveLatestWindowsRelease } from './releases.ts';
 import {
   organizationById, clientById, machineById, agentById, jobById, requireCapability,
   createOrganization, createClient, createMachine, createEnrollment, enrollAgent,
   createCommand, commandView, listClients
 } from './domain.ts';
 
-const UUID={type:'string',format:'uuid'};
-const releaseVersion='3.0.3';
-function idempotency(request){return String(request.headers['idempotency-key']||'').trim();}
-function accepted(reply,row,existing=false){return reply.code(existing?200:202).send({...commandView(row),idempotentReplay:existing});}
+const UUID = { type: 'string', format: 'uuid' };
+const nullableUuid = { anyOf: [UUID, { type: 'null' }] };
+const nullable = (maxLength) => ({ anyOf: [{ type: 'string', maxLength }, { type: 'null' }] });
+const emptyOrNoBody = { anyOf: [{ type: 'object', additionalProperties: false, maxProperties: 0 }, { type: 'null' }] };
+const optionalObject = { anyOf: [{ type: 'object' }, { type: 'null' }] };
+const authKeyId = { type: 'string', minLength: 1, maxLength: 200 };
+
+const apiKeyPermissionsSchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: Object.fromEntries(
+    Object.entries(ALLOWED_API_KEY_PERMISSIONS).map(([resource, actions]) => [
+      resource,
+      {
+        type: 'array',
+        minItems: 1,
+        maxItems: actions.length,
+        uniqueItems: true,
+        items: { type: 'string', enum: actions },
+      },
+    ])
+  ),
+};
+
+function idempotency(request) {
+  return String(request.headers['idempotency-key'] || '').trim();
+}
+
+function accepted(reply, row, existing = false) {
+  return reply.code(existing ? 200 : 202).send({ ...commandView(row), idempotentReplay: existing });
+}
+
+function assertAgentActive(agent) {
+  if (!agent) throw new DomainError('AGENT_NOT_FOUND', 'Agente não encontrado.', 404);
+  if (agent.revoked_at || ['revoked', 'blocked'].includes(agent.status)) {
+    throw new DomainError('AGENT_INACTIVE', 'Agente revogado ou bloqueado.', 409);
+  }
+}
+
+function parseJsonColumn(value, fallback = null) {
+  if (value === null || value === undefined) return fallback;
+  if (typeof value === 'object') return value;
+  if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value);
+      if (typeof parsed === 'string') {
+        try { return JSON.parse(parsed); } catch { return parsed; }
+      }
+      return parsed;
+    } catch {
+      return fallback;
+    }
+  }
+  return fallback;
+}
 
 export async function registerRoutes(app) {
   registerManagementRoutes(app);
-  app.get('/health/live',{config:{public:true}},async()=>({status:'ok',service:'ms-a-rest',version:releaseVersion}));
-  app.get('/health/ready',{config:{public:true}},async(_req,reply)=>{try{await pool.query('select 1');return {status:'ready'};}catch(e){return reply.code(503).send({status:'not_ready',reason:e.message});}});
-  app.get('/api/v1/version',{config:{public:true}},async()=>({product:'SQLBackupAndFTP AutoRunner Control Plane',version:releaseVersion,apiVersion:'v1'}));
-  app.get('/download/windows',{config:{public:true,rateLimit:{max:30,timeWindow:'1 minute'}}},async(req,reply)=>{
-    const filename=`SQLBackupAndFTP-AutoRunner-Setup-v${releaseVersion}.exe`;
-    const asset=`https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/download/v${releaseVersion}/${filename}`;
-    let response;
-    try{
-      response=await fetch(asset,{method:req.method,signal:AbortSignal.timeout(20000)});
-    }catch(error){
-      log('warn','windows_download_unavailable',{requestId:req.id,error:error.name});
+
+  app.get('/health/live', { config: { public: true } }, async () => ({
+    status: 'ok',
+    service: 'ms-a-rest',
+    version: config.appVersion,
+  }));
+
+  app.get('/health/ready', { config: { public: true } }, async (_req, reply) => {
+    try {
+      await pool.query('select 1');
+      return { status: 'ready' };
+    } catch (error) {
+      log('warn', 'health_ready_failed', { error: error?.message || String(error) });
+      return reply.code(503).send({ status: 'not_ready' });
     }
-    if(!response?.ok||(req.method==='GET'&&!response.body)){
-      if(response?.body)await response.body.cancel().catch(()=>{});
-      throw new DomainError('INSTALLER_UNAVAILABLE','Instalador temporariamente indisponível. Tente novamente em instantes.',503);
-    }
-    reply.type('application/octet-stream')
-      .header('Content-Disposition',`attachment; filename="${filename}"`)
-      .header('Cache-Control','public, max-age=300, s-maxage=900');
-    const size=response.headers.get('content-length');
-    if(size&&!response.headers.has('content-encoding'))reply.header('Content-Length',size);
-    if(req.method==='HEAD')return reply.send();
-    return reply.send(Readable.fromWeb(response.body));
   });
 
-  app.post('/api/v1/agent/enroll',{config:{public:true,rateLimit:{max:20,timeWindow:'1 minute'}},schema:{body:{type:'object',required:['token','installId','machine'],properties:{token:{type:'string',minLength:20},installId:{type:'string',minLength:8,maxLength:200},requestId:UUID,agentVersion:{type:'string',maxLength:50},channel:{type:'string',maxLength:20},protocolVersion:{type:'integer'},machine:{type:'object'},capabilities:{type:'object'}}}}},async(req,reply)=>{
-    const result=await enrollAgent({...req.body,sourceIp:req.ip});
-    return reply.header('Cache-Control','no-store').code(201).send(result);
+  app.get('/api/v1/version', { config: { public: true } }, async () => {
+    const release = await resolveLatestWindowsRelease();
+    return {
+      product: 'SQLBackupAndFTP AutoRunner Control Plane',
+      version: config.appVersion,
+      apiVersion: 'v1',
+      latestInstallerVersion: release.version || null,
+      downloadUrl: '/download/windows',
+    };
   });
 
-  app.get('/api/v1/me',async(req)=>({principal:await requirePrincipal(req,'clients:read')}));
+  app.get('/download/windows', {
+    config: { public: true, rateLimit: { max: 30, timeWindow: '1 minute' } },
+  }, async (_req, reply) => {
+    const release = await resolveLatestWindowsRelease();
+    reply.header('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=3600');
+    reply.header('X-AutoRunner-Release-Version', release.version || 'latest');
+    return reply.redirect(release.downloadUrl, 302);
+  });
 
-  app.get('/api/v1/organizations',async(req)=>{const p=await requirePrincipal(req,'clients:read');if(p.role!=='platform_owner')return many(`select * from ar_organizations where id=$1`,[p.organizationId]);return many(`select * from ar_organizations order by name`);});
-  app.post('/api/v1/organizations',{schema:{body:{type:'object',required:['name'],properties:{name:{type:'string',minLength:2,maxLength:200},slug:{type:'string',maxLength:100},metadata:{type:'object'}}}}},async(req,reply)=>{
-    const p=await requirePrincipal(req,'clients:manage');
-    if(p.role!=='platform_owner'||!p.userId)throw new DomainError('FORBIDDEN_SCOPE','Somente platform_owner autenticado por sessão cria organizações.',403);
-    const name=req.body.name.trim();
-    const slug=normalizeSlug(req.body.slug||name).replace(/-$/,'');
-    if(name.length<2||!slug)throw new DomainError('ORGANIZATION_INVALID_NAME','Informe um nome válido para a organização.',400);
-    const slugConflict=()=>new DomainError('ORGANIZATION_SLUG_CONFLICT','Já existe uma organização com esse nome ou identificador.',409);
-    if(await one('select 1 from ar_organizations where slug=$1',[slug]))throw slugConflict();
+  app.post('/api/v1/agent/enroll', {
+    config: { public: true, rateLimit: { max: 20, timeWindow: '1 minute' } },
+    schema: {
+      body: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['token', 'installId', 'machine'],
+        properties: {
+          token: { type: 'string', minLength: 20, maxLength: 256 },
+          installId: { type: 'string', minLength: 8, maxLength: 200 },
+          requestId: UUID,
+          agentVersion: { type: 'string', maxLength: 50 },
+          channel: { type: 'string', maxLength: 20 },
+          protocolVersion: { type: 'integer', minimum: 1, maximum: 10 },
+          machine: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              stableKey: { type: 'string', maxLength: 300 },
+              displayName: { type: 'string', maxLength: 200 },
+              hostname: nullable(255),
+              osName: nullable(100),
+              osVersion: nullable(100),
+              architecture: nullable(50),
+              metadata: { type: 'object' },
+            },
+          },
+          capabilities: { type: 'object' },
+        },
+      },
+    },
+  }, async (req, reply) => {
+    const result = await enrollAgent({ ...req.body, sourceIp: req.ip });
+    return reply.header('Cache-Control', 'no-store').code(201).send(result);
+  });
+
+  app.get('/api/v1/me', async (req) => ({ principal: await requirePrincipal(req, 'clients:read') }));
+
+  app.get('/api/v1/organizations', async (req) => {
+    const p = await requirePrincipal(req, 'clients:read');
+    if (p.role !== 'platform_owner') {
+      const orgId = await resolveOrganizationScope(p, null);
+      return many(`select * from ar_organizations where id=$1`, [orgId]);
+    }
+    return many(`select * from ar_organizations order by name`);
+  });
+
+  app.post('/api/v1/organizations', {
+    schema: {
+      body: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['name'],
+        properties: {
+          name: { type: 'string', minLength: 2, maxLength: 200 },
+          slug: { type: 'string', maxLength: 100 },
+          metadata: { type: 'object' },
+        },
+      },
+    },
+  }, async (req, reply) => {
+    const p = await requirePrincipal(req, 'clients:manage');
+    if (p.role !== 'platform_owner' || p.authMethod !== 'session' || !p.userId) {
+      throw new DomainError('FORBIDDEN_SCOPE', 'Somente platform_owner autenticado por sessão cria organizações.', 403);
+    }
+    const name = req.body.name.trim();
+    const slug = normalizeSlug(req.body.slug || name).replace(/-$/, '');
+    if (name.length < 2 || !slug) {
+      throw new DomainError('ORGANIZATION_INVALID_NAME', 'Informe um nome válido para a organização.', 400);
+    }
+    const slugConflict = () => new DomainError('ORGANIZATION_SLUG_CONFLICT', 'Já existe uma organização com esse nome ou identificador.', 409);
+    if (await one('select 1 from ar_organizations where slug=$1', [slug])) throw slugConflict();
 
     let authOrg;
-    try{
-      authOrg=await auth.api.createOrganization({
-        body:{name,slug,keepCurrentActiveOrganization:true},
-        headers:fromNodeHeaders(req.headers),
+    try {
+      authOrg = await auth.api.createOrganization({
+        body: { name, slug, keepCurrentActiveOrganization: true },
+        headers: fromNodeHeaders(req.headers),
       });
-    }catch(error){
-      const code=error.body?.code||error.code;
-      if(code==='ORGANIZATION_ALREADY_EXISTS'||code==='23505'){
+    } catch (error) {
+      const code = error.body?.code || error.code;
+      if (code === 'ORGANIZATION_ALREADY_EXISTS' || code === '23505') {
         // Retome uma criação interrompida entre o Better Auth e o cadastro local.
-        authOrg=await one(
+        authOrg = await one(
           `select o.id from "organization" o join "member" m on m."organizationId"=o.id
            where o.slug=$1 and o.name=$2 and m."userId"=$3 and 'owner'=any(string_to_array(m.role,','))
            and not exists(select 1 from ar_organizations a where a.auth_organization_id=o.id)`,
-          [slug,name,p.userId],
+          [slug, name, p.userId],
         );
-        if(!authOrg)throw slugConflict();
-      }else{
-        log('warn','auth_organization_create_failed',{requestId:req.id,code:code||'UNKNOWN'});
-        throw new DomainError('AUTH_ORGANIZATION_CREATE_FAILED','Não foi possível cadastrar a organização. Tente novamente em instantes.',502);
+        if (!authOrg) throw slugConflict();
+      } else {
+        log('warn', 'auth_organization_create_failed', { requestId: req.id, code: code || 'UNKNOWN' });
+        throw new DomainError('AUTH_ORGANIZATION_CREATE_FAILED', 'Não foi possível cadastrar a organização. Tente novamente em instantes.', 502);
       }
     }
-    try{
-      const organization=await createOrganization({...req.body,name,slug,authOrganizationId:authOrg.id,principal:p,request:req});
+    try {
+      const organization = await createOrganization({
+        name,
+        slug,
+        metadata: req.body.metadata || {},
+        authOrganizationId: authOrg.id,
+        principal: p,
+        request: req,
+      });
       return reply.code(201).send(organization);
-    }catch(error){
-      if(error.code==='23505')throw slugConflict();
+    } catch (error) {
+      if (error.code === '23505') throw slugConflict();
       throw error;
     }
   });
 
-  app.get('/api/v1/clients',async(req)=>{const p=await requirePrincipal(req,'clients:read');const org=await resolveOrganizationScope(p,req.query?.organizationId||null);return {items:await listClients(org)};});
-  app.post('/api/v1/clients',{schema:{body:{type:'object',required:['organizationId','name'],properties:{organizationId:UUID,code:{anyOf:[{type:'string',maxLength:100},{type:'null'}]},name:{type:'string',minLength:2,maxLength:200},metadata:{type:'object'}}}}},async(req,reply)=>{const p=await requirePrincipal(req,'clients:manage',req.body.organizationId);return reply.code(201).send(await createClient({...req.body,principal:p,request:req}));});
-  app.get('/api/v1/clients/:clientId',async(req)=>{const row=await clientById(req.params.clientId);if(!row)throw new DomainError('CLIENT_NOT_FOUND','Cliente não encontrado.',404);await requirePrincipal(req,'clients:read',row.organization_id);return row;});
-  app.get('/api/v1/clients/:clientId/machines',async(req)=>{const client=await clientById(req.params.clientId);if(!client)throw new DomainError('CLIENT_NOT_FOUND','Cliente não encontrado.',404);await requirePrincipal(req,'machines:read',client.organization_id);return {items:await many(`select m.*,a.id agent_id,a.status agent_status,a.version agent_version,a.last_seen_at from ar_machines m left join lateral(select * from ar_agents x where x.machine_id=m.id order by created_at desc limit 1)a on true where m.client_id=$1 order by m.display_name`,[client.id])};});
-  app.post('/api/v1/clients/:clientId/machines',async(req,reply)=>{const client=await clientById(req.params.clientId);if(!client)throw new DomainError('CLIENT_NOT_FOUND','Cliente não encontrado.',404);const p=await requirePrincipal(req,'machines:manage',client.organization_id);return reply.code(201).send(await createMachine({clientId:client.id,...req.body,principal:p,request:req}));});
-
-  app.get('/api/v1/machines/:machineId',async(req)=>{const row=await machineById(req.params.machineId);if(!row)throw new DomainError('MACHINE_NOT_FOUND','Máquina não encontrada.',404);await requirePrincipal(req,'machines:read',row.organization_id);return row;});
-  app.get('/api/v1/machines/:machineId/capabilities',async(req)=>{const row=await machineById(req.params.machineId);if(!row)throw new DomainError('MACHINE_NOT_FOUND','Máquina não encontrada.',404);await requirePrincipal(req,'machines:read',row.organization_id);return {machineId:row.id,agentId:row.agent_id,capabilities:row.capabilities||{},observedAt:row.last_seen_at};});
-  app.get('/api/v1/machines/:machineId/jobs',async(req)=>{const row=await machineById(req.params.machineId);if(!row)throw new DomainError('MACHINE_NOT_FOUND','Máquina não encontrada.',404);await requirePrincipal(req,'jobs:read',row.organization_id);return {items:await many(`select * from ar_jobs where machine_id=$1 and active=true order by name`,[row.id])};});
-  app.get('/api/v1/machines/:machineId/executions',async(req)=>{const row=await machineById(req.params.machineId);if(!row)throw new DomainError('MACHINE_NOT_FOUND','Máquina não encontrada.',404);await requirePrincipal(req,'executions:read',row.organization_id);return {items:await many(`select * from ar_executions where machine_id=$1 order by started_at desc limit 200`,[row.id])};});
-
-  app.post('/api/v1/agents/enrollments',async(req,reply)=>{const p=await requirePrincipal(req,'agents:enroll');const org=await resolveOrganizationScope(p,req.body?.organizationId||null);if(!org)throw new DomainError('ORGANIZATION_REQUIRED','organizationId obrigatório.',400);const client=await clientById(req.body.clientId);if(!client||client.organization_id!==org)throw new DomainError('CLIENT_NOT_FOUND','Cliente não encontrado no escopo.',404);return reply.code(201).send(await createEnrollment({organizationId:org,clientId:client.id,siteId:req.body?.siteId,label:req.body?.label,ttlSeconds:req.body?.ttlSeconds,principal:p,request:req}));});
-  app.post('/api/v1/agents/:agentId/revoke',async(req)=>{const agent=await agentById(req.params.agentId);if(!agent)throw new DomainError('AGENT_NOT_FOUND','Agente não encontrado.',404);const p=await requirePrincipal(req,'agents:revoke',agent.organization_id);return tx(async(c)=>{const r=await c.query(`update ar_agents set status='revoked',revoked_at=now(),updated_at=now() where id=$1 returning id,status,revoked_at`,[agent.id]);await c.query(`update ar_commands set status='cancelled',completed_at=now(),error_code='AGENT_REVOKED',error_summary='Agente revogado antes da conclusão.' where agent_id=$1 and status in ('queued','dispatched','accepted')`,[agent.id]);await writeAudit(c,{organizationId:agent.organization_id,principal:p,action:'agent.revoke',resourceType:'agent',resourceId:agent.id,request:req});await appendEvent(c,{organizationId:agent.organization_id,type:'agent.revoked',aggregateType:'agent',aggregateId:agent.id,payload:{agentId:agent.id}});return r.rows[0];});});
-
-  for(const [path,type,permission,cap] of [
-    ['inventory-refresh','refreshInventory','jobs:read','inventoryRefresh'],
-    ['diagnostics','collectDiagnostics','diagnostics:request','diagnostics'],
-    ['updates','updateAgent','agents:update','agentUpdate']
-  ]) app.post(`/api/v1/agents/:agentId/${path}`,async(req,reply)=>{const agent=await agentById(req.params.agentId);if(!agent)throw new DomainError('AGENT_NOT_FOUND','Agente não encontrado.',404);const p=await requirePrincipal(req,permission,agent.organization_id);if(cap)requireCapability(agent,cap);const result=await createCommand({agent,type,payload:req.body||{},idempotencyKey:idempotency(req),principal:p,request:req});return accepted(reply,result.row,result.existing);});
-
-  app.get('/api/v1/jobs/:jobId',async(req)=>{const job=await jobById(req.params.jobId);if(!job)throw new DomainError('JOB_NOT_FOUND','Job não encontrado.',404);await requirePrincipal(req,'jobs:read',job.organization_id);return job;});
-  app.post('/api/v1/jobs/:jobId/executions',async(req,reply)=>{const job=await jobById(req.params.jobId);if(!job)throw new DomainError('JOB_NOT_FOUND','Job não encontrado.',404);const p=await requirePrincipal(req,'jobs:execute',job.organization_id);const agent=await one(`select a.*,c.organization_id from ar_agents a join ar_machines m on m.id=a.machine_id join ar_clients c on c.id=m.client_id where a.machine_id=$1 and a.status<>'revoked' order by a.created_at desc limit 1`,[job.machine_id]);if(!agent)throw new DomainError('AGENT_NOT_FOUND','Máquina sem agente ativo.',409);requireCapability(agent,'jobRun');const backupType=req.body?.backupType||'Default';const allowed=['Default','Full','FullCopy','Diff','TranLog','TranLogCopy'];if(!allowed.includes(backupType))throw new DomainError('BACKUP_TYPE_INVALID','Tipo de backup inválido.',400);const result=await createCommand({agent,jobId:job.id,type:'executeJob',payload:{jobId:job.id,nativeJobId:job.native_job_id,jobName:job.name,backupType},idempotencyKey:idempotency(req),principal:p,request:req});return accepted(reply,result.row,result.existing);});
-  for(const [method,permission,cap] of [['post','jobs:create','jobCreate'],['patch','jobs:update','jobUpdate'],['delete','jobs:delete','jobDelete']]) app[method](method==='post'?'/api/v1/jobs':'/api/v1/jobs/:jobId',async(req)=>{const machineId=req.body?.machineId;const job=req.params?.jobId?await jobById(req.params.jobId):null;const machine=job?await machineById(job.machine_id):await machineById(machineId);if(!machine)throw new DomainError('MACHINE_NOT_FOUND','Máquina não encontrada.',404);await requirePrincipal(req,permission,machine.organization_id);const agent=await agentById(machine.agent_id);if(!agent)throw new DomainError('AGENT_NOT_FOUND','Agente não encontrado.',409);requireCapability(agent,cap);throw new DomainError('CAPABILITY_NOT_IMPLEMENTED','Contrato reservado; o fornecedor não expõe mecanismo suportado para esta mutação nesta RC.',501);});
-
-  app.get('/api/v1/commands/:commandId',async(req)=>{const row=await one(`select * from ar_commands where id=$1`,[req.params.commandId]);if(!row)throw new DomainError('COMMAND_NOT_FOUND','Comando não encontrado.',404);await requirePrincipal(req,'executions:read',row.organization_id);return commandView(row);});
-  app.post('/api/v1/commands/:commandId/cancel',async(req,reply)=>{const row=await one(`select * from ar_commands where id=$1`,[req.params.commandId]);if(!row)throw new DomainError('COMMAND_NOT_FOUND','Comando não encontrado.',404);const p=await requirePrincipal(req,'executions:cancel',row.organization_id);const agent=await agentById(row.agent_id);requireCapability(agent,'commandCancel');const result=await createCommand({agent,type:'cancel',payload:{targetCommandId:row.id},idempotencyKey:idempotency(req),principal:p,request:req});return accepted(reply,result.row,result.existing);});
-  app.get('/api/v1/executions/:executionId',async(req)=>{const row=await one(`select e.*,c.organization_id from ar_executions e join ar_machines m on m.id=e.machine_id join ar_clients c on c.id=m.client_id where e.id=$1`,[req.params.executionId]);if(!row)throw new DomainError('EXECUTION_NOT_FOUND','Execução não encontrada.',404);await requirePrincipal(req,'executions:read',row.organization_id);return row;});
-
-  app.get('/api/v1/webhooks',async(req)=>{const p=await requirePrincipal(req,'webhooks:read');const org=await resolveOrganizationScope(p,req.query?.organizationId||null);return {items:await many(`select id,organization_id,name,url,event_types,enabled,created_at,updated_at from ar_webhook_endpoints where ($1::uuid is null or organization_id=$1) order by name`,[org])};});
-  app.post('/api/v1/webhooks',async(req,reply)=>{const p=await requirePrincipal(req,'webhooks:manage',req.body.organizationId);await validateWebhookUrl(req.body.url);const secret=randomToken(32);const row=await tx(async(c)=>{const r=await c.query(`insert into ar_webhook_endpoints(organization_id,name,url,event_types,secret_encrypted) values($1,$2,$3,$4,$5) returning id,organization_id,name,url,event_types,enabled,created_at`,[req.body.organizationId,req.body.name,req.body.url,req.body.eventTypes||[],encryptSecret(secret)]);await writeAudit(c,{organizationId:req.body.organizationId,principal:p,action:'webhook.create',resourceType:'webhook',resourceId:r.rows[0].id,request:req,summary:{url:req.body.url,eventTypes:req.body.eventTypes||[]}});return r.rows[0];});return reply.code(201).send({...row,secret});});
-  app.delete('/api/v1/webhooks/:id',async(req,reply)=>{const row=await one(`select * from ar_webhook_endpoints where id=$1`,[req.params.id]);if(!row)throw new DomainError('WEBHOOK_NOT_FOUND','Webhook não encontrado.',404);const p=await requirePrincipal(req,'webhooks:manage',row.organization_id);await tx(async(c)=>{await c.query(`delete from ar_webhook_endpoints where id=$1`,[row.id]);await writeAudit(c,{organizationId:row.organization_id,principal:p,action:'webhook.delete',resourceType:'webhook',resourceId:row.id,request:req});});return reply.code(204).send();});
-
-  app.get('/api/v1/integrations/api-keys',async(req)=>{
-    const p=await requirePrincipal(req,'integrations:manage');
-    if(p.authMethod!=='session')throw new DomainError('SESSION_REQUIRED','Gerenciamento de credenciais exige sessão de usuário.',403);
-    const orgId=await resolveOrganizationScope(p,req.query?.organizationId||null);
-    if(!orgId)throw new DomainError('ORGANIZATION_REQUIRED','organizationId obrigatório para listar credenciais.',400);
-    const org=await organizationById(orgId);
-    if(!org?.auth_organization_id)throw new DomainError('AUTH_ORGANIZATION_NOT_LINKED','Organização sem vínculo com o provedor de identidade.',409);
-    const result=await auth.api.listApiKeys({query:{configId:'integration',organizationId:org.auth_organization_id,limit:100,offset:0},headers:fromNodeHeaders(req.headers)});
-    return {items:(result?.apiKeys||[]).map((key)=>({id:key.id,name:key.name,prefix:key.prefix,start:key.start,enabled:key.enabled,permissions:key.permissions,metadata:key.metadata,createdAt:key.createdAt,expiresAt:key.expiresAt,lastRequest:key.lastRequest})),total:result?.total||0};
+  app.get('/api/v1/clients', {
+    schema: {
+      querystring: {
+        type: 'object',
+        additionalProperties: false,
+        properties: { organizationId: UUID },
+      },
+    },
+  }, async (req) => {
+    const p = await requirePrincipal(req, 'clients:read');
+    const org = await resolveOrganizationScope(p, req.query?.organizationId || null);
+    return { items: await listClients(org) };
   });
-  app.post('/api/v1/integrations/api-keys',async(req,reply)=>{
-    const p=await requirePrincipal(req,'integrations:manage',req.body?.organizationId||null);
-    if(p.authMethod!=='session'||!p.userId)throw new DomainError('SESSION_REQUIRED','Criação de credenciais exige sessão de usuário.',403);
-    const orgId=await resolveOrganizationScope(p,req.body?.organizationId||null);
-    if(!orgId)throw new DomainError('ORGANIZATION_REQUIRED','organizationId obrigatório.',400);
-    const org=await organizationById(orgId);
-    if(!org?.auth_organization_id)throw new DomainError('AUTH_ORGANIZATION_NOT_LINKED','Organização sem vínculo com o provedor de identidade.',409);
-    const permissions=req.body?.permissions||{clients:['read'],machines:['read'],jobs:['read'],executions:['read']};
-    const keyBody={configId:'integration',name:String(req.body?.name||'Integração').slice(0,100),organizationId:org.auth_organization_id,userId:p.userId,prefix:'ar_',metadata:{organizationId:orgId,purpose:String(req.body?.purpose||'integration').slice(0,100)},permissions};if(Number(req.body?.expiresIn)>0)keyBody.expiresIn=Number(req.body.expiresIn);const result=await auth.api.createApiKey({body:keyBody});
-    await tx(async(c)=>writeAudit(c,{organizationId:orgId,principal:p,action:'integration.api_key.create',resourceType:'api_key',resourceId:result.id,request:req,summary:{name:result.name,permissions}}));
-    return reply.code(201).send({id:result.id,name:result.name,key:result.key,prefix:result.prefix,start:result.start,permissions:result.permissions,createdAt:result.createdAt,expiresAt:result.expiresAt});
+
+  app.post('/api/v1/clients', {
+    schema: {
+      body: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['organizationId', 'name'],
+        properties: {
+          organizationId: UUID,
+          code: nullable(100),
+          name: { type: 'string', minLength: 2, maxLength: 200 },
+          metadata: { type: 'object' },
+        },
+      },
+    },
+  }, async (req, reply) => {
+    const p = await requirePrincipal(req, 'clients:manage', req.body.organizationId);
+    const { organizationId, code = null, name, metadata = {} } = req.body;
+    return reply.code(201).send(await createClient({ organizationId, code, name, metadata, principal: p, request: req }));
   });
-  app.delete('/api/v1/integrations/api-keys/:id',async(req,reply)=>{
-    const p=await requirePrincipal(req,'integrations:manage');
-    if(p.authMethod!=='session')throw new DomainError('SESSION_REQUIRED','Revogação de credenciais exige sessão de usuário.',403);
-    const orgId=await resolveOrganizationScope(p,req.query?.organizationId||null);
-    if(!orgId)throw new DomainError('ORGANIZATION_REQUIRED','organizationId obrigatório para revogar credenciais.',400);
-    const org=await organizationById(orgId);
-    if(!org?.auth_organization_id)throw new DomainError('AUTH_ORGANIZATION_NOT_LINKED','Organização sem vínculo com o provedor de identidade.',409);
-    const listed=await auth.api.listApiKeys({query:{configId:'integration',organizationId:org.auth_organization_id,limit:100,offset:0},headers:fromNodeHeaders(req.headers)});
-    if(!(listed?.apiKeys||[]).some((key)=>key.id===req.params.id))throw new DomainError('API_KEY_NOT_FOUND','Credencial não encontrada no escopo.',404);
-    await auth.api.deleteApiKey({body:{configId:'integration',keyId:req.params.id},headers:fromNodeHeaders(req.headers)});
-    await tx(async(c)=>writeAudit(c,{organizationId:orgId,principal:p,action:'integration.api_key.delete',resourceType:'api_key',resourceId:req.params.id,request:req}));
+
+  app.get('/api/v1/clients/:clientId', {
+    schema: { params: { type: 'object', required: ['clientId'], properties: { clientId: UUID } } },
+  }, async (req) => {
+    const p = await requirePrincipal(req, 'clients:read');
+    const orgScope = await resolveOrganizationScope(p, null);
+    const row = await clientById(req.params.clientId, orgScope);
+    if (!row) throw new DomainError('CLIENT_NOT_FOUND', 'Cliente não encontrado.', 404);
+    return row;
+  });
+
+  app.get('/api/v1/clients/:clientId/machines', {
+    schema: { params: { type: 'object', required: ['clientId'], properties: { clientId: UUID } } },
+  }, async (req) => {
+    const p = await requirePrincipal(req, 'machines:read');
+    const orgScope = await resolveOrganizationScope(p, null);
+    const client = await clientById(req.params.clientId, orgScope);
+    if (!client) throw new DomainError('CLIENT_NOT_FOUND', 'Cliente não encontrado.', 404);
+    return {
+      items: await many(
+        `select m.*,a.id agent_id,a.status agent_status,a.version agent_version,a.last_seen_at
+         from ar_machines m left join lateral(select * from ar_agents x where x.machine_id=m.id order by created_at desc limit 1) a on true
+         where m.client_id=$1 order by m.display_name`,
+        [client.id]
+      ),
+    };
+  });
+
+  app.post('/api/v1/clients/:clientId/machines', {
+    schema: {
+      params: { type: 'object', required: ['clientId'], properties: { clientId: UUID } },
+      body: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['stableKey', 'displayName'],
+        properties: {
+          stableKey: { type: 'string', minLength: 1, maxLength: 300 },
+          displayName: { type: 'string', minLength: 1, maxLength: 200 },
+          hostname: nullable(255),
+          siteId: nullableUuid,
+          metadata: { type: 'object' },
+        },
+      },
+    },
+  }, async (req, reply) => {
+    const p = await requirePrincipal(req, 'machines:manage');
+    const orgScope = await resolveOrganizationScope(p, null);
+    const client = await clientById(req.params.clientId, orgScope);
+    if (!client) throw new DomainError('CLIENT_NOT_FOUND', 'Cliente não encontrado.', 404);
+    const { stableKey, displayName, hostname = null, siteId = null, metadata = {} } = req.body;
+    const machine = await createMachine({
+      clientId: client.id,
+      siteId,
+      stableKey,
+      displayName,
+      hostname,
+      metadata,
+      principal: p,
+      request: req,
+    });
+    return reply.code(201).send(machine);
+  });
+
+  app.get('/api/v1/machines/:machineId', {
+    schema: { params: { type: 'object', required: ['machineId'], properties: { machineId: UUID } } },
+  }, async (req) => {
+    const p = await requirePrincipal(req, 'machines:read');
+    const orgScope = await resolveOrganizationScope(p, null);
+    const row = await machineById(req.params.machineId, orgScope);
+    if (!row) throw new DomainError('MACHINE_NOT_FOUND', 'Máquina não encontrada.', 404);
+    return row;
+  });
+
+  app.get('/api/v1/machines/:machineId/capabilities', {
+    schema: { params: { type: 'object', required: ['machineId'], properties: { machineId: UUID } } },
+  }, async (req) => {
+    const p = await requirePrincipal(req, 'machines:read');
+    const orgScope = await resolveOrganizationScope(p, null);
+    const row = await machineById(req.params.machineId, orgScope);
+    if (!row) throw new DomainError('MACHINE_NOT_FOUND', 'Máquina não encontrada.', 404);
+    return { machineId: row.id, agentId: row.agent_id, capabilities: row.capabilities || {}, observedAt: row.last_seen_at };
+  });
+
+  app.get('/api/v1/machines/:machineId/jobs', {
+    schema: { params: { type: 'object', required: ['machineId'], properties: { machineId: UUID } } },
+  }, async (req) => {
+    const p = await requirePrincipal(req, 'jobs:read');
+    const orgScope = await resolveOrganizationScope(p, null);
+    const row = await machineById(req.params.machineId, orgScope);
+    if (!row) throw new DomainError('MACHINE_NOT_FOUND', 'Máquina não encontrada.', 404);
+    return { items: await many(`select * from ar_jobs where machine_id=$1 and active=true order by name`, [row.id]) };
+  });
+
+  app.get('/api/v1/machines/:machineId/executions', {
+    schema: { params: { type: 'object', required: ['machineId'], properties: { machineId: UUID } } },
+  }, async (req) => {
+    const p = await requirePrincipal(req, 'executions:read');
+    const orgScope = await resolveOrganizationScope(p, null);
+    const row = await machineById(req.params.machineId, orgScope);
+    if (!row) throw new DomainError('MACHINE_NOT_FOUND', 'Máquina não encontrada.', 404);
+    return { items: await many(`select * from ar_executions where machine_id=$1 order by started_at desc limit 200`, [row.id]) };
+  });
+
+  app.post('/api/v1/agents/enrollments', {
+    schema: {
+      body: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['clientId'],
+        properties: {
+          organizationId: UUID,
+          clientId: UUID,
+          siteId: nullableUuid,
+          label: nullable(200),
+          ttlSeconds: { type: 'integer', minimum: 60, maximum: 86400 },
+        },
+      },
+    },
+  }, async (req, reply) => {
+    const p = await requirePrincipal(req, 'agents:enroll');
+    const org = await resolveOrganizationScope(p, req.body.organizationId || null);
+    if (!org) throw new DomainError('ORGANIZATION_REQUIRED', 'organizationId obrigatório.', 400);
+    const client = await clientById(req.body.clientId, org);
+    if (!client) throw new DomainError('CLIENT_NOT_FOUND', 'Cliente não encontrado no escopo.', 404);
+    if (client.organization_status !== 'active' || client.status !== 'active') {
+      throw new DomainError('TENANT_INACTIVE', 'Organização ou cliente inativo.', 409);
+    }
+    const enrollment = await createEnrollment({
+      organizationId: org,
+      clientId: client.id,
+      siteId: req.body.siteId || null,
+      label: req.body.label ?? null,
+      ttlSeconds: req.body.ttlSeconds,
+      principal: p,
+      request: req,
+    });
+    return reply.header('Cache-Control', 'no-store').code(201).send(enrollment);
+  });
+
+  app.post('/api/v1/agents/:agentId/revoke', {
+    schema: {
+      params: { type: 'object', required: ['agentId'], properties: { agentId: UUID } },
+      body: emptyOrNoBody,
+    },
+  }, async (req) => {
+    const p = await requirePrincipal(req, 'agents:revoke');
+    const orgScope = await resolveOrganizationScope(p, null);
+    return tx(async (c) => {
+      const agentRes = await c.query(
+        `select a.id,a.status,c.organization_id
+         from ar_agents a join ar_machines m on m.id=a.machine_id join ar_clients c on c.id=m.client_id
+         where a.id=$1 and ($2::uuid is null or c.organization_id=$2) for update of a`,
+        [req.params.agentId, orgScope]
+      );
+      const agent = agentRes.rows[0];
+      if (!agent) throw new DomainError('AGENT_NOT_FOUND', 'Agente não encontrado.', 404);
+      const r = await c.query(
+        `update ar_agents set status='revoked',revoked_at=now(),updated_at=now() where id=$1 returning id,status,revoked_at`,
+        [agent.id]
+      );
+      await c.query(
+        `update ar_commands set status='cancelled',completed_at=now(),error_code='AGENT_REVOKED',error_summary='Agente revogado antes da conclusão.'
+         where agent_id=$1 and status in ('queued','dispatched','accepted')`,
+        [agent.id]
+      );
+      await writeAudit(c, { organizationId: agent.organization_id, principal: p, action: 'agent.revoke', resourceType: 'agent', resourceId: agent.id, request: req });
+      await appendEvent(c, { organizationId: agent.organization_id, type: 'agent.revoked', aggregateType: 'agent', aggregateId: agent.id, payload: { agentId: agent.id } });
+      return r.rows[0];
+    });
+  });
+
+  app.post('/api/v1/agents/:agentId/inventory-refresh', {
+    schema: {
+      params: { type: 'object', required: ['agentId'], properties: { agentId: UUID } },
+      body: emptyOrNoBody,
+    },
+  }, async (req, reply) => {
+    const p = await requirePrincipal(req, 'jobs:execute');
+    const orgScope = await resolveOrganizationScope(p, null);
+    const agent = await agentById(req.params.agentId, orgScope);
+    assertAgentActive(agent);
+    requireCapability(agent, 'inventoryRefresh');
+    const result = await createCommand({ agent, type: 'refreshInventory', payload: {}, idempotencyKey: idempotency(req), principal: p, request: req });
+    return accepted(reply, result.row, result.existing);
+  });
+
+  app.post('/api/v1/agents/:agentId/diagnostics', {
+    schema: {
+      params: { type: 'object', required: ['agentId'], properties: { agentId: UUID } },
+      body: {
+        anyOf: [
+          {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              includeLogs: { type: 'boolean' },
+              reason: nullable(500),
+            },
+          },
+          { type: 'null' },
+        ],
+      },
+    },
+  }, async (req, reply) => {
+    const p = await requirePrincipal(req, 'diagnostics:request');
+    const orgScope = await resolveOrganizationScope(p, null);
+    const agent = await agentById(req.params.agentId, orgScope);
+    assertAgentActive(agent);
+    requireCapability(agent, 'diagnostics');
+    const body = req.body || {};
+    const payload = {};
+    if (body.includeLogs !== undefined) payload.includeLogs = body.includeLogs;
+    if (body.reason !== undefined) payload.reason = body.reason;
+    const result = await createCommand({ agent, type: 'collectDiagnostics', payload, idempotencyKey: idempotency(req), principal: p, request: req });
+    return accepted(reply, result.row, result.existing);
+  });
+
+  app.post('/api/v1/agents/:agentId/updates', {
+    schema: {
+      params: { type: 'object', required: ['agentId'], properties: { agentId: UUID } },
+      body: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['tag'],
+        properties: {
+          tag: { type: 'string', minLength: 5, maxLength: 64, pattern: '^v?\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$' },
+        },
+      },
+    },
+  }, async (req, reply) => {
+    const p = await requirePrincipal(req, 'agents:update');
+    const orgScope = await resolveOrganizationScope(p, null);
+    const agent = await agentById(req.params.agentId, orgScope);
+    assertAgentActive(agent);
+    requireCapability(agent, 'agentUpdate');
+    const requestedTag = req.body.tag.trim();
+    if (config.approvedAgentVersion) {
+      const normalizedRequested = requestedTag.replace(/^v/i, '');
+      const normalizedApproved = String(config.approvedAgentVersion).trim().replace(/^v/i, '');
+      if (normalizedRequested !== normalizedApproved) {
+        throw new DomainError('UNAPPROVED_AGENT_VERSION', 'Versão solicitada não corresponde à versão aprovada do agente.', 400);
+      }
+    }
+    const result = await createCommand({ agent, type: 'updateAgent', payload: { tag: requestedTag }, idempotencyKey: idempotency(req), principal: p, request: req });
+    return accepted(reply, result.row, result.existing);
+  });
+
+  app.get('/api/v1/jobs/:jobId', {
+    schema: { params: { type: 'object', required: ['jobId'], properties: { jobId: UUID } } },
+  }, async (req) => {
+    const p = await requirePrincipal(req, 'jobs:read');
+    const orgScope = await resolveOrganizationScope(p, null);
+    const job = await jobById(req.params.jobId, orgScope);
+    if (!job) throw new DomainError('JOB_NOT_FOUND', 'Job não encontrado.', 404);
+    return job;
+  });
+
+  app.post('/api/v1/jobs/:jobId/executions', {
+    schema: {
+      params: { type: 'object', required: ['jobId'], properties: { jobId: UUID } },
+      body: {
+        anyOf: [
+          {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              backupType: { type: 'string', enum: ['Default', 'Full', 'FullCopy', 'Diff', 'TranLog', 'TranLogCopy'] },
+            },
+          },
+          { type: 'null' },
+        ],
+      },
+    },
+  }, async (req, reply) => {
+    const p = await requirePrincipal(req, 'jobs:execute');
+    const orgScope = await resolveOrganizationScope(p, null);
+    const job = await jobById(req.params.jobId, orgScope);
+    if (!job) throw new DomainError('JOB_NOT_FOUND', 'Job não encontrado.', 404);
+    const agent = await one(
+      `select a.*,c.organization_id,c.status client_status,o.status organization_status
+       from ar_agents a join ar_machines m on m.id=a.machine_id join ar_clients c on c.id=m.client_id join ar_organizations o on o.id=c.organization_id
+       where a.machine_id=$1 order by a.created_at desc limit 1`,
+      [job.machine_id]
+    );
+    if (!agent) throw new DomainError('AGENT_NOT_FOUND', 'Máquina sem agente ativo.', 409);
+    assertAgentActive(agent);
+    requireCapability(agent, 'jobRun');
+    const backupType = req.body?.backupType || 'Default';
+    const result = await createCommand({
+      agent,
+      jobId: job.id,
+      type: 'executeJob',
+      payload: { jobId: job.id, nativeJobId: job.native_job_id, jobName: job.name, backupType },
+      idempotencyKey: idempotency(req),
+      principal: p,
+      request: req,
+    });
+    return accepted(reply, result.row, result.existing);
+  });
+
+  for (const [method, permission, cap] of [
+    ['post', 'jobs:create', 'jobCreate'],
+    ['patch', 'jobs:update', 'jobUpdate'],
+    ['delete', 'jobs:delete', 'jobDelete'],
+  ]) {
+    const routeOptions = method === 'post'
+      ? {
+          schema: {
+            body: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['machineId'],
+              properties: { machineId: UUID },
+            },
+          },
+        }
+      : {
+          schema: {
+            params: { type: 'object', required: ['jobId'], properties: { jobId: UUID } },
+            body: method === 'patch' ? optionalObject : emptyOrNoBody,
+          },
+        };
+
+    app[method](method === 'post' ? '/api/v1/jobs' : '/api/v1/jobs/:jobId', routeOptions, async (req) => {
+      const p = await requirePrincipal(req, permission);
+      const orgScope = await resolveOrganizationScope(p, null);
+      let machineId = req.body?.machineId;
+      if (method !== 'post') {
+        const job = await jobById(req.params.jobId, orgScope);
+        if (!job) throw new DomainError('JOB_NOT_FOUND', 'Job não encontrado.', 404);
+        machineId = job.machine_id;
+      }
+      const machine = await machineById(machineId, orgScope);
+      if (!machine) throw new DomainError('MACHINE_NOT_FOUND', 'Máquina não encontrada.', 404);
+      const agent = machine.agent_id ? await agentById(machine.agent_id, orgScope) : null;
+      if (!agent) throw new DomainError('AGENT_NOT_FOUND', 'Agente não encontrado.', 409);
+      assertAgentActive(agent);
+      requireCapability(agent, cap);
+      throw new DomainError('CAPABILITY_NOT_IMPLEMENTED', 'Contrato reservado; o fornecedor não expõe mecanismo suportado para esta mutação nesta RC.', 501);
+    });
+  }
+
+  app.get('/api/v1/commands/:commandId', {
+    schema: { params: { type: 'object', required: ['commandId'], properties: { commandId: UUID } } },
+  }, async (req) => {
+    const p = await requirePrincipal(req, 'executions:read');
+    const orgScope = await resolveOrganizationScope(p, null);
+    const row = await one(
+      `select * from ar_commands where id=$1 and ($2::uuid is null or organization_id=$2)`,
+      [req.params.commandId, orgScope]
+    );
+    if (!row) throw new DomainError('COMMAND_NOT_FOUND', 'Comando não encontrado.', 404);
+    return commandView(row);
+  });
+
+  app.post('/api/v1/commands/:commandId/cancel', {
+    schema: {
+      params: { type: 'object', required: ['commandId'], properties: { commandId: UUID } },
+      body: emptyOrNoBody,
+    },
+  }, async (req, reply) => {
+    const p = await requirePrincipal(req, 'executions:cancel');
+    const orgScope = await resolveOrganizationScope(p, null);
+    const row = await one(
+      `select * from ar_commands where id=$1 and ($2::uuid is null or organization_id=$2)`,
+      [req.params.commandId, orgScope]
+    );
+    if (!row) throw new DomainError('COMMAND_NOT_FOUND', 'Comando não encontrado.', 404);
+    if (!['queued', 'dispatched', 'accepted', 'running'].includes(row.status)) {
+      throw new DomainError('COMMAND_ALREADY_TERMINAL', 'Comando já está em estado terminal.', 409);
+    }
+    const agent = await agentById(row.agent_id, orgScope);
+    assertAgentActive(agent);
+    requireCapability(agent, 'commandCancel');
+    const result = await createCommand({ agent, type: 'cancel', payload: { targetCommandId: row.id }, idempotencyKey: idempotency(req), principal: p, request: req });
+    return accepted(reply, result.row, result.existing);
+  });
+
+  app.get('/api/v1/executions/:executionId', {
+    schema: { params: { type: 'object', required: ['executionId'], properties: { executionId: UUID } } },
+  }, async (req) => {
+    const p = await requirePrincipal(req, 'executions:read');
+    const orgScope = await resolveOrganizationScope(p, null);
+    const row = await one(
+      `select e.*,c.organization_id from ar_executions e join ar_machines m on m.id=e.machine_id join ar_clients c on c.id=m.client_id
+       where e.id=$1 and ($2::uuid is null or c.organization_id=$2)`,
+      [req.params.executionId, orgScope]
+    );
+    if (!row) throw new DomainError('EXECUTION_NOT_FOUND', 'Execução não encontrada.', 404);
+    return row;
+  });
+
+  app.get('/api/v1/webhooks', {
+    schema: {
+      querystring: {
+        type: 'object',
+        additionalProperties: false,
+        properties: { organizationId: UUID },
+      },
+    },
+  }, async (req) => {
+    const p = await requirePrincipal(req, 'webhooks:read');
+    const org = await resolveOrganizationScope(p, req.query?.organizationId || null);
+    return {
+      items: await many(
+        `select id,organization_id,name,url,event_types,enabled,created_at,updated_at
+         from ar_webhook_endpoints where ($1::uuid is null or organization_id=$1) order by name`,
+        [org]
+      ),
+    };
+  });
+
+  app.post('/api/v1/webhooks', {
+    schema: {
+      body: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['organizationId', 'name', 'url'],
+        properties: {
+          organizationId: UUID,
+          name: { type: 'string', minLength: 1, maxLength: 200 },
+          url: { type: 'string', minLength: 8, maxLength: 2048 },
+          eventTypes: { type: 'array', maxItems: 100, items: { type: 'string', minLength: 1, maxLength: 100 } },
+        },
+      },
+    },
+  }, async (req, reply) => {
+    const p = await requirePrincipal(req, 'webhooks:manage', req.body.organizationId);
+    const org = await organizationById(req.body.organizationId);
+    if (!org) throw new DomainError('ORGANIZATION_NOT_FOUND', 'Organização não encontrada.', 404);
+    if (org.status !== 'active') throw new DomainError('TENANT_INACTIVE', 'Organização inativa.', 409);
+    const cleanName = req.body.name.trim();
+    if (!cleanName) throw new DomainError('INVALID_NAME', 'Informe um nome válido para o webhook.', 400);
+    await validateWebhookUrl(req.body.url);
+    const secret = randomToken(32);
+    const eventTypes = req.body.eventTypes || [];
+    const row = await tx(async (c) => {
+      const r = await c.query(
+        `insert into ar_webhook_endpoints(organization_id,name,url,event_types,secret_encrypted)
+         values($1,$2,$3,$4,$5) returning id,organization_id,name,url,event_types,enabled,created_at`,
+        [req.body.organizationId, cleanName, req.body.url, eventTypes, encryptSecret(secret)]
+      );
+      await writeAudit(c, {
+        organizationId: req.body.organizationId,
+        principal: p,
+        action: 'webhook.create',
+        resourceType: 'webhook',
+        resourceId: r.rows[0].id,
+        request: req,
+        summary: { url: req.body.url, eventTypes },
+      });
+      return r.rows[0];
+    });
+    return reply.header('Cache-Control', 'no-store').code(201).send({ ...row, secret });
+  });
+
+  app.delete('/api/v1/webhooks/:id', {
+    schema: { params: { type: 'object', required: ['id'], properties: { id: UUID } } },
+  }, async (req, reply) => {
+    const p = await requirePrincipal(req, 'webhooks:manage');
+    const orgScope = await resolveOrganizationScope(p, null);
+    await tx(async (c) => {
+      const res = await c.query(
+        `delete from ar_webhook_endpoints where id=$1 and ($2::uuid is null or organization_id=$2) returning id,organization_id`,
+        [req.params.id, orgScope]
+      );
+      const row = res.rows[0];
+      if (!row) throw new DomainError('WEBHOOK_NOT_FOUND', 'Webhook não encontrado.', 404);
+      await writeAudit(c, { organizationId: row.organization_id, principal: p, action: 'webhook.delete', resourceType: 'webhook', resourceId: row.id, request: req });
+    });
     return reply.code(204).send();
   });
 
-  app.post('/api/v1/realtime/token',async(req)=>{const p=await requirePrincipal(req,'clients:read');return {token:signCompactToken({kind:'ui',actorId:p.actorId,organizationId:p.organizationId,role:p.role},config.realtimeSigningSecret,120),expiresIn:120,url:config.publicWsUrl.replace(/\/ws\/agent$/,'/ws/ui')};});
+  app.get('/api/v1/integrations/api-keys', {
+    schema: {
+      querystring: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          organizationId: UUID,
+          limit: { type: 'integer', minimum: 1, maximum: 500 },
+          offset: { type: 'integer', minimum: 0 },
+        },
+      },
+    },
+  }, async (req) => {
+    const p = await requirePrincipal(req, 'integrations:manage');
+    if (p.authMethod !== 'session') throw new DomainError('SESSION_REQUIRED', 'Gerenciamento de credenciais exige sessão de usuário.', 403);
+    const orgId = await resolveOrganizationScope(p, req.query?.organizationId || null);
+    if (!orgId) throw new DomainError('ORGANIZATION_REQUIRED', 'organizationId obrigatório para listar credenciais.', 400);
+    const org = await organizationById(orgId);
+    if (!org) throw new DomainError('ORGANIZATION_NOT_FOUND', 'Organização não encontrada.', 404);
+    if (!org.auth_organization_id) throw new DomainError('AUTH_ORGANIZATION_NOT_LINKED', 'Organização sem vínculo com o provedor de identidade.', 409);
+
+    const limit = req.query?.limit ?? 100;
+    const offset = req.query?.offset ?? 0;
+    const rows = await many(
+      `select id,name,prefix,start,enabled,permissions,metadata,"createdAt","expiresAt","lastRequest",
+              count(*) over()::int as total_count
+       from apikey
+       where "referenceId"=$1 and "configId"='integration'
+       order by "createdAt" desc, id asc
+       limit $2 offset $3`,
+      [org.auth_organization_id, limit, offset]
+    );
+    const total = rows[0]?.total_count ?? (offset === 0 ? 0 : Number((await one(
+      `select count(*)::int as total_count from apikey where "referenceId"=$1 and "configId"='integration'`,
+      [org.auth_organization_id]
+    ))?.total_count || 0));
+
+    return {
+      items: rows.map((key) => ({
+        id: key.id,
+        name: key.name,
+        prefix: key.prefix,
+        start: key.start,
+        enabled: key.enabled,
+        permissions: parseJsonColumn(key.permissions, {}),
+        metadata: parseJsonColumn(key.metadata, {}),
+        createdAt: key.createdAt,
+        expiresAt: key.expiresAt,
+        lastRequest: key.lastRequest,
+      })),
+      total,
+    };
+  });
+
+  app.post('/api/v1/integrations/api-keys', {
+    schema: {
+      body: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['organizationId', 'name'],
+        properties: {
+          organizationId: UUID,
+          name: { type: 'string', minLength: 1, maxLength: 100 },
+          purpose: { type: 'string', minLength: 1, maxLength: 100 },
+          expiresIn: { type: 'integer', minimum: 60, maximum: 31536000 },
+          permissions: apiKeyPermissionsSchema,
+        },
+      },
+    },
+  }, async (req, reply) => {
+    const p = await requirePrincipal(req, 'integrations:manage', req.body.organizationId);
+    if (p.authMethod !== 'session' || !p.userId) {
+      throw new DomainError('SESSION_REQUIRED', 'Criação de credenciais exige sessão de usuário.', 403);
+    }
+    const orgId = await resolveOrganizationScope(p, req.body.organizationId);
+    if (!orgId) throw new DomainError('ORGANIZATION_REQUIRED', 'organizationId obrigatório.', 400);
+    const org = await organizationById(orgId);
+    if (!org) throw new DomainError('ORGANIZATION_NOT_FOUND', 'Organização não encontrada.', 404);
+    if (org.status !== 'active') throw new DomainError('TENANT_INACTIVE', 'Organização inativa.', 409);
+    if (!org.auth_organization_id) {
+      throw new DomainError('AUTH_ORGANIZATION_NOT_LINKED', 'Organização sem vínculo com o provedor de identidade.', 409);
+    }
+
+    const cleanName = req.body.name.trim();
+    if (!cleanName) throw new DomainError('INVALID_NAME', 'Informe um nome válido para a credencial.', 400);
+
+    const permissions = req.body.permissions || { clients: ['read'], machines: ['read'], jobs: ['read'], executions: ['read'] };
+    for (const [resource, actions] of Object.entries(permissions)) {
+      const allowedActions = ALLOWED_API_KEY_PERMISSIONS[resource];
+      if (!allowedActions || !Array.isArray(actions) || actions.length === 0) {
+        throw new DomainError('INVALID_PERMISSIONS', `Recurso ou ações inválidas em permissions: ${resource}`, 400);
+      }
+      for (const action of actions) {
+        if (!allowedActions.includes(action)) {
+          throw new DomainError('INVALID_PERMISSIONS', `Ação não permitida em permissions: ${resource}:${action}`, 400);
+        }
+        const perm = `${resource}:${action}`;
+        if (perm === 'integrations:manage' || !hasPermission(p.role, perm)) {
+          throw new DomainError('FORBIDDEN_SCOPE', `Seu perfil não pode emitir a permissão ${perm} para uma chave de API.`, 403);
+        }
+      }
+    }
+
+    const keyBody = {
+      configId: 'integration',
+      name: cleanName,
+      organizationId: org.auth_organization_id,
+      userId: p.userId,
+      prefix: 'ar_',
+      metadata: { organizationId: orgId, purpose: String(req.body.purpose || 'integration').trim().slice(0, 100) },
+      permissions,
+    };
+    if (req.body.expiresIn !== undefined) keyBody.expiresIn = req.body.expiresIn;
+
+    const result = await auth.api.createApiKey({ body: keyBody });
+    try {
+      await tx(async (c) =>
+        writeAudit(c, {
+          organizationId: orgId,
+          principal: p,
+          action: 'integration.api_key.create',
+          resourceType: 'api_key',
+          resourceId: result.id,
+          request: req,
+          summary: { name: result.name, permissions },
+        })
+      );
+    } catch (auditError) {
+      await pool.query(`delete from apikey where id=$1 and "referenceId"=$2 and "configId"='integration'`, [result.id, org.auth_organization_id]).catch(() => {});
+      throw auditError;
+    }
+
+    return reply.header('Cache-Control', 'no-store').code(201).send({
+      id: result.id,
+      name: result.name,
+      key: result.key,
+      prefix: result.prefix,
+      start: result.start,
+      permissions: result.permissions,
+      createdAt: result.createdAt,
+      expiresAt: result.expiresAt,
+    });
+  });
+
+  app.delete('/api/v1/integrations/api-keys/:id', {
+    schema: {
+      params: { type: 'object', required: ['id'], properties: { id: authKeyId } },
+      querystring: { type: 'object', additionalProperties: false, required: ['organizationId'], properties: { organizationId: UUID } },
+    },
+  }, async (req, reply) => {
+    const p = await requirePrincipal(req, 'integrations:manage');
+    if (p.authMethod !== 'session') throw new DomainError('SESSION_REQUIRED', 'Revogação de credenciais exige sessão de usuário.', 403);
+    const orgId = await resolveOrganizationScope(p, req.query.organizationId);
+    if (!orgId) throw new DomainError('ORGANIZATION_REQUIRED', 'organizationId obrigatório para revogar credenciais.', 400);
+    const org = await organizationById(orgId);
+    if (!org) throw new DomainError('ORGANIZATION_NOT_FOUND', 'Organização não encontrada.', 404);
+    if (!org.auth_organization_id) throw new DomainError('AUTH_ORGANIZATION_NOT_LINKED', 'Organização sem vínculo com o provedor de identidade.', 409);
+
+    await tx(async (c) => {
+      const deleted = await c.query(
+        `delete from apikey where id=$1 and "referenceId"=$2 and "configId"='integration' returning id`,
+        [req.params.id, org.auth_organization_id]
+      );
+      if (!deleted.rowCount) {
+        throw new DomainError('API_KEY_NOT_FOUND', 'Credencial não encontrada no escopo.', 404);
+      }
+      await writeAudit(c, {
+        organizationId: orgId,
+        principal: p,
+        action: 'integration.api_key.delete',
+        resourceType: 'api_key',
+        resourceId: req.params.id,
+        request: req,
+      });
+    });
+    return reply.code(204).send();
+  });
+
+  app.post('/api/v1/realtime/token', async (req, reply) => {
+    const p = await requirePrincipal(req, 'clients:read');
+    const orgId = await resolveOrganizationScope(p, null);
+    const scope = p.role === 'platform_owner' ? 'global' : 'organization';
+    reply.header('Cache-Control', 'no-store');
+    return {
+      token: signCompactToken(
+        { kind: 'ui', actorId: p.actorId, organizationId: orgId, role: p.role, scope },
+        config.realtimeSigningSecret,
+        120
+      ),
+      expiresIn: 120,
+      url: config.publicWsUrl.replace(/\/ws\/agent$/, '/ws/ui'),
+    };
+  });
 }
