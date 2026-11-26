@@ -1,6 +1,6 @@
 ﻿Set-StrictMode -Version 2.0
 
-$script:AutoRunnerVersion = '3.0.3'
+$script:AutoRunnerVersion = '3.5.0'
 $script:AutoRunnerReleaseChannel = 'Stable'
 $script:ConfigSchemaVersion = 6
 $script:DefaultSupportDir = Join-Path $env:ProgramData 'SQLBackupAndFTPAuto'
@@ -2529,14 +2529,14 @@ function Get-AutoRunnerUnsafeAclEntries {
     # Avalia por SID em SecurityIdentifier (independente de idioma do Windows) e
     # inclui GENERIC_ALL (0x10000000) e GENERIC_WRITE (0x40000000) junto aos
     # direitos atômicos de escrita, preservando ReadAndExecute legítimo.
-    $writeMask = [uint32]([Security.AccessControl.FileSystemRights]::WriteData -bor
+    $writeMask = (([int64][int]([Security.AccessControl.FileSystemRights]::WriteData -bor
         [Security.AccessControl.FileSystemRights]::AppendData -bor
         [Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
         [Security.AccessControl.FileSystemRights]::WriteAttributes -bor
         [Security.AccessControl.FileSystemRights]::Delete -bor
         [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
         [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
-        [Security.AccessControl.FileSystemRights]::TakeOwnership) -bor [uint32]0x10000000 -bor [uint32]0x40000000
+        [Security.AccessControl.FileSystemRights]::TakeOwnership)) -band [int64]0xFFFFFFFF) -bor [int64]0x10000000 -bor [int64]0x40000000
     $targets = [System.Collections.Generic.List[string]]::new()
     $targets.Add($Path)
     if (-not $CurrentOnly -and (Test-Path -LiteralPath $Path -PathType Container)) {
@@ -2547,7 +2547,7 @@ function Get-AutoRunnerUnsafeAclEntries {
         foreach ($entry in @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))) {
             $sid = [string]$entry.IdentityReference.Value
             if ($sid -notin $broadSids -or $entry.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
-            $rights = [uint32]([int]$entry.FileSystemRights)
+            $rights = ([int64][int]$entry.FileSystemRights) -band [int64]0xFFFFFFFF
             if ($DenyAnyBroadRead -or (($rights -band $writeMask) -ne 0)) {
                 $issues.Add("$target | $sid | $($entry.FileSystemRights) | herdado=$($entry.IsInherited)")
             }

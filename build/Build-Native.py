@@ -188,7 +188,7 @@ def main() -> int:
             make_version_res(version, channel, description, output.name, ver_res)
             # /GS- is intentional for this CRT-free bootstrap. All large buffers are static,
             # every append is capacity checked, and the sources are statically analyzed in CI.
-            run([clang, "--target=x86_64-pc-windows-msvc", "/c", "/O2", "/Oi-", "/GS-", "/Zl", "/W4", "/WX", source, "/Fo:" + str(obj)], native)
+            run([clang, "--target=x86_64-pc-windows-msvc", "/c", "/O1", "/Oi-", "/GS-", "/Zl", "/W4", "/WX", source, "/Fo:" + str(obj)], native)
             run(
                 [
                     link,

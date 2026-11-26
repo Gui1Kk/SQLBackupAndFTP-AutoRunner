@@ -25,9 +25,10 @@ python .\build\Build-Release.py --root . --output .\dist
 Artefatos:
 
 ```text
-dist\SQLBackupAndFTP-AutoRunner-Setup-v3.0.3.exe
-dist\SQLBackupAndFTP-AutoRunner-v3.0.3-Portable.zip
-dist\SQLBackupAndFTP-AutoRunner-v3.0.3-Source.zip
+dist\SQLBackupAndFTP-AutoRunner-Setup-v3.5.0.exe
+dist\SQLBackupAndFTP-AutoRunner-v3.5.0-Portable.zip
+dist\SQLBackupAndFTP-AutoRunner-v3.5.0-Source.zip
+dist\SQLBackupAndFTP-AutoRunner-v3.5.0-ControlPlane.zip
 dist\RELEASE-MANIFEST.json
 dist\SHA256SUMS.txt
 ```
@@ -58,9 +59,9 @@ python .\tests\State-Machine-Fuzz.py --iterations 100000 --seed 20260807
 ## QA dos pacotes
 
 ```powershell
-python .\tests\Setup-Installer-QA.py .\dist\SQLBackupAndFTP-AutoRunner-Setup-v3.0.3.exe
-python .\tests\Release-Package-QA.py .\dist\SQLBackupAndFTP-AutoRunner-v3.0.3-Portable.zip .\dist\SQLBackupAndFTP-AutoRunner-v3.0.3-Portable.zip.sha256.txt
-python .\tests\Source-Package-QA.py .\dist\SQLBackupAndFTP-AutoRunner-v3.0.3-Source.zip .\dist\SQLBackupAndFTP-AutoRunner-v3.0.3-Source.zip.sha256.txt
+python .\tests\Setup-Installer-QA.py .\dist\SQLBackupAndFTP-AutoRunner-Setup-v3.5.0.exe
+python .\tests\Release-Package-QA.py .\dist\SQLBackupAndFTP-AutoRunner-v3.5.0-Portable.zip .\dist\SQLBackupAndFTP-AutoRunner-v3.5.0-Portable.zip.sha256.txt
+python .\tests\Source-Package-QA.py .\dist\SQLBackupAndFTP-AutoRunner-v3.5.0-Source.zip .\dist\SQLBackupAndFTP-AutoRunner-v3.5.0-Source.zip.sha256.txt
 ```
 
 ## QA no Windows
@@ -88,7 +89,7 @@ O build MSI recompila os três executáveis nativos antes de montar o payload.
 ## Assinatura
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build\Sign-Release.ps1 -Path .\dist\SQLBackupAndFTP-AutoRunner-Setup-v3.0.3.exe -CertificateThumbprint SEU_THUMBPRINT
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build\Sign-Release.ps1 -Path .\dist\SQLBackupAndFTP-AutoRunner-Setup-v3.5.0.exe -CertificateThumbprint SEU_THUMBPRINT
 ```
 
 Nunca versione PFX, senha, certificado privado ou chave privada.

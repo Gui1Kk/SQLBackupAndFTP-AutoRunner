@@ -103,7 +103,7 @@ __declspec(dllimport) void WINAPI ExitProcess(DWORD);
 __declspec(dllimport) int WINAPI MessageBoxW(void*,LPCWSTR,LPCWSTR,unsigned int);
 __declspec(dllimport) BOOL WINAPI ConvertStringSecurityDescriptorToSecurityDescriptorW(LPCWSTR,DWORD,LPVOID*,DWORD*);
 
-static WCHAR g_self[32768],g_temp[32768],g_dir[32768],g_zip[32768],g_sys[32768],g_ps[32768],g_psmod[32768],g_cmd[32768],g_log[32768];
+static WCHAR g_self[32768],g_temp[32768],g_dir[32768],g_zip[32768],g_sys[32768],g_ps[32768],g_psmod[32768],g_cmd[32768],g_log[32768],g_probe[32768];
 static BYTE g_buffer[65536];
 static char g_utf8[8192];
 static BOOL g_silent;
@@ -219,14 +219,13 @@ static int ensure_dir_no_reparse(const WCHAR*path){
 static int has_ancestor_reparse_or_not_dir(const WCHAR*path){
     unsigned int n=wlen(path);
     if(n<3||!is_ascii_alpha(path[0])||path[1]!=L':'||path[2]!=L'\\')return 1;
-    WCHAR probe[32768];
-    if(!wcopy_s(probe,32768,path))return 1;
-    while(n>3&&probe[n-1]==L'\\')probe[--n]=0;
+    if(!wcopy_s(g_probe,32768,path))return 1;
+    while(n>3&&g_probe[n-1]==L'\\')g_probe[--n]=0;
     for(unsigned int i=3;i<=n;i++){
-        if(probe[i]==L'\\'||probe[i]==0){
-            WCHAR saved=probe[i];probe[i]=0;
-            DWORD a=GetFileAttributesW(probe);
-            probe[i]=saved;
+        if(g_probe[i]==L'\\'||g_probe[i]==0){
+            WCHAR saved=g_probe[i];g_probe[i]=0;
+            DWORD a=GetFileAttributesW(g_probe);
+            g_probe[i]=saved;
             if(a==INVALID_FILE_ATTRIBUTES||!(a&FILE_ATTRIBUTE_DIRECTORY)||(a&FILE_ATTRIBUTE_REPARSE_POINT))return 1;
         }
     }

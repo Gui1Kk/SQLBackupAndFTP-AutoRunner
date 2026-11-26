@@ -6,12 +6,12 @@
   <img alt="Windows Agent" src="https://img.shields.io/badge/Agent-Windows%20x64-0078D4">
   <img alt="Control Plane" src="https://img.shields.io/badge/Control%20Plane-Docker-2496ED">
   <img alt="Node" src="https://img.shields.io/badge/Node-24%20LTS-339933">
-  <img alt="Version" src="https://img.shields.io/badge/version-3.0.3-1F6FEB">
+  <img alt="Version" src="https://img.shields.io/badge/version-3.5.0-1F6FEB">
 </p>
 
 ## Instalar no Windows
 
-Baixe o [instalador 3.0.3 para Windows x64](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/download/v3.0.3/SQLBackupAndFTP-AutoRunner-Setup-v3.0.3.exe), acesse `/download/windows` na Central (que redireciona dinamicamente para o instalador mais recente no GitHub Releases) ou consulte os pacotes e checksums na [relação de releases](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/latest).
+Baixe o [instalador 3.5.0 para Windows x64](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/download/v3.5.0/SQLBackupAndFTP-AutoRunner-Setup-v3.5.0.exe), acesse `/download/windows` na Central (que redireciona dinamicamente para o instalador mais recente no GitHub Releases) ou consulte os pacotes e checksums na [relação de releases](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/latest).
 
 1. Execute o instalador e abra o AutoRunner.
 2. Use **Instalar automação** para selecionar os jobs existentes do SQLBackupAndFTP que devem rodar na inicialização do Windows.
@@ -19,6 +19,15 @@ Baixe o [instalador 3.0.3 para Windows x64](https://github.com/Gui1Kk/SQLBackupA
 
 > [!IMPORTANT]
 > O instalador distribuído nesta release não tem assinatura Authenticode. Em cada ambiente, valide instalação, reinicialização, backup no destino e restauração antes de uso crítico.
+
+## O que há na 3.5
+
+A versão **3.5.0 (Stable)** consolida a gestão remota completa de jobs e o ciclo autônomo de atualização do agente, além de uma rodada ampla de hardening em toda a stack (PRs `#20`–`#31`):
+
+- **Gestão remota de jobs pela Central Web**: além de acompanhar status e disparar jobs existentes, a Central passa a permitir **criar, editar e excluir jobs** e consultar **logs nativos por job** (via snapshots read-only do `routines.db` e CLI oficial `SqlBak.Job.Cli.exe` com `--export-job`, `--import-job` e `--delete-job`), preservando a regra invariante de zero escrita direta nos bancos internos do SQLBackupAndFTP.
+- **Auto-update silencioso a cada 2–6 horas**: o aplicativo Windows e o agente verificam automaticamente o GitHub Releases na inicialização e em intervalos criptograficamente aleatórios entre **2 e 6 horas** (`RNGCryptoServiceProvider`), validam a release e os checksums de `SHA256SUMS.txt` e aplicam atualizações sem intervenção do usuário.
+- **Download dinâmico da última release**: `/download/windows` e `/api/v1/version` consultam dinamicamente a release mais recente publicada no GitHub Releases (sem hardcode de versão no frontend), redirecionando com `302` direto para o Setup atual.
+- **Hardening de segurança e confiabilidade**: isolamento rigoroso de organização antes de consultas SQL, payloads selados por comando, webhooks `v2.` com HKDF + AES-GCM AAD e DNS pinning, WebSockets sem compressão (`perMessageDeflate: false`), limites de profundidade/campos/taxa e correção de cursores `timestamptz::text` no GraphQL, headers de segurança e CSP endurecidos na Vercel e no Caddy, tipagem TypeScript zerando erros no `tsc`, e build/staging/desinstalação mais seguros.
 
 ## O que é a 3.0
 
@@ -50,12 +59,13 @@ REST   GraphQL   WSS
 
 PostgreSQL é a fonte de verdade de comandos, inventário, auditoria e outbox. A entrega ao agente é assíncrona e tolera reconexão.
 
-## Artefatos 3.0.3
+## Artefatos 3.5.0
 
-- `SQLBackupAndFTP-AutoRunner-Setup-v3.0.3.exe` para instalação, atualização e reparo no Windows x64.
-- `SQLBackupAndFTP-AutoRunner-v3.0.3-Portable.zip` para uso portátil.
-- `SQLBackupAndFTP-AutoRunner-v3.0.3-Source.zip` com o código-fonte empacotado (incluindo `deploy/docker` e `deploy/windows` para deploy independente com Docker).
-- `SHA256SUMS.txt` para conferir o arquivo baixado antes de executá-lo.
+- `SQLBackupAndFTP-AutoRunner-Setup-v3.5.0.exe` para instalação, atualização e reparo no Windows x64.
+- `SQLBackupAndFTP-AutoRunner-v3.5.0-Portable.zip` para uso portátil.
+- `SQLBackupAndFTP-AutoRunner-v3.5.0-Source.zip` com o código-fonte empacotado (incluindo `deploy/docker` e `deploy/windows` para deploy independente com Docker).
+- `SQLBackupAndFTP-AutoRunner-v3.5.0-ControlPlane.zip` com o pacote pronto de deploy do Control Plane e da Central Web.
+- `RELEASE-MANIFEST.json`, `SHA256SUMS.txt` e arquivos `*.sha256.txt` para conferir a integridade dos binários antes de executá-los.
 
 ## Control Plane
 
@@ -85,7 +95,7 @@ Consulte a [documentação da API em Scalar](https://alpha-autorunner.vercel.app
 
 A detecção local continua dinâmica por Registro 32/64, serviço, processo, App Paths, atalhos, caminhos conhecidos, busca limitada em volumes fixos e seleção manual. O AutoRunner pode ser instalado antes do SQLBackupAndFTP e oferece link oficial de download mediante confirmação.
 
-A 3.0 executa remotamente **jobs existentes** usando a CLI suportada pelo produto. Criar/editar/excluir job permanece capability-gated e não é simulado alterando `context.db` diretamente.
+A versão 3.5 passa a suportar, além da execução remota de **jobs existentes**, a leitura sanitizada, criação, edição e exclusão de jobs e a consulta de logs por job via CLI oficial do produto (`SqlBak.Job.Cli.exe` com `--export-job`, `--import-job` e `--delete-job`) e leitura read-only controlada, mantendo proibida qualquer escrita direta em `context.db` ou `routines.db`.
 
 ### Configuração local simples por padrão
 
@@ -174,7 +184,7 @@ O gate nativo Windows continua em `scripts/Invoke-QA.ps1`.
 
 ## Documentação 3.x
 
-A arquitetura está descrita na [documentação de design](docs/3.0.0-RC/README.md). Consulte o [histórico de versões](CHANGELOG.md) e o [roteiro de homologação Windows](docs/HOMOLOGACAO_3_0_1.md).
+A arquitetura está descrita na [documentação de design](docs/3.0.0-RC/README.md). Consulte o [histórico de versões](CHANGELOG.md), os [roteiros de homologação Windows](docs/HOMOLOGACAO_3_5_0.md) e o [registro de releases](docs/RELEASES.md).
 
 ## Nota sobre 2.3.5 RC
 

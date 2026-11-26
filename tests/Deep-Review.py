@@ -4,9 +4,12 @@ This is intentionally separate from Static-QA.py and does not execute PowerShell
 """
 from __future__ import annotations
 import json
+import os
 import re
 import sys
 from pathlib import Path
+
+IGNORED_DIRS = {".git", "node_modules", ".venv", "dist", "test-results", "__pycache__"}
 
 ROOT = Path(__file__).resolve().parents[1]
 RESULTS: list[dict[str, object]] = []
@@ -32,7 +35,13 @@ setup_wizard = text("scripts/Setup-Wizard.ps1")
 setup_native = text("native/setup.c")
 msi_bridge_native = text("native/msi-bridge.c")
 qa = text("scripts/Invoke-QA.ps1")
-all_ps = "\n".join(text(str(p.relative_to(ROOT))) for p in sorted([*ROOT.rglob("*.ps1"), *ROOT.rglob("*.psm1")]))
+ps_paths: list[Path] = []
+for dirpath, dirnames, filenames in os.walk(ROOT):
+    dirnames[:] = sorted(d for d in dirnames if d not in IGNORED_DIRS)
+    for name in sorted(filenames):
+        if name.lower().endswith((".ps1", ".psm1")):
+            ps_paths.append(Path(dirpath) / name)
+all_ps = "\n".join(text(str(p.relative_to(ROOT))) for p in sorted(ps_paths))
 
 # Security and code-execution surface.
 for label, pattern in {
@@ -110,7 +119,7 @@ for label, token in validation_tokens.items():
     check(f"Validação final cobre {label}", token in validation_block, token)
 
 # Removal boundary.
-check("Uninstaller exige identidade do produto", "Product') -ne 'SQLBackupAndFTP AutoRunner'" in uninstaller, "config Product")
+check("Uninstaller exige identidade do produto", "Product') -eq 'SQLBackupAndFTP AutoRunner'" in uninstaller and "Recusa de remoção: a pasta não contém uma instalação identificável do AutoRunner." in uninstaller, "config Product")
 check("Uninstaller recusa reparse point", uninstaller.count("ReparsePoint") >= 1 and "Test-AutoRunnerSupportPath" in uninstaller, "dupla validação")
 check("Validação percorre reparse points ancestrais", "function Test-AutoRunnerPathHasReparsePoint" in core and "StopAtPath" in core, "não verifica apenas a folha")
 if MAJOR_VERSION >= 3:
