@@ -2,7 +2,7 @@ import { GraphQLScalarType, Kind } from 'graphql';
 import { many, one } from '../../shared/src/db.ts';
 import { getPrincipal, resolveOrganizationScope } from '../../shared/src/authz.ts';
 import { DomainError } from '../../shared/src/problem.ts';
-import { decodeCursor, encodeCursor } from '../../shared/src/pagination.ts';
+import { decodeCursor, encodeCursor, parseCursorTimestamp } from '../../shared/src/pagination.ts';
 import { listen } from '../../shared/src/events.ts';
 import { config } from '../../shared/src/config.ts';
 import { log } from '../../shared/src/logger.ts';
@@ -157,7 +157,7 @@ function timeCursor(after: unknown) {
   if (!parsed || typeof parsed.createdAt !== 'string' || typeof parsed.id !== 'string') {
     throw new DomainError('CURSOR_INVALID', 'Cursor inválido.', 400);
   }
-  if (Number.isNaN(Date.parse(parsed.createdAt)) || !UUID_RE.test(parsed.id)) {
+  if (Number.isNaN(parseCursorTimestamp(parsed.createdAt)) || !UUID_RE.test(parsed.id)) {
     throw new DomainError('CURSOR_INVALID', 'Cursor inválido.', 400);
   }
   return parsed;

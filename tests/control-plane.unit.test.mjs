@@ -32,7 +32,7 @@ const {
   encryptSecret,
   decryptSecret,
 } = await import('../services/shared/src/crypto.ts');
-const { encodeCursor, decodeCursor, clampPageSize } = await import('../services/shared/src/pagination.ts');
+const { encodeCursor, decodeCursor, clampPageSize, parseCursorTimestamp } = await import('../services/shared/src/pagination.ts');
 const { redactText, redactObject } = await import('../services/shared/src/redaction.ts');
 const { id, normalizeSlug } = await import('../services/shared/src/ids.ts');
 const {
@@ -151,6 +151,26 @@ test('Pagination: cursor roundtrip, invalid cursor handling and clampPageSize bo
 
   const snakeCursor = encodeCursor({ created_at: row.createdAt, id: row.id });
   assert.deepEqual(decodeCursor(snakeCursor), row);
+
+  const pgFormats = [
+    '2026-11-25 14:23:45.123456+00',
+    '2026-11-25 14:23:45+00',
+    '2026-11-25 11:23:45.123456-03',
+    '2026-11-25 14:23:45.123456+05:30',
+    '2026-11-25 14:23:45.123456+0000',
+    '2026-11-25T14:23:45.123Z',
+  ];
+  for (const ts of pgFormats) {
+    const pgRow = { createdAt: ts, id: row.id };
+    assert.deepEqual(decodeCursor(encodeCursor(pgRow)), pgRow);
+  }
+  assert.equal(parseCursorTimestamp('2026-11-25 14:23:45.123456+00'), Date.parse('2026-11-25T14:23:45.123Z'));
+  assert.equal(parseCursorTimestamp('2026-11-25 11:23:45.123456-03'), Date.parse('2026-11-25T14:23:45.123Z'));
+
+  const badTsCursor = encodeCursor({ createdAt: '2026-99-99 14:23:45+00', id: row.id });
+  assert.equal(decodeCursor(badTsCursor), null);
+  const badInjectCursor = encodeCursor({ createdAt: "2026-11-25 14:23:45+00' OR 1=1--", id: row.id });
+  assert.equal(decodeCursor(badInjectCursor), null);
 
   assert.equal(decodeCursor(null), null);
   assert.equal(decodeCursor(''), null);
