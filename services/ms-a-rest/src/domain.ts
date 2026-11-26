@@ -479,6 +479,69 @@ export function commandView(row) {
   return { commandId:row.id,status:row.status,type:row.type,createdAt:row.created_at,expiresAt:row.expires_at,dispatchedAt:row.dispatched_at,acceptedAt:row.accepted_at,startedAt:row.started_at,completedAt:row.completed_at,result:sanitizeCommandResult(row.result),errorCode:row.error_code,errorSummary:row.error_summary };
 }
 
+function normalizeDurationSeconds(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+export function executionView(row) {
+  const durationSeconds = normalizeDurationSeconds(row.duration_seconds);
+  const summary = row.summary === null || row.summary === undefined ? null : redactText(String(row.summary));
+  return {
+    id: row.id,
+    job_id: row.job_id ?? null,
+    jobId: row.job_id ?? null,
+    machine_id: row.machine_id,
+    machineId: row.machine_id,
+    client_id: row.client_id ?? null,
+    clientId: row.client_id ?? null,
+    organization_id: row.organization_id ?? null,
+    organizationId: row.organization_id ?? null,
+    command_id: row.command_id ?? null,
+    commandId: row.command_id ?? null,
+    source: row.source,
+    backup_type: row.backup_type ?? null,
+    backupType: row.backup_type ?? null,
+    status: row.status,
+    started_at: row.started_at,
+    startedAt: row.started_at,
+    completed_at: row.completed_at ?? null,
+    completedAt: row.completed_at ?? null,
+    duration_seconds: durationSeconds,
+    durationSeconds,
+    exit_code: row.exit_code ?? null,
+    exitCode: row.exit_code ?? null,
+    error_category: row.error_category ?? null,
+    errorCategory: row.error_category ?? null,
+    summary,
+    raw_sanitized: row.raw_sanitized ?? {},
+    hasCliOutput: Boolean(row.has_cli_output),
+  };
+}
+
+export function executionLogView(row) {
+  const durationSeconds = normalizeDurationSeconds(row.duration_seconds);
+  return {
+    executionId: row.id,
+    jobId: row.job_id ?? null,
+    machineId: row.machine_id,
+    clientId: row.client_id ?? null,
+    organizationId: row.organization_id ?? null,
+    commandId: row.command_id ?? null,
+    source: row.source,
+    backupType: row.backup_type ?? null,
+    status: row.status,
+    startedAt: row.started_at,
+    completedAt: row.completed_at ?? null,
+    durationSeconds,
+    exitCode: row.exit_code ?? null,
+    errorCategory: row.error_category ?? null,
+    summary: row.summary === null || row.summary === undefined ? null : redactText(String(row.summary)),
+    cliOutput: row.cli_output === null || row.cli_output === undefined ? null : redactText(String(row.cli_output)),
+  };
+}
+
 export async function listClients(orgId=null) {
   return many(`select c.*,count(distinct m.id)::int machines_total,count(distinct j.id) filter(where j.active and lower(coalesce(j.job_type,'')) <> 'restore')::int jobs_total,
     count(distinct a.id) filter(where a.status='online')::int agents_online from ar_clients c

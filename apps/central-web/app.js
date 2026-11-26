@@ -36,6 +36,7 @@ const state = {
   clientOrder: { key: 'name', ascending: true },
   machineOrder: { key: 'displayName', ascending: true },
   executionOrder: { key: 'startedAt', ascending: false },
+  executionFilter: { organizationId: '', clientId: '', status: '' },
 };
 
 const statusNames = {
@@ -57,6 +58,7 @@ const statusNames = {
   expired: 'Expirado',
   revoked: 'Revogado',
   dead_letter: 'Falha definitiva',
+  unknown: 'Desconhecido',
 };
 
 const number = new Intl.NumberFormat('pt-BR');
@@ -601,6 +603,33 @@ function populateSelectors() {
   syncSelectOptions($('#enrollOrg'), orgOptions);
   syncSelectOptions($('#integrationOrg'), orgOptions);
   updateEnrollmentClients();
+  const execOrg = $('#executionOrgFilter');
+  if (execOrg) {
+    syncSelectOptions(execOrg, [{ value: '', label: 'Todas as organizações' }, ...orgOptions]);
+    if (state.executionFilter.organizationId && orgOptions.some((o) => o.value === state.executionFilter.organizationId)) {
+      execOrg.value = state.executionFilter.organizationId;
+    } else {
+      execOrg.value = '';
+      state.executionFilter.organizationId = '';
+    }
+    updateExecutionClients();
+  }
+}
+
+function updateExecutionClients() {
+  const clientSelect = $('#executionClientFilter');
+  if (!clientSelect) return;
+  const org = $('#executionOrgFilter')?.value || '';
+  const clients = state.clients
+    .filter((c) => !org || c.organizationId === org)
+    .map((c) => ({ value: c.id, label: `${c.name}${c.code ? ` (${c.code})` : ''}` }));
+  syncSelectOptions(clientSelect, [{ value: '', label: 'Todos os clientes' }, ...clients]);
+  if (state.executionFilter.clientId && clients.some((c) => c.value === state.executionFilter.clientId)) {
+    clientSelect.value = state.executionFilter.clientId;
+  } else {
+    clientSelect.value = '';
+    state.executionFilter.clientId = '';
+  }
 }
 
 function updateEnrollmentClients() {
@@ -1605,33 +1634,187 @@ async function openJobEditor(machineId,jobId=null){
 }
 
 function executionMachine(execution) { return state.machines.find((machine) => machine.id === execution.machineId); }
+function executionClientId(execution) { return execution.clientId || executionMachine(execution)?.clientId || ''; }
+function executionOrgId(execution) {
+  const m = executionMachine(execution);
+  if (execution.organizationId) return execution.organizationId;
+  if (m?.organizationId) return m.organizationId;
+  const cId = executionClientId(execution);
+  return state.clients.find((c) => c.id === cId)?.organizationId || '';
+}
+function executionOrgName(execution) {
+  const oid = executionOrgId(execution);
+  return oid ? orgName(oid) : '—';
+}
+function executionClientName(execution) {
+  const cid = executionClientId(execution);
+  return cid ? clientName(cid) : '—';
+}
 function executionJobName(execution) { return executionMachine(execution)?.jobs.find((job) => job.id === execution.jobId)?.name || execution.jobId; }
 
+function formatDuration(seconds, startedAt, completedAt) {
+  let secs = seconds;
+  if ((secs === null || secs === undefined || Number.isNaN(Number(secs))) && startedAt && completedAt) {
+    const ms = Date.parse(completedAt) - Date.parse(startedAt);
+    if (Number.isFinite(ms) && ms >= 0) secs = ms / 1000;
+  }
+  if (secs === null || secs === undefined || Number.isNaN(Number(secs))) return '—';
+  const total = Math.max(0, Math.round(Number(secs)));
+  if (total < 60) return `${total}s`;
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  return h > 0 ? `${h}h ${m}m ${s}s` : `${m}m ${s}s`;
+}
+
+function shortExecutionSummary(execution) {
+  const raw = String(execution.summary || '').replace(/\s+/g, ' ').trim();
+  if (!raw) return execution.status === 'succeeded' ? 'Concluído' : '—';
+  const finishedMatch = raw.match(/Job\s+"[^"]+"\s+finished\s+with\s+"?\d+"?\s+errors?\.?/i)
+    || raw.match(/Job\s+"[^"]+"\s+conclu[íi]do[^.]*\.?/i);
+  if (finishedMatch) {
+    const destErr = raw.match(/Erro do Destino:\s*([^.>]+(?:\.[^.>]+)?)/i) || raw.match(/Destination error:\s*([^.>]+)/i);
+    if (destErr) return `${finishedMatch[0]} — ${destErr[1].trim()}`;
+    return finishedMatch[0];
+  }
+  const destErr = raw.match(/(Erro do Destino:[^.\n]+|Destination error:[^.\n]+|ERROR:[^.\n]+)/i);
+  if (destErr) return destErr[1].trim();
+  if (raw.length <= 120) return raw;
+  return `${raw.slice(0, 117)}...`;
+}
+
+function parseExecutionLogLines(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return [];
+  const normalized = raw.replace(/\r\n/g, '\n').replace(/\s+(?=\d{2}\/\d{2}\/\d{4}\s+\d{2}:\d{2}:\d{2}\b)/g, '\n');
+  return normalized.split('\n').map((line) => line.trim()).filter(Boolean).map((line) => {
+    const tsMatch = /^(\d{2}\/\d{2}\/\d{4}\s+\d{2}:\d{2}:\d{2})\s+(.*)$/.exec(line);
+    const time = tsMatch ? tsMatch[1] : '';
+    const msg = tsMatch ? tsMatch[2] : line;
+    let severity = 'info';
+    if (/(\berror\b|\bfailed\b|\berro\b|#[A-Z]+-\d+|falha\b|exception)/i.test(msg)) {
+      severity = 'error';
+    } else if (/(\bretry\b|tentando novamente|\bwarning\b|\baviso\b|trying again)/i.test(msg)) {
+      severity = 'warning';
+    }
+    return { time, msg, severity };
+  });
+}
+
+async function openExecutionLog(executionId) {
+  const execution = state.executions.find((item) => item.id === executionId);
+  if (!execution) return;
+  const signal = resetModalAbort();
+  $('#modalCard').classList.add('wide');
+  const mName = executionMachine(execution)?.displayName || execution.machineId;
+  const jName = executionJobName(execution) || '—';
+  const orgLabel = executionOrgName(execution);
+  const clientLabel = executionClientName(execution);
+  $('#modalBody').innerHTML = `<h2 id="modalTitle" tabindex="-1">Log da execução: ${esc(jName)}</h2>
+    <div id="execLogHeader" class="exec-log-card">
+      <div class="exec-log-grid">
+        <div class="exec-log-item"><small>Organização</small><span>${esc(orgLabel)}</span></div>
+        <div class="exec-log-item"><small>Cliente</small><span>${esc(clientLabel)}</span></div>
+        <div class="exec-log-item"><small>Máquina</small><span>${esc(mName)}</span></div>
+        <div class="exec-log-item"><small>Job</small><span>${esc(jName)}</span></div>
+        <div class="exec-log-item"><small>Início</small><span>${esc(formatDate(execution.startedAt))}</span></div>
+        <div class="exec-log-item"><small>Duração</small><span id="execLogDuration">${esc(formatDuration(execution.durationSeconds, execution.startedAt, execution.completedAt))}</span></div>
+        <div class="exec-log-item"><small>Código de saída</small><span id="execLogExit">${esc(execution.exitCode ?? '—')}</span></div>
+        <div class="exec-log-item"><small>Status</small><span>${status(execution.status)}</span></div>
+      </div>
+    </div>
+    <div id="execLogContent" class="spaced-top"><div class="loading-box">Carregando log da execução…</div></div>`;
+  openModal();
+
+  let lines = [];
+  let sevFilter = 'all';
+
+  function renderLogLines() {
+    const host = $('#execLogContent');
+    if (!host) return;
+    const filtered = lines.filter((line) => sevFilter === 'all' || line.severity === sevFilter);
+    const icons = { info: ['✓', 'ok'], warning: ['⚠', 'warn'], error: ['✖', 'err'] };
+    const rows = filtered.map((line) => {
+      const [sym, cls] = icons[line.severity] || icons.info;
+      return `<div class="exec-log-line"><span class="log-icon ${cls}" aria-hidden="true">${sym}</span><span class="log-line-time">${esc(line.time || '—')}</span><div class="log-line-msg">${esc(line.msg)}</div></div>`;
+    }).join('');
+    host.innerHTML = `<div class="log-toolbar">
+        <label>Severidade<select id="execLogSevFilter"><option value="all" ${sevFilter === 'all' ? 'selected' : ''}>Todas (${lines.length})</option><option value="error" ${sevFilter === 'error' ? 'selected' : ''}>Erros</option><option value="warning" ${sevFilter === 'warning' ? 'selected' : ''}>Avisos</option><option value="info" ${sevFilter === 'info' ? 'selected' : ''}>Info / Sucesso</option></select></label>
+        <span class="muted">${number.format(filtered.length)} linha(s) exibida(s)</span>
+      </div>
+      <div class="exec-log-lines">${rows || '<div class="empty">Nenhuma linha de log registrada para este filtro.</div>'}</div>`;
+    const sel = $('#execLogSevFilter');
+    if (sel) sel.onchange = () => { sevFilter = sel.value; renderLogLines(); };
+  }
+
+  try {
+    const detail = await json(`/api/v1/executions/${encodeURIComponent(executionId)}/log`, { method: 'GET', signal });
+    if (signal.aborted) return;
+    const durEl = $('#execLogDuration');
+    if (durEl) durEl.textContent = formatDuration(detail.durationSeconds, detail.startedAt, detail.completedAt);
+    const exitEl = $('#execLogExit');
+    if (exitEl) exitEl.textContent = detail.exitCode ?? '—';
+    lines = parseExecutionLogLines(detail.cliOutput || detail.summary || execution.summary || '');
+    renderLogLines();
+  } catch (error) {
+    if (signal.aborted || isAbortError(error)) return;
+    const host = $('#execLogContent');
+    if (host) {
+      lines = parseExecutionLogLines(execution.summary || '');
+      if (lines.length) {
+        renderLogLines();
+      } else {
+        host.innerHTML = `<div class="error">${esc(error.message)}</div>`;
+      }
+    }
+  }
+}
+
 const executionColumns = [
-  { key: 'commandId', label: 'Comando' },
+  { key: 'organizationId', label: 'Organização', value: executionOrgName },
+  { key: 'clientId', label: 'Cliente', value: executionClientName },
   { key: 'machineId', label: 'Máquina', value: (e) => executionMachine(e)?.displayName || e.machineId },
   { key: 'jobId', label: 'Job', value: executionJobName },
   { key: 'backupType', label: 'Tipo' },
   { key: 'status', label: 'Status', value: (e) => statusNames[e.status] || e.status },
   { key: 'startedAt', label: 'Início' },
-  { key: 'exitCode', label: 'Código de saída' },
-  { key: 'summary', label: 'Resumo' },
+  { key: 'durationSeconds', label: 'Duração', value: (e) => Number(e.durationSeconds ?? -1) },
+  { key: 'summary', label: 'Resumo', value: shortExecutionSummary },
 ];
 
 function renderExecutions() {
   const container = $('#commandsTable');
-  const filter = $('#executionFilter').value.trim();
-  const executions = filterAndSort(state.executions, filter, (e) => [
-    e.id, e.commandId, e.machineId, e.jobId, e.exitCode,
-    executionMachine(e)?.displayName, executionJobName(e), e.backupType, statusNames[e.status], e.summary,
-  ], executionColumns, state.executionOrder);
+  const f = state.executionFilter;
+  const hasFilter = Boolean(f.organizationId || f.clientId || f.status);
+  const filtered = state.executions.filter((e) => {
+    if (f.organizationId && executionOrgId(e) !== f.organizationId) return false;
+    if (f.clientId && executionClientId(e) !== f.clientId) return false;
+    if (f.status && e.status !== f.status) return false;
+    return true;
+  });
+  const executions = filterAndSort(filtered, '', () => [''], executionColumns, state.executionOrder);
   $('#executionCount').textContent = `${number.format(executions.length)} de ${number.format(state.executions.length)} execuções`;
-  const rows = executions.map((e) => `<tr><td>${esc(e.commandId || '—')}</td><td>${esc(executionMachine(e)?.displayName || e.machineId)}</td><td>${esc(executionJobName(e) || '—')}</td><td>${esc(e.backupType || '—')}</td><td>${status(e.status)}</td><td>${esc(formatDate(e.startedAt))}</td><td>${esc(e.exitCode ?? '—')}</td><td>${esc(e.summary || '')}</td></tr>`);
+  const rows = executions.map((e) => {
+    const shortSum = shortExecutionSummary(e);
+    return `<tr>
+      <td>${esc(executionOrgName(e))}</td>
+      <td>${esc(executionClientName(e))}</td>
+      <td>${esc(executionMachine(e)?.displayName || e.machineId)}</td>
+      <td>${esc(executionJobName(e) || '—')}</td>
+      <td>${esc(e.backupType || '—')}</td>
+      <td>${status(e.status)}</td>
+      <td>${esc(formatDate(e.startedAt))}</td>
+      <td>${esc(formatDuration(e.durationSeconds, e.startedAt, e.completedAt))}</td>
+      <td class="summary-ellipsis" title="${esc(shortSum)}">${esc(shortSum)}</td>
+      <td><button type="button" class="small ghost" data-view-execution-log="${esc(e.id)}">Ver log</button></td>
+    </tr>`;
+  });
   const loadMore = state.executionsPageInfo?.hasNextPage
     ? '<div class="table-actions"><button type="button" id="loadMoreExecutions" class="ghost small">Carregar mais</button></div>'
     : '';
-  container.innerHTML = table(executionColumns, rows, { sort: state.executionOrder, empty: filter ? 'Nenhuma execução corresponde à busca.' : 'Nenhuma execução registrada.' }) + loadMore;
+  container.innerHTML = table([...executionColumns, 'Ações'], rows, { sort: state.executionOrder, empty: hasFilter ? 'Nenhuma execução corresponde aos filtros.' : 'Nenhuma execução registrada.' }) + loadMore;
   bindSort(container, state.executionOrder, renderExecutions);
+  bindRowAction(container, 'view-execution-log', executions, (e) => { void openExecutionLog(e.id); });
   const moreButton = $('#loadMoreExecutions');
   if (moreButton) {
     moreButton.onclick = async () => {
@@ -1663,12 +1846,20 @@ async function loadCommands({ append = false, refreshFirstPage = false } = {}) {
     container.innerHTML = '<div class="empty">Carregando execuções…</div>';
   }
   try {
-    const query = `query ExecutionHistory($after:String){executions(first:100,after:$after){
-      edges{node{id jobId machineId commandId backupType status startedAt exitCode summary}}
-      pageInfo{hasNextPage endCursor}
-    }}`;
+    const query = `query ExecutionHistory($organizationId:ID,$clientId:ID,$status:String,$after:String){
+      executions(organizationId:$organizationId,clientId:$clientId,status:$status,first:100,after:$after){
+        edges{node{id jobId machineId clientId organizationId commandId backupType status startedAt completedAt durationSeconds exitCode errorCategory summary}}
+        pageInfo{hasNextPage endCursor}
+      }
+    }`;
     const after = append ? (state.executionsPageInfo?.endCursor || null) : null;
-    const data = await gql(query, { after }, { signal: req.signal });
+    const variables = {
+      organizationId: state.executionFilter.organizationId || null,
+      clientId: state.executionFilter.clientId || null,
+      status: state.executionFilter.status || null,
+      after,
+    };
+    const data = await gql(query, variables, { signal: req.signal });
     if (!req.isCurrent()) return true;
     const nodes = data.executions.edges.map(({ node }) => node);
     const pageInfo = data.executions.pageInfo;
@@ -2271,7 +2462,23 @@ $('#copyEnrollment').onclick = () => navigator.clipboard.writeText(state.enrollm
 $('#integrationOrg').onchange = () => { void loadApiKeys(); };
 $('#machineFilter').addEventListener('input', debounce(renderMachines, 180));
 $('#clientFilter').addEventListener('input', debounce(renderClients, 180));
-$('#executionFilter').addEventListener('input', debounce(renderExecutions, 180));
+$('#executionOrgFilter').onchange = () => {
+  state.executionFilter.organizationId = $('#executionOrgFilter').value;
+  updateExecutionClients();
+  state.executionFilter.clientId = $('#executionClientFilter').value;
+  renderExecutions();
+  void loadCommands();
+};
+$('#executionClientFilter').onchange = () => {
+  state.executionFilter.clientId = $('#executionClientFilter').value;
+  renderExecutions();
+  void loadCommands();
+};
+$('#executionStatusFilter').onchange = () => {
+  state.executionFilter.status = $('#executionStatusFilter').value;
+  renderExecutions();
+  void loadCommands();
+};
 $$('[data-new-organization]').forEach((button) => { button.onclick = openNewOrganization; });
 $('#newClient').onclick = openNewClient;
 $('#newWebhook').onclick = openNewWebhook;

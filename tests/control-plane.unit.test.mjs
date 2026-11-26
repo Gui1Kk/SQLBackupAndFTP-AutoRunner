@@ -302,6 +302,9 @@ test('Config & Contracts: frozen config defaults, tsconfig typecheck and GraphQL
     const dashboardJobsQuery = graphqlPkg.parse('{ machines(first:10) { edges { node { id jobs { id nativeJobId name jobType metadata } } } } }');
     assert.deepEqual(graphqlPkg.validate(schema, dashboardJobsQuery), []);
     assert.deepEqual(graphqlPkg.validate(runtimeSchema, dashboardJobsQuery), []);
+    const executionsQuery = graphqlPkg.parse('query Exec($org:ID,$client:ID,$status:String){ executions(organizationId:$org,clientId:$client,status:$status,first:50) { edges { node { id jobId machineId clientId organizationId commandId backupType status startedAt completedAt durationSeconds exitCode errorCategory summary } } pageInfo { hasNextPage endCursor } } }');
+    assert.deepEqual(graphqlPkg.validate(schema, executionsQuery), []);
+    assert.deepEqual(graphqlPkg.validate(runtimeSchema, executionsQuery), []);
     const invalidDoc = graphqlPkg.parse('{ nonExistentRootField { id } }');
     assert.ok(graphqlPkg.validate(schema, invalidDoc).length > 0);
   }
@@ -466,9 +469,66 @@ test('Jobs: validateJobSpec enforces name, object sections and list limits', asy
 
 test('Central Web handles superseded AbortError cleanly', () => {
   const indexHtml = fs.readFileSync(path.join(ROOT, 'apps/central-web/index.html'), 'utf8');
+  const scalarHtml = fs.readFileSync(path.join(ROOT, 'apps/central-web/scalar.html'), 'utf8');
+  const webhookHtml = fs.readFileSync(path.join(ROOT, 'apps/central-web/webhook-guide.html'), 'utf8');
   const appJs = fs.readFileSync(path.join(ROOT, 'apps/central-web/app.js'), 'utf8');
-  assert.equal(indexHtml.includes('/app.js?v=central-web-5'), true);
+  assert.equal(indexHtml.includes('/app.js?v=central-web-6'), true);
+  assert.equal(indexHtml.includes('/app.css?v=central-web-6'), true);
+  assert.equal(scalarHtml.includes('/app.css?v=central-web-6'), true);
+  assert.equal(webhookHtml.includes('/app.css?v=central-web-6'), true);
+  assert.equal(indexHtml.includes('id="executionOrgFilter"'), true);
+  assert.equal(indexHtml.includes('id="executionClientFilter"'), true);
+  assert.equal(indexHtml.includes('id="executionStatusFilter"'), true);
+  assert.equal(indexHtml.includes('id="executionFilter"'), false);
   assert.equal(appJs.includes('function isAbortError('), true);
+  assert.equal(appJs.includes('async function openExecutionLog('), true);
+  assert.equal(appJs.includes('/log'), true);
   assert.equal(appJs.includes('if (isAbortError(error, req.signal) || !req.isCurrent()) return false;'), true);
   assert.equal(appJs.includes('if (!isAbortError(error)) toast(error.message, 6000, { error: true });'), true);
+});
+
+test('Executions REST views expose summary metrics on list and redacted cliOutput only on log view', async () => {
+  const { executionView, executionLogView } = await import('../services/ms-a-rest/src/domain.ts');
+  const routesText = fs.readFileSync(path.join(ROOT, 'services/ms-a-rest/src/routes.ts'), 'utf8');
+  const openApiText = fs.readFileSync(path.join(ROOT, 'contracts/openapi.yaml'), 'utf8');
+  assert.ok(routesText.includes("app.get('/api/v1/executions/:executionId/log'"));
+  assert.ok(openApiText.includes('/api/v1/executions/{executionId}/log:'));
+
+  const row = {
+    id: '00000000-0000-0000-0000-000000000001',
+    job_id: '00000000-0000-0000-0000-000000000002',
+    machine_id: '00000000-0000-0000-0000-000000000003',
+    client_id: '00000000-0000-0000-0000-000000000004',
+    organization_id: '00000000-0000-0000-0000-000000000005',
+    command_id: '00000000-0000-0000-0000-000000000006',
+    source: 'remote',
+    backup_type: 'Full',
+    status: 'failed',
+    started_at: '2026-11-26T12:39:07Z',
+    completed_at: '2026-11-26T12:41:36Z',
+    duration_seconds: '148.32',
+    exit_code: 1,
+    error_category: 'destination_error',
+    summary: 'Password=supersecret falhou no FTP',
+    cli_output: '26/11/2026 12:39:14 Bearer abc123secret Password=passval Erro FTP',
+    has_cli_output: true,
+    raw_sanitized: {},
+  };
+
+  const summary = executionView(row);
+  assert.equal(summary.durationSeconds, 148.32);
+  assert.equal(summary.errorCategory, 'destination_error');
+  assert.equal(summary.completedAt, '2026-11-26T12:41:36Z');
+  assert.equal(summary.hasCliOutput, true);
+  assert.equal('cliOutput' in summary, false);
+  assert.equal('cli_output' in summary, false);
+  assert.equal(summary.summary.includes('supersecret'), false);
+
+  const log = executionLogView(row);
+  assert.equal(log.executionId, row.id);
+  assert.equal(log.durationSeconds, 148.32);
+  assert.equal(log.errorCategory, 'destination_error');
+  assert.equal(log.cliOutput.includes('abc123secret'), false);
+  assert.equal(log.cliOutput.includes('passval'), false);
+  assert.ok(log.cliOutput.includes('Erro FTP'));
 });

@@ -314,7 +314,8 @@ function Read-ConsoleYesNo {
 }
 
 function Invoke-ConsoleConfiguration {
-    $install = Get-SqlBackupAndFTPInstall -AllowNotFound
+    $install = Get-SqlBackupAndFTPInstall -AllowNotFound -Quick
+    if (-not $install) { $install = Get-SqlBackupAndFTPInstall -AllowNotFound }
     if (-not $install) { throw 'Localize o SQLBackupAndFTP antes de configurar a automação.' }
     $discovery = Get-SqlBakJobs -InstallInfo $install
     $installed = Get-AutoRunnerInstalledState -SupportDir $SupportDir -TaskName $TaskName -TaskPath $TaskPath
@@ -1564,14 +1565,14 @@ public static class NativeUi {
 
     function Show-ConfigurationDialog {
         try {
-            $install=Get-SqlBackupAndFTPInstall -AllowNotFound
-            if(-not $install){Show-SqlBackupLocationDialog; $install=Get-SqlBackupAndFTPInstall -AllowNotFound; if(-not $install){return}}
+            $install=Get-SqlBackupAndFTPInstall -AllowNotFound -Quick
+            if(-not $install){$install=Get-SqlBackupAndFTPInstall -AllowNotFound}
+            if(-not $install){Show-SqlBackupLocationDialog; $install=Get-SqlBackupAndFTPInstall -AllowNotFound -Quick; if(-not $install){$install=Get-SqlBackupAndFTPInstall -AllowNotFound}; if(-not $install){return}}
         } catch {
             [Windows.Forms.MessageBox]::Show($_.Exception.Message,'SQLBackupAndFTP não localizado','OK','Error') | Out-Null
             return
         }
 
-        $discovery=Get-SqlBakJobs -InstallInfo $install
         $installed=Get-AutoRunnerInstalledState -SupportDir $SupportDir -TaskName $TaskName -TaskPath $TaskPath
         $existing=$installed.Config
         if ($existing) { $existing = ConvertTo-AutoRunnerCurrentConfig -Config $existing -InstallInfo $install }
@@ -1580,6 +1581,7 @@ public static class NativeUi {
         $useAdvanced=[bool]$userSettings.UseAdvancedSettings
 
         $dialog=New-Object Windows.Forms.Form
+        $discoveryState=@{Done=$false;Timer=$null;Runspace=$null;Ps=$null;Async=$null}
         try {
             $dialog.Text='Configurar SQLBackupAndFTP AutoRunner'
             $dialog.Size=[Drawing.Size]::new(980,720)
@@ -1606,8 +1608,7 @@ public static class NativeUi {
             $dialog.Controls.Add($root)
 
             $info=New-Object Windows.Forms.Label
-            $warningText=if(@($discovery.Errors).Count -gt 0){'  Avisos de descoberta: '+($discovery.Errors -join ' | ')}else{''}
-            $info.Text='Marque os jobs que deseja executar automaticamente quando o Windows iniciar. Nenhuma configuração do SQLBackupAndFTP será alterada.'+$warningText
+            $info.Text='Carregando jobs do SQLBackupAndFTP... Aguarde um instante.'
             $info.AutoSize=$true;$info.Dock='Fill';$info.MaximumSize=[Drawing.Size]::new(0,72);$info.ForeColor=$colorMuted;$info.Margin=New-Object Windows.Forms.Padding(2,0,2,10)
             [void]$root.Controls.Add($info,0,0)
 
@@ -1665,19 +1666,22 @@ public static class NativeUi {
                 return $row
             }
 
-            foreach($job in @($discovery.Jobs)) {
-                if([string]$job.Type -ieq 'Restore'){continue}
-                $selected=$false;$backupType='Default'
-                if($existingNames.ContainsKey([string]$job.Name)){$selected=$true;if($existingNames[[string]$job.Name].BackupType){$backupType=[string]$existingNames[[string]$job.Name].BackupType}}
-                [void](Add-AutoRunnerJobGridRow -Job $job -Selected $selected -BackupType $backupType)
-            }
-            $discoveredNameSet=@{};foreach($discoveredJob in @($discovery.Jobs)){$discoveredNameSet[[string]$discoveredJob.Name]=$true}
-            if($existing){
-                foreach($existingJob in @($existing.Jobs)){
-                    $existingName=[string]$existingJob.Name
-                    if([string]::IsNullOrWhiteSpace($existingName) -or $discoveredNameSet.ContainsKey($existingName)){continue}
-                    $missing=[pscustomobject]@{Name=$existingName;Type='Desconhecido';IsBackup=$null;IsScheduled=$null;LastRunAt=[string]$existingJob.LastRunAt;Confidence='Low';Source='ConfiguredMissing'}
-                    [void](Add-AutoRunnerJobGridRow -Job $missing -Selected $true -BackupType $(if($existingJob.BackupType){[string]$existingJob.BackupType}else{'Default'}) -ConfiguredMissing)
+            function Populate-AutoRunnerDiscoveryGrid($discoveryResult) {
+                $grid.Rows.Clear()
+                foreach($job in @($discoveryResult.Jobs)) {
+                    if([string]$job.Type -ieq 'Restore'){continue}
+                    $selected=$false;$backupType='Default'
+                    if($existingNames.ContainsKey([string]$job.Name)){$selected=$true;if($existingNames[[string]$job.Name].BackupType){$backupType=[string]$existingNames[[string]$job.Name].BackupType}}
+                    [void](Add-AutoRunnerJobGridRow -Job $job -Selected $selected -BackupType $backupType)
+                }
+                $discoveredNameSet=@{};foreach($discoveredJob in @($discoveryResult.Jobs)){$discoveredNameSet[[string]$discoveredJob.Name]=$true}
+                if($existing){
+                    foreach($existingJob in @($existing.Jobs)){
+                        $existingName=[string]$existingJob.Name
+                        if([string]::IsNullOrWhiteSpace($existingName) -or $discoveredNameSet.ContainsKey($existingName)){continue}
+                        $missing=[pscustomobject]@{Name=$existingName;Type='Desconhecido';IsBackup=$null;IsScheduled=$null;LastRunAt=[string]$existingJob.LastRunAt;Confidence='Low';Source='ConfiguredMissing'}
+                        [void](Add-AutoRunnerJobGridRow -Job $missing -Selected $true -BackupType $(if($existingJob.BackupType){[string]$existingJob.BackupType}else{'Default'}) -ConfiguredMissing)
+                    }
                 }
             }
 
@@ -1913,8 +1917,82 @@ public static class NativeUi {
 
             Set-WindowOnActiveScreen -Window $dialog -PreferredWidth 980 -PreferredHeight $(if($useAdvanced){780}else{650}) -MinimumWidth 760 -MinimumHeight 560
             & $applyAdvancedUi
+            $save.Enabled=$false;$btnSelectAll.Enabled=$false;$btnClearJobs.Enabled=$false;$loadingBar.Visible=$true
+
+            $jobDiscoveryTimer=New-Object Windows.Forms.Timer
+            $jobDiscoveryTimer.Interval=120
+            $discoveryState.Timer=$jobDiscoveryTimer
+            $jobDiscoveryTimer.Add_Tick({
+                if($discoveryState.Done -or $null -eq $discoveryState.Async -or -not $discoveryState.Async.IsCompleted){return}
+                $discoveryState.Done=$true
+                $discoveryState.Timer.Stop()
+                $discObj=$null;$discErr=$null
+                try{
+                    $out=$discoveryState.Ps.EndInvoke($discoveryState.Async)
+                    $discObj=@($out)|Select-Object -Last 1
+                    if($discoveryState.Ps.Streams.Error.Count -gt 0 -and $null -eq $discObj){
+                        $discErr=[string]$discoveryState.Ps.Streams.Error[0].Exception.Message
+                    }
+                }catch{
+                    $discErr=$_.Exception.Message
+                }finally{
+                    try{if($discoveryState.Ps){$discoveryState.Ps.Dispose()}}catch{}
+                    try{if($discoveryState.Runspace){$discoveryState.Runspace.Dispose()}}catch{}
+                    $discoveryState.Ps=$null;$discoveryState.Runspace=$null;$discoveryState.Async=$null
+                }
+                if(-not $form.IsDisposed){$loadingBar.Visible=$false}
+                if($dialog.IsDisposed){return}
+                if($null -ne $discObj){
+                    Populate-AutoRunnerDiscoveryGrid $discObj
+                    $warningText=if(@($discObj.Errors).Count -gt 0){'  Avisos de descoberta: '+($discObj.Errors -join ' | ')}else{''}
+                    $info.Text='Marque os jobs que deseja executar automaticamente quando o Windows iniciar. Nenhuma configuração do SQLBackupAndFTP será alterada.'+$warningText
+                }else{
+                    $fallbackDisc=[pscustomobject]@{Jobs=@();Errors=@($(if($discErr){$discErr}else{'Falha ao listar jobs'}))}
+                    Populate-AutoRunnerDiscoveryGrid $fallbackDisc
+                    $info.Text='Não foi possível listar automaticamente os jobs ('+([string]($fallbackDisc.Errors -join '; '))+'). Use “Job por nome” em Configurações avançadas se necessário.'
+                }
+                $save.Enabled=$true;$btnSelectAll.Enabled=$true;$btnClearJobs.Enabled=$true
+            })
+
+            $dialog.Add_Shown({
+                try{
+                    $corePath=Join-Path $PSScriptRoot '..\modules\AutoRunner.Core.psm1'
+                    $rs=[RunspaceFactory]::CreateRunspace()
+                    $rs.Open()
+                    $ps=[PowerShell]::Create()
+                    $ps.Runspace=$rs
+                    [void]$ps.AddScript({
+                        param([string]$CoreModulePath,$InstallObj)
+                        Set-StrictMode -Version 2.0
+                        $ErrorActionPreference='Stop'
+                        Import-Module $CoreModulePath -Force -DisableNameChecking
+                        return (Get-SqlBakJobs -InstallInfo $InstallObj)
+                    })
+                    [void]$ps.AddParameter('CoreModulePath',$corePath)
+                    [void]$ps.AddParameter('InstallObj',$install)
+                    $discoveryState.Runspace=$rs
+                    $discoveryState.Ps=$ps
+                    $discoveryState.Async=$ps.BeginInvoke()
+                    $discoveryState.Timer.Start()
+                }catch{
+                    $discoveryState.Done=$true
+                    if(-not $form.IsDisposed){$loadingBar.Visible=$false}
+                    if(-not $dialog.IsDisposed){
+                        $info.Text='Falha ao iniciar descoberta de jobs: '+$_.Exception.Message
+                        $save.Enabled=$true;$btnSelectAll.Enabled=$true;$btnClearJobs.Enabled=$true
+                    }
+                }
+            })
+            $dialog.Add_FormClosing({
+                $discoveryState.Done=$true
+                try{if($discoveryState.Timer){$discoveryState.Timer.Stop()}}catch{}
+            })
             [void]$dialog.ShowDialog($form)
         }finally{
+            if($discoveryState.Timer){try{$discoveryState.Timer.Stop();$discoveryState.Timer.Dispose()}catch{}}
+            if($discoveryState.Ps){try{$discoveryState.Ps.Dispose()}catch{}}
+            if($discoveryState.Runspace){try{$discoveryState.Runspace.Dispose()}catch{}}
+            if(-not $form.IsDisposed){$loadingBar.Visible=$false}
             if($dialog -and -not $dialog.IsDisposed){$dialog.Dispose()}
         }
         if(-not $form.IsDisposed){Refresh-StatusUi}
