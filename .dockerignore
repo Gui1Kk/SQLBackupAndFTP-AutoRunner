@@ -1,5 +1,7 @@
 .git
 .github
+node_modules
+**/node_modules
 __pycache__
 *.pyc
 *.pdb
@@ -8,10 +10,13 @@ __pycache__
 *.log
 *.tmp
 *.bak
+*.dump
 dist
 test-results
 qa-output
 downloads
+backups
+deploy/backups
 deploy/docker/.env
 **/.env
 **/.env.*

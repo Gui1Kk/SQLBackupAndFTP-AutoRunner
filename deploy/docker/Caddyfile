@@ -6,8 +6,11 @@
         X-Frame-Options DENY
         Referrer-Policy no-referrer
         Permissions-Policy "camera=(), microphone=(), geolocation=()"
-        Content-Security-Policy "default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self' https: wss:; form-action 'self'"
+        Content-Security-Policy "default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; form-action 'self'"
     }
+
+    @https protocol https
+    header @https Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
 
     @api path /api/* /health/* /docs* /docs/* /download/windows
     handle @api {
