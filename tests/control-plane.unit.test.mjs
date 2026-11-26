@@ -225,7 +225,7 @@ test('IDs, Agent Protocol and Problem: slug normalization, envelope validation a
   assert.equal(normalizeSlug('  São Paulo — Produção #01!  '), 'sao-paulo-producao-01');
   assert.equal(normalizeSlug('a'.repeat(120)).length, 80);
 
-  const env = envelope('hello', { version: '3.5.2' }, 'corr-1');
+  const env = envelope('hello', { version: '3.5.3' }, 'corr-1');
   assert.equal(env.protocolVersion, PROTOCOL_VERSION);
   assert.equal(validateEnvelope(env, AGENT_MESSAGE_TYPES), null);
   assert.equal(validateEnvelope(envelope('welcome', {}), SERVER_MESSAGE_TYPES), null);

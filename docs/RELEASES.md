@@ -1,5 +1,9 @@
 # Histórico de versões
 
+## 3.5.3 — Stable
+
+Preserva a subchave `RemoteAgent` no Registro durante upgrades/reparos (`Test-Path` antes de `New-Item -Force`), repara e reinicia a tarefa do Remote Agent automaticamente em toda atualização/abertura administrativa, valida identidade HKLM em `Install-RemoteAgentTask` e remove `scripts/Invoke-QA.ps1` dos caminhos obrigatórios de `Test-AutoRunnerManifest` em pacotes de produção (`PR #48`).
+
 ## 3.5.2 — Stable
 
 Despacho confiável de comandos em produção na Vercel, fast-path de descoberta local, interface não bloqueante no Manager, fila assíncrona com cache em Runspaces no Remote Agent, consultas sob demanda de logs (`/api/v1/executions/:executionId/log`), filtros e resumo conciso por job em Execuções/Visão geral/Máquinas, exclusão em lote exclusiva de execuções remotas (`POST /api/v1/executions/delete`) e ativação do gate `PSScriptAnalyzer` no QA Windows (`PRs #43`, `#44`, `#45`).

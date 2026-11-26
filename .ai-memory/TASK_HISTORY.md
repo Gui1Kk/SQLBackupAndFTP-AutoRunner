@@ -70,3 +70,11 @@
 - **Entregas:**
   - `PR #45` (`4aea7d4`): permissão `executions:delete`, endpoint `POST /api/v1/executions/delete` restrito a `source='remote'`, `shortExecutionSummary` enxuto em **Visão geral**, **Execuções** e **Máquinas → Logs**, seleção múltipla com checkboxes em **Execuções**, `?v=central-web-7`, e instalação/ativação do `PSScriptAnalyzer 1.25.0` no host com correção da variável `$error` em `scripts/Invoke-QA.ps1`.
   - `release/3.5.2`: bump de versão para `3.5.2`, build LLVM + `Build-Release.py` + `ControlPlane.zip`, checksums em `downloads/` e documentação atualizada.
+
+## 2026-11-26 — Issue #47 + Hotfix Upgrade/Manifesto (PR #48) e Release v3.5.3 Stable
+
+- **Objetivo:** abrir a issue `#47` para instalação remota de automação na `v3.6.0`, corrigir as causas-raiz do bloqueio de instalação local e da perda de conexão do agente remoto pós-upgrade (`SUPORTE-05`), e publicar a release `3.5.3` Stable.
+- **Entregas:**
+  - Issue `#47`: especificada para `v3.6.0` (instalação, reconfiguração e reparo remoto da automação local pela Central Web).
+  - `PR #48` (`11b477f`): proteção de chaves de registro com `Test-Path` antes de `New-Item -Force` (`AutoRunner.Core.psm1`, `Setup-Wizard.ps1`), reparo/reinício incondicional da tarefa `Remote Agent` no `Setup-Wizard.ps1` com parada preventiva no upgrade, validação de identidade + log de exceção em `agent.log`, reparo silencioso elevado no `Manager.ps1` e remoção de `scripts/Invoke-QA.ps1` de `$defaultRequired` em `Test-AutoRunnerManifest`.
+  - `release/3.5.3`: bump de versão para `3.5.3`, build LLVM + `Build-Release.py` + `ControlPlane.zip`, checksums em `downloads/` e documentação atualizada.

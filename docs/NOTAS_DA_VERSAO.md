@@ -1,4 +1,16 @@
-# SQLBackupAndFTP AutoRunner 3.5.2
+# SQLBackupAndFTP AutoRunner 3.5.3
+
+## Canal
+
+**Stable**. A 3.5.3 sucede a 3.5.2 corrigindo três falhas críticas observadas após atualização em ambiente real (`PR #48`):
+
+- **Preservação da conexão com a Central após atualização**: corrigido `New-Item -Force` no Registro para não apagar a subchave `RemoteAgent` durante upgrades, com reparo/reinício automático da tarefa do agente em qualquer atualização (manual ou silenciosa) e na abertura administrativa do aplicativo quando necessário.
+- **Diagnóstico e reparo honestos do agente**: `Install-RemoteAgentTask` valida a identidade HKLM antes de tentar iniciar a tarefa, e `Start-RemoteAgentLoop` registra erro explícito no `agent.log`.
+- **Correção definitiva de Instalar automação**: `Test-AutoRunnerManifest` deixa de exigir `scripts/Invoke-QA.ps1` nos pacotes de produção.
+
+---
+
+# Histórico anterior — 3.5.2
 
 ## Canal
 
