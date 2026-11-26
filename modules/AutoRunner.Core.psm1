@@ -263,66 +263,445 @@ function Get-AutoRunnerCurrentReleaseDescriptor {
     return ConvertTo-AutoRunnerReleaseDescriptor -Tag $tag
 }
 
+function Get-AutoRunnerRandomUpdateIntervalSeconds {
+    [CmdletBinding()]
+    param()
+    $rng = New-Object Security.Cryptography.RNGCryptoServiceProvider
+    try {
+        $range = [uint64](21600 - 7200 + 1)
+        $limit = [uint64]4294967296 - ([uint64]4294967296 % $range)
+        $bytes = New-Object byte[] 4
+        while ($true) {
+            $rng.GetBytes($bytes)
+            $value = [uint64][BitConverter]::ToUInt32($bytes, 0)
+            if ($value -lt $limit) {
+                return (7200 + [int]($value % $range))
+            }
+        }
+    }
+    finally { $rng.Dispose() }
+}
+
+function Get-AutoRunnerAutoUpdateStatePath {
+    [CmdletBinding()]
+    param([string]$SupportDir = $script:DefaultSupportDir)
+    $targetSupport = if (-not [string]::IsNullOrWhiteSpace($SupportDir) -and (Test-AutoRunnerSupportPath -Path $SupportDir)) { $SupportDir } else { $script:DefaultSupportDir }
+    return (Join-Path $targetSupport 'auto-update-state.json')
+}
+
+function Get-AutoRunnerAutoUpdateState {
+    [CmdletBinding()]
+    param([string]$SupportDir = $script:DefaultSupportDir)
+    $defaults = [pscustomobject][ordered]@{
+        ETag = ''
+        CachedTag = ''
+        CachedReleaseUrl = ''
+        LastCheckUtc = ''
+        NextCheckUtc = ''
+        IntervalSeconds = 14400
+        LastAppliedVersion = ''
+        FailureCount = 0
+        BackoffUntilUtc = ''
+    }
+    $candidates = [System.Collections.Generic.List[string]]::new()
+    [void]$candidates.Add((Get-AutoRunnerAutoUpdateStatePath -SupportDir $SupportDir))
+    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        [void]$candidates.Add((Join-Path $env:LOCALAPPDATA 'SQLBackupAndFTPAuto\auto-update-state.json'))
+    }
+    foreach ($candidate in $candidates) {
+        try {
+            if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+            $raw = Read-AutoRunnerJson -Path $candidate
+            foreach ($prop in @('ETag','CachedTag','CachedReleaseUrl','LastCheckUtc','NextCheckUtc','LastAppliedVersion','BackoffUntilUtc')) {
+                $val = Get-AutoRunnerPropertyValue -InputObject $raw -Name $prop
+                if ($null -ne $val) { $defaults.$prop = [string]$val }
+            }
+            $interval = Get-AutoRunnerPropertyValue -InputObject $raw -Name 'IntervalSeconds'
+            if ($null -ne $interval) {
+                $parsedInterval = 0
+                if ([int]::TryParse([string]$interval, [ref]$parsedInterval) -and $parsedInterval -ge 60) { $defaults.IntervalSeconds = $parsedInterval }
+            }
+            $failures = Get-AutoRunnerPropertyValue -InputObject $raw -Name 'FailureCount'
+            if ($null -ne $failures) {
+                $parsedFailures = 0
+                if ([int]::TryParse([string]$failures, [ref]$parsedFailures) -and $parsedFailures -ge 0) { $defaults.FailureCount = $parsedFailures }
+            }
+            return $defaults
+        } catch {}
+    }
+    return $defaults
+}
+
+function Save-AutoRunnerAutoUpdateState {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]$State,
+        [string]$SupportDir = $script:DefaultSupportDir
+    )
+    $primaryPath = Get-AutoRunnerAutoUpdateStatePath -SupportDir $SupportDir
+    $primaryDir = Split-Path -Parent $primaryPath
+    $targetPath = $null
+    if (Test-Path -LiteralPath $primaryDir -PathType Container) {
+        $targetPath = $primaryPath
+    }
+    elseif (Test-AutoRunnerAdministrator) {
+        New-Item -ItemType Directory -Path $primaryDir -Force | Out-Null
+        [void](Protect-AutoRunnerDirectory -Path $primaryDir)
+        $targetPath = $primaryPath
+    }
+    elseif (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        $targetPath = Join-Path $env:LOCALAPPDATA 'SQLBackupAndFTPAuto\auto-update-state.json'
+    }
+    if ([string]::IsNullOrWhiteSpace($targetPath)) { return }
+    try { Write-AutoRunnerJsonAtomic -InputObject $State -Path $targetPath -Depth 8 } catch {}
+}
+
 function Test-AutoRunnerShouldCheckUpdates {
     [CmdletBinding()]
-    param([int]$MinimumHours=12)
-    $settings=Get-AutoRunnerUserSettings
-    if(-not [bool]$settings.UpdateCheckEnabled){return $false}
-    if([string]::IsNullOrWhiteSpace([string]$settings.LastUpdateCheckUtc)){return $true}
-    try{
-        $last=[DateTime]::Parse([string]$settings.LastUpdateCheckUtc,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind)
-        return (([DateTime]::UtcNow-$last.ToUniversalTime()).TotalHours -ge $MinimumHours)
-    }catch{return $true}
+    param([int]$MinimumHours = 0, [string]$SupportDir = $script:DefaultSupportDir)
+    $settings = Get-AutoRunnerUserSettings
+    if (-not [bool]$settings.UpdateCheckEnabled) { return $false }
+    $state = Get-AutoRunnerAutoUpdateState -SupportDir $SupportDir
+    $now = [DateTime]::UtcNow
+    if (-not [string]::IsNullOrWhiteSpace([string]$state.BackoffUntilUtc)) {
+        try {
+            $backoff = [DateTime]::Parse([string]$state.BackoffUntilUtc, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+            if ($now -lt $backoff) { return $false }
+        } catch {}
+    }
+    if (-not [string]::IsNullOrWhiteSpace([string]$state.NextCheckUtc)) {
+        try {
+            $next = [DateTime]::Parse([string]$state.NextCheckUtc, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+            return ($now -ge $next)
+        } catch {}
+    }
+    if ($MinimumHours -gt 0 -and -not [string]::IsNullOrWhiteSpace([string]$settings.LastUpdateCheckUtc)) {
+        try {
+            $last = [DateTime]::Parse([string]$settings.LastUpdateCheckUtc, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+            return (($now - $last).TotalHours -ge $MinimumHours)
+        } catch { return $true }
+    }
+    return $true
+}
+
+function Resolve-AutoRunnerReleaseAssetNames {
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$Tag)
+    $label = $Tag.Trim()
+    if ($label.StartsWith('v', [StringComparison]::OrdinalIgnoreCase)) { $label = $label.Substring(1) }
+    $reg = Get-AutoRunnerApplicationRegistration
+    $tech = if ($reg.IsRegistered -and $reg.InstallTechnology -eq 'MSI') { 'MSI' } else { 'EXE' }
+    $assetName = if ($tech -eq 'MSI') { 'SQLBackupAndFTP-AutoRunner-v' + $label + '-x64.msi' } else { 'SQLBackupAndFTP-AutoRunner-Setup-v' + $label + '.exe' }
+    return [pscustomobject]@{
+        Technology = $tech
+        AssetName = $assetName
+        ChecksumName = 'SHA256SUMS.txt'
+    }
 }
 
 function Get-AutoRunnerUpdateInfo {
     [CmdletBinding()]
-    param([switch]$IncludePrerelease,[int]$TimeoutSeconds=8)
-    if(-not(Test-AutoRunnerIsWindows)){throw 'A verificação integrada de atualizações exige Windows.'}
-    try{[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12}catch{}
-    $headers=@{'User-Agent'=('SQLBackupAndFTP-AutoRunner/'+$script:AutoRunnerVersion);'Accept'='application/vnd.github+json'}
-    $uri='https://api.github.com/repos/'+$script:AutoRunnerRepository+'/releases?per_page=20'
-    # Only advance the automatic-check timestamp after GitHub answered successfully.
-    # Offline/proxy/DNS failures must not suppress the next startup check for 12 hours.
-    $releases=@(Invoke-RestMethod -Uri $uri -Headers $headers -Method Get -TimeoutSec $TimeoutSeconds -ErrorAction Stop)
-    try{Set-AutoRunnerUserSettings -LastUpdateCheckUtc ([DateTime]::UtcNow.ToString('o'))}catch{}
-    $current=Get-AutoRunnerCurrentReleaseDescriptor
-    $candidates=[System.Collections.Generic.List[object]]::new()
-    foreach($release in $releases){
-        if([bool](Get-AutoRunnerPropertyValue -InputObject $release -Name 'draft' -Default $false)){continue}
-        $prerelease=[bool](Get-AutoRunnerPropertyValue -InputObject $release -Name 'prerelease' -Default $false)
-        if($prerelease -and -not $IncludePrerelease){continue}
-        $tag=[string](Get-AutoRunnerPropertyValue -InputObject $release -Name 'tag_name' -Default '')
-        $descriptor=ConvertTo-AutoRunnerReleaseDescriptor -Tag $tag
-        if(-not $descriptor){continue}
-        if((Compare-AutoRunnerReleaseDescriptor -Left $descriptor -Right $current) -le 0){continue}
-        $assets=@(Get-AutoRunnerPropertyValue -InputObject $release -Name 'assets' -Default @())
-        $label=$tag.Trim();if($label.StartsWith('v',[StringComparison]::OrdinalIgnoreCase)){$label=$label.Substring(1)}
-        $setupName='SQLBackupAndFTP-AutoRunner-Setup-v'+$label+'.exe'
-        $setupAsset=$assets|Where-Object{[string](Get-AutoRunnerPropertyValue -InputObject $_ -Name 'name' -Default '') -ieq $setupName}|Select-Object -First 1
-        $sumAsset=$assets|Where-Object{[string](Get-AutoRunnerPropertyValue -InputObject $_ -Name 'name' -Default '') -ieq 'SHA256SUMS.txt'}|Select-Object -First 1
-        if(-not $setupAsset -or -not $sumAsset){continue}
-        $candidates.Add([pscustomobject]@{
-            IsUpdateAvailable=$true
-            Current=$current.Display
-            Tag=$tag
-            Version=$descriptor.Version.ToString(3)
-            Channel=$descriptor.Channel
-            DisplayVersion=$descriptor.Display
-            Name=[string](Get-AutoRunnerPropertyValue -InputObject $release -Name 'name' -Default $tag)
-            PublishedAt=[string](Get-AutoRunnerPropertyValue -InputObject $release -Name 'published_at' -Default '')
-            HtmlUrl=[string](Get-AutoRunnerPropertyValue -InputObject $release -Name 'html_url' -Default '')
-            SetupAssetName=$setupName
-            SetupDownloadUrl=[string](Get-AutoRunnerPropertyValue -InputObject $setupAsset -Name 'browser_download_url' -Default '')
-            ChecksumDownloadUrl=[string](Get-AutoRunnerPropertyValue -InputObject $sumAsset -Name 'browser_download_url' -Default '')
-            ReleaseNotes=[string](Get-AutoRunnerPropertyValue -InputObject $release -Name 'body' -Default '')
-            Descriptor=$descriptor
-        })
+    param(
+        [switch]$IncludePrerelease,
+        [int]$TimeoutSeconds = 8,
+        [switch]$BypassCache,
+        [string]$SupportDir = $script:DefaultSupportDir
+    )
+    if (-not (Test-AutoRunnerIsWindows)) { throw 'A verificação integrada de atualizações exige Windows.' }
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
+    $state = Get-AutoRunnerAutoUpdateState -SupportDir $SupportDir
+    $current = Get-AutoRunnerCurrentReleaseDescriptor
+    $repo = $script:AutoRunnerRepository
+    $uri = 'https://api.github.com/repos/' + $repo + '/releases?per_page=20'
+    $userAgent = 'SQLBackupAndFTP-AutoRunner/' + $script:AutoRunnerVersion
+
+    function New-UpdateResultObject {
+        param($Descriptor, [string]$Tag, [string]$Name, [string]$PublishedAt, [string]$HtmlUrl, [string]$ReleaseNotes, [string]$SetupName, [string]$SetupUrl, [string]$SumUrl)
+        return [pscustomobject]@{
+            IsUpdateAvailable = $true
+            Current = $current.Display
+            Tag = $Tag
+            Version = $Descriptor.Version.ToString(3)
+            Channel = $Descriptor.Channel
+            DisplayVersion = $Descriptor.Display
+            Name = $Name
+            PublishedAt = $PublishedAt
+            HtmlUrl = $HtmlUrl
+            SetupAssetName = $SetupName
+            SetupDownloadUrl = $SetupUrl
+            ChecksumDownloadUrl = $SumUrl
+            ReleaseNotes = $ReleaseNotes
+            Descriptor = $Descriptor
+        }
     }
-    $selected=$null
-    foreach($candidate in $candidates){if($null -eq $selected -or (Compare-AutoRunnerReleaseDescriptor -Left $candidate.Descriptor -Right $selected.Descriptor) -gt 0){$selected=$candidate}}
-    if($selected){return $selected}
-    return [pscustomobject]@{IsUpdateAvailable=$false;Current=$current.Display;Tag='';Version=$script:AutoRunnerVersion;Channel=$script:AutoRunnerReleaseChannel;DisplayVersion=$current.Display;Name='';PublishedAt='';HtmlUrl='';SetupAssetName='';SetupDownloadUrl='';ChecksumDownloadUrl='';ReleaseNotes='';Descriptor=$current}
+
+    function New-NoUpdateResultObject {
+        return [pscustomobject]@{
+            IsUpdateAvailable = $false; Current = $current.Display; Tag = ''; Version = $script:AutoRunnerVersion
+            Channel = $script:AutoRunnerReleaseChannel; DisplayVersion = $current.Display; Name = ''; PublishedAt = ''
+            HtmlUrl = ''; SetupAssetName = ''; SetupDownloadUrl = ''; ChecksumDownloadUrl = ''; ReleaseNotes = ''; Descriptor = $current
+        }
+    }
+
+    $releases = $null
+    $newEtag = [string]$state.ETag
+    $notModified = $false
+    $rateLimited = $false
+
+    $req = [System.Net.HttpWebRequest]::Create($uri)
+    $req.Method = 'GET'
+    $req.UserAgent = $userAgent
+    $req.Accept = 'application/vnd.github+json'
+    $req.Timeout = [Math]::Max(2000, $TimeoutSeconds * 1000)
+    $req.ReadWriteTimeout = [Math]::Max(2000, $TimeoutSeconds * 1000)
+    if (-not $BypassCache -and -not [string]::IsNullOrWhiteSpace([string]$state.ETag)) {
+        $req.Headers.Add('If-None-Match', [string]$state.ETag)
+    }
+
+    try {
+        $resp = [System.Net.HttpWebResponse]$req.GetResponse()
+        try {
+            $respEtag = [string]$resp.Headers['ETag']
+            if (-not [string]::IsNullOrWhiteSpace($respEtag)) { $newEtag = $respEtag }
+            $reader = New-Object IO.StreamReader($resp.GetResponseStream(), [Text.Encoding]::UTF8)
+            try { $body = $reader.ReadToEnd() } finally { $reader.Dispose() }
+            if (-not [string]::IsNullOrWhiteSpace($body)) { $releases = @($body | ConvertFrom-Json) }
+            else { $releases = @() }
+        } finally { $resp.Dispose() }
+    }
+    catch [System.Net.WebException] {
+        $webResp = $_.Exception.Response
+        if ($webResp) {
+            $statusCode = [int]$webResp.StatusCode
+            if ($statusCode -eq 304) {
+                $notModified = $true
+            }
+            elseif ($statusCode -in @(403, 429)) {
+                $rateLimited = $true
+            }
+            else {
+                $state.FailureCount = [int]$state.FailureCount + 1
+                $backoffSec = [Math]::Min(21600, [int](300 * [Math]::Pow(2, [Math]::Min(6, $state.FailureCount - 1))))
+                $state.BackoffUntilUtc = [DateTime]::UtcNow.AddSeconds($backoffSec).ToString('o')
+                Save-AutoRunnerAutoUpdateState -State $state -SupportDir $SupportDir
+                throw
+            }
+            try { $webResp.Dispose() } catch {}
+        }
+        else {
+            $state.FailureCount = [int]$state.FailureCount + 1
+            $backoffSec = [Math]::Min(21600, [int](300 * [Math]::Pow(2, [Math]::Min(6, $state.FailureCount - 1))))
+            $state.BackoffUntilUtc = [DateTime]::UtcNow.AddSeconds($backoffSec).ToString('o')
+            Save-AutoRunnerAutoUpdateState -State $state -SupportDir $SupportDir
+            throw
+        }
+    }
+
+    $intervalSec = Get-AutoRunnerRandomUpdateIntervalSeconds
+    $nowUtc = [DateTime]::UtcNow
+
+    if ($notModified) {
+        $state.LastCheckUtc = $nowUtc.ToString('o')
+        $state.IntervalSeconds = $intervalSec
+        $state.NextCheckUtc = $nowUtc.AddSeconds($intervalSec).ToString('o')
+        $state.FailureCount = 0
+        $state.BackoffUntilUtc = ''
+        Save-AutoRunnerAutoUpdateState -State $state -SupportDir $SupportDir
+        try { Set-AutoRunnerUserSettings -LastUpdateCheckUtc $nowUtc.ToString('o') } catch {}
+        if (-not [string]::IsNullOrWhiteSpace([string]$state.CachedTag)) {
+            $cachedDesc = ConvertTo-AutoRunnerReleaseDescriptor -Tag ([string]$state.CachedTag)
+            if ($cachedDesc -and ($IncludePrerelease -or $cachedDesc.Channel -eq 'Stable') -and (Compare-AutoRunnerReleaseDescriptor -Left $cachedDesc -Right $current) -gt 0) {
+                $names = Resolve-AutoRunnerReleaseAssetNames -Tag ([string]$state.CachedTag)
+                $dlBase = 'https://github.com/' + $repo + '/releases/download/' + [Uri]::EscapeDataString([string]$state.CachedTag) + '/'
+                $html = if (-not [string]::IsNullOrWhiteSpace([string]$state.CachedReleaseUrl)) { [string]$state.CachedReleaseUrl } else { 'https://github.com/' + $repo + '/releases/tag/' + [Uri]::EscapeDataString([string]$state.CachedTag) }
+                return (New-UpdateResultObject -Descriptor $cachedDesc -Tag ([string]$state.CachedTag) -Name ([string]$state.CachedTag) -PublishedAt '' -HtmlUrl $html -ReleaseNotes '' -SetupName $names.AssetName -SetupUrl ($dlBase + $names.AssetName) -SumUrl ($dlBase + 'SHA256SUMS.txt'))
+            }
+        }
+        return (New-NoUpdateResultObject)
+    }
+
+    if ($rateLimited) {
+        # Fallback without GitHub API token: follow redirect from releases/latest.
+        $latestUrl = 'https://github.com/' + $repo + '/releases/latest'
+        $redirectReq = [System.Net.HttpWebRequest]::Create($latestUrl)
+        $redirectReq.Method = 'HEAD'
+        $redirectReq.UserAgent = $userAgent
+        $redirectReq.AllowAutoRedirect = $false
+        $redirectReq.Timeout = [Math]::Max(2000, $TimeoutSeconds * 1000)
+        $location = ''
+        try {
+            $redirectResp = [System.Net.HttpWebResponse]$redirectReq.GetResponse()
+            try {
+                $location = [string]$redirectResp.Headers['Location']
+                if ([string]::IsNullOrWhiteSpace($location) -and $redirectResp.ResponseUri) { $location = [string]$redirectResp.ResponseUri.AbsoluteUri }
+            } finally { $redirectResp.Dispose() }
+        }
+        catch [System.Net.WebException] {
+            $errResp = $_.Exception.Response
+            if ($errResp) {
+                try { $location = [string]$errResp.Headers['Location'] } catch {}
+                try { $errResp.Dispose() } catch {}
+            }
+        }
+        $tagMatch = [regex]::Match($location, '/releases/tag/([^/?#]+)/?$')
+        if (-not $tagMatch.Success) {
+            $state.FailureCount = [int]$state.FailureCount + 1
+            $backoffSec = [Math]::Min(21600, [int](300 * [Math]::Pow(2, [Math]::Min(6, $state.FailureCount - 1))))
+            $state.BackoffUntilUtc = $nowUtc.AddSeconds($backoffSec).ToString('o')
+            Save-AutoRunnerAutoUpdateState -State $state -SupportDir $SupportDir
+            throw 'Limite da API do GitHub atingido e o fallback de releases/latest não retornou tag válida.'
+        }
+        $fallbackTag = [Uri]::UnescapeDataString($tagMatch.Groups[1].Value)
+        $fallbackDesc = ConvertTo-AutoRunnerReleaseDescriptor -Tag $fallbackTag
+        $state.LastCheckUtc = $nowUtc.ToString('o')
+        $state.IntervalSeconds = $intervalSec
+        $state.NextCheckUtc = $nowUtc.AddSeconds($intervalSec).ToString('o')
+        $state.FailureCount = 0
+        $state.BackoffUntilUtc = ''
+        if ($fallbackDesc) {
+            $state.CachedTag = $fallbackTag
+            $state.CachedReleaseUrl = 'https://github.com/' + $repo + '/releases/tag/' + [Uri]::EscapeDataString($fallbackTag)
+        }
+        Save-AutoRunnerAutoUpdateState -State $state -SupportDir $SupportDir
+        try { Set-AutoRunnerUserSettings -LastUpdateCheckUtc $nowUtc.ToString('o') } catch {}
+        if ($fallbackDesc -and ($IncludePrerelease -or $fallbackDesc.Channel -eq 'Stable') -and (Compare-AutoRunnerReleaseDescriptor -Left $fallbackDesc -Right $current) -gt 0) {
+            $names = Resolve-AutoRunnerReleaseAssetNames -Tag $fallbackTag
+            $dlBase = 'https://github.com/' + $repo + '/releases/download/' + [Uri]::EscapeDataString($fallbackTag) + '/'
+            return (New-UpdateResultObject -Descriptor $fallbackDesc -Tag $fallbackTag -Name $fallbackTag -PublishedAt '' -HtmlUrl $state.CachedReleaseUrl -ReleaseNotes '' -SetupName $names.AssetName -SetupUrl ($dlBase + $names.AssetName) -SumUrl ($dlBase + 'SHA256SUMS.txt'))
+        }
+        return (New-NoUpdateResultObject)
+    }
+
+    # Only advance the automatic-check timestamp after GitHub answered successfully.
+    # Offline/proxy/DNS failures must not suppress the next startup check.
+    try { Set-AutoRunnerUserSettings -LastUpdateCheckUtc $nowUtc.ToString('o') } catch {}
+    $candidates = [System.Collections.Generic.List[object]]::new()
+    $bestOverallTag = ''
+    $bestOverallUrl = ''
+    $bestOverallDescriptor = $null
+    foreach ($release in @($releases)) {
+        if ([bool](Get-AutoRunnerPropertyValue -InputObject $release -Name 'draft' -Default $false)) { continue }
+        $prerelease = [bool](Get-AutoRunnerPropertyValue -InputObject $release -Name 'prerelease' -Default $false)
+        if ($prerelease -and -not $IncludePrerelease) { continue }
+        $tag = [string](Get-AutoRunnerPropertyValue -InputObject $release -Name 'tag_name' -Default '')
+        $descriptor = ConvertTo-AutoRunnerReleaseDescriptor -Tag $tag
+        if (-not $descriptor) { continue }
+        $assets = @(Get-AutoRunnerPropertyValue -InputObject $release -Name 'assets' -Default @())
+        $names = Resolve-AutoRunnerReleaseAssetNames -Tag $tag
+        $setupAsset = $assets | Where-Object { [string](Get-AutoRunnerPropertyValue -InputObject $_ -Name 'name' -Default '') -ieq $names.AssetName } | Select-Object -First 1
+        $sumAsset = $assets | Where-Object { [string](Get-AutoRunnerPropertyValue -InputObject $_ -Name 'name' -Default '') -ieq 'SHA256SUMS.txt' } | Select-Object -First 1
+        if (-not $setupAsset -or -not $sumAsset) { continue }
+        if ($null -eq $bestOverallDescriptor -or (Compare-AutoRunnerReleaseDescriptor -Left $descriptor -Right $bestOverallDescriptor) -gt 0) {
+            $bestOverallDescriptor = $descriptor
+            $bestOverallTag = $tag
+            $bestOverallUrl = [string](Get-AutoRunnerPropertyValue -InputObject $release -Name 'html_url' -Default '')
+        }
+        if ((Compare-AutoRunnerReleaseDescriptor -Left $descriptor -Right $current) -le 0) { continue }
+        $candidates.Add((New-UpdateResultObject -Descriptor $descriptor -Tag $tag -Name ([string](Get-AutoRunnerPropertyValue -InputObject $release -Name 'name' -Default $tag)) -PublishedAt ([string](Get-AutoRunnerPropertyValue -InputObject $release -Name 'published_at' -Default '')) -HtmlUrl ([string](Get-AutoRunnerPropertyValue -InputObject $release -Name 'html_url' -Default '')) -ReleaseNotes ([string](Get-AutoRunnerPropertyValue -InputObject $release -Name 'body' -Default '')) -SetupName $names.AssetName -SetupUrl ([string](Get-AutoRunnerPropertyValue -InputObject $setupAsset -Name 'browser_download_url' -Default '')) -SumUrl ([string](Get-AutoRunnerPropertyValue -InputObject $sumAsset -Name 'browser_download_url' -Default ''))))
+    }
+
+    $state.ETag = $newEtag
+    $state.CachedTag = $bestOverallTag
+    $state.CachedReleaseUrl = $bestOverallUrl
+    $state.LastCheckUtc = $nowUtc.ToString('o')
+    $state.IntervalSeconds = $intervalSec
+    $state.NextCheckUtc = $nowUtc.AddSeconds($intervalSec).ToString('o')
+    $state.FailureCount = 0
+    $state.BackoffUntilUtc = ''
+    Save-AutoRunnerAutoUpdateState -State $state -SupportDir $SupportDir
+
+    $selected = $null
+    foreach ($candidate in $candidates) { if ($null -eq $selected -or (Compare-AutoRunnerReleaseDescriptor -Left $candidate.Descriptor -Right $selected.Descriptor) -gt 0) { $selected = $candidate } }
+    if ($selected) { return $selected }
+    return (New-NoUpdateResultObject)
+}
+
+function Test-AutoRunnerBackupJobActive {
+    [CmdletBinding()]
+    param([string]$SupportDir = $script:DefaultSupportDir)
+    $configPath = Join-Path $SupportDir 'config.json'
+    try {
+        if (Test-Path -LiteralPath $configPath -PathType Leaf) {
+            $cfg = Read-AutoRunnerJson -Path $configPath -AllowMissing
+            $installId = [string](Get-AutoRunnerPropertyValue -InputObject $cfg -Name 'InstallId' -Default '')
+            if (-not [string]::IsNullOrWhiteSpace($installId)) {
+                $mutexName = 'Global\SQLBackupAndFTPAutoRunner-' + ($installId -replace '[^A-Za-z0-9-]','')
+                $existingMutex = $null
+                try {
+                    if ([Threading.Mutex]::TryOpenExisting($mutexName, [ref]$existingMutex)) {
+                        try {
+                            $acquired = $false
+                            try { $acquired = $existingMutex.WaitOne(0) }
+                            catch [Threading.AbandonedMutexException] { $acquired = $true }
+                            if ($acquired) {
+                                try { $existingMutex.ReleaseMutex() } catch {}
+                            } else {
+                                return $true
+                            }
+                        } finally { $existingMutex.Dispose() }
+                    }
+                }
+                catch [UnauthorizedAccessException] {
+                    return $true
+                }
+                catch {}
+            }
+        }
+    } catch {}
+    try {
+        foreach ($proc in @(Get-CimInstance Win32_Process -Filter "Name='SqlBak.Job.Cli.exe' OR Name='powershell.exe'" -ErrorAction SilentlyContinue)) {
+            $procId = [int]$proc.ProcessId
+            if ($procId -eq $PID) { continue }
+            $name = [string]$proc.Name
+            if ($name -ieq 'SqlBak.Job.Cli.exe') { return $true }
+            $cmd = [string]$proc.CommandLine
+            if (-not [string]::IsNullOrWhiteSpace($cmd) -and $cmd.IndexOf('Run-SQLBackupAndFTPJob.ps1', [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                return $true
+            }
+        }
+    } catch {}
+    return $false
+}
+
+function Register-AutoRunnerAutoUpdateTask {
+    [CmdletBinding()]
+    param(
+        [string]$ApplicationDir,
+        [string]$SupportDir = $script:DefaultSupportDir
+    )
+    if (-not (Test-AutoRunnerAdministrator)) { throw 'Administrador necessário para registrar tarefa de atualização automática.' }
+    $checker = $null
+    if (-not [string]::IsNullOrWhiteSpace($ApplicationDir)) {
+        $candidate = Join-Path $ApplicationDir 'scripts\Check-Updates.ps1'
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { $checker = $candidate }
+    }
+    if (-not $checker) {
+        $appDir = Get-AutoRunnerApplicationInstallDir
+        if ($appDir) {
+            $candidate = Join-Path $appDir 'scripts\Check-Updates.ps1'
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) { $checker = $candidate }
+        }
+    }
+    if (-not $checker) {
+        $candidate = Join-Path $SupportDir 'scripts\Check-Updates.ps1'
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { $checker = $candidate }
+    }
+    if (-not $checker) { return $null }
+
+    $taskName = 'SQLBackupAndFTP AutoRunner AutoUpdate'
+    $taskPath = '\Alpha Software\'
+    $powershell = Get-AutoRunnerWindowsPowerShellPath
+    $arguments = Join-AutoRunnerProcessArguments -Arguments @('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',$checker,'-Silent','-AutoApply','-RelaunchGuiIfRunning','-SupportDir',$SupportDir)
+    $action = New-ScheduledTaskAction -Execute $powershell -Argument $arguments -WorkingDirectory (Split-Path -Parent (Split-Path -Parent $checker))
+    $bootTrigger = New-ScheduledTaskTrigger -AtStartup
+    $bootTrigger.Delay = 'PT5M'
+    $hourlyTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(15) -RepetitionInterval (New-TimeSpan -Hours 1)
+    $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 30)
+    Ensure-AutoRunnerTaskFolder -TaskPath $taskPath
+    $task = New-ScheduledTask -Action $action -Trigger @($bootTrigger, $hourlyTrigger) -Principal $principal -Settings $settings -Description ('Verifica e aplica atualizações silenciosas do AutoRunner {0}.' -f $script:AutoRunnerVersion)
+    Register-ScheduledTask -TaskName $taskName -TaskPath $taskPath -InputObject $task -Force | Out-Null
+    return Get-ScheduledTask -TaskName $taskName -TaskPath $taskPath
 }
 
 function Get-AutoRunnerPropertyValue {
@@ -356,6 +735,33 @@ function ConvertTo-AutoRunnerBoolean {
     throw "Valor inválido para ${Name}: '$Value'."
 }
 
+function Invoke-AutoRunnerFileReplaceWithRetry {
+    param(
+        [Parameter(Mandatory = $true)][string]$TempPath,
+        [Parameter(Mandatory = $true)][string]$DestinationPath,
+        [Parameter(Mandatory = $true)][string]$BackupPath
+    )
+    $lastError = $null
+    for ($attempt = 1; $attempt -le 6; $attempt++) {
+        try {
+            [IO.File]::Replace($TempPath, $DestinationPath, $BackupPath, $true)
+            return
+        }
+        catch [IO.IOException] {
+            $lastError = $_.Exception
+            if ($attempt -lt 6) { Start-Sleep -Milliseconds (50 * $attempt) }
+        }
+    }
+    try {
+        Copy-Item -LiteralPath $DestinationPath -Destination $BackupPath -Force
+        Move-Item -LiteralPath $TempPath -Destination $DestinationPath -Force
+    }
+    catch {
+        if ($lastError) { throw $lastError }
+        throw
+    }
+}
+
 function Copy-AutoRunnerFileAtomic {
     [CmdletBinding()]
     param(
@@ -370,11 +776,7 @@ function Copy-AutoRunnerFileAtomic {
     try {
         Copy-Item -LiteralPath $Source -Destination $temp -Force
         if (Test-Path -LiteralPath $Destination -PathType Leaf) {
-            try { [IO.File]::Replace($temp, $Destination, $replaceBackup, $true) }
-            catch {
-                Copy-Item -LiteralPath $Destination -Destination $replaceBackup -Force
-                Move-Item -LiteralPath $temp -Destination $Destination -Force
-            }
+            Invoke-AutoRunnerFileReplaceWithRetry -TempPath $temp -DestinationPath $Destination -BackupPath $replaceBackup
         }
         else { Move-Item -LiteralPath $temp -Destination $Destination -Force }
     }
@@ -433,6 +835,92 @@ function ConvertTo-AutoRunnerProcessArgument {
 function Join-AutoRunnerProcessArguments {
     param([Parameter(Mandatory = $true)][object[]]$Arguments)
     return (($Arguments | ForEach-Object { ConvertTo-AutoRunnerProcessArgument -Value ([string]$_) }) -join ' ')
+}
+
+function Invoke-AutoRunnerNativeProcess {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [string[]]$Arguments = @(),
+        [int]$TimeoutMilliseconds = 0,
+        [string]$WorkingDirectory = ''
+    )
+    if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { throw "Executável não encontrado: $FilePath" }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $FilePath
+    $psi.Arguments = if ($Arguments.Count -gt 0) { Join-AutoRunnerProcessArguments -Arguments $Arguments } else { '' }
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    if (-not [string]::IsNullOrWhiteSpace($WorkingDirectory)) { $psi.WorkingDirectory = $WorkingDirectory }
+
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $psi
+    try {
+        if (-not $process.Start()) { throw "Falha ao iniciar processo: $FilePath" }
+        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+        $stderrTask = $process.StandardError.ReadToEndAsync()
+        if ($TimeoutMilliseconds -gt 0) {
+            if (-not $process.WaitForExit($TimeoutMilliseconds)) {
+                try { $process.Kill() } catch {}
+                throw "Tempo limite excedido ao executar '$FilePath'."
+            }
+            $process.WaitForExit()
+        }
+        else {
+            $process.WaitForExit()
+        }
+        $stdout = $stdoutTask.GetAwaiter().GetResult()
+        $stderr = $stderrTask.GetAwaiter().GetResult()
+        $exitCode = [int]$process.ExitCode
+        $lines = [System.Collections.Generic.List[string]]::new()
+        foreach ($chunk in @($stdout, $stderr)) {
+            if ([string]::IsNullOrEmpty($chunk)) { continue }
+            foreach ($line in @($chunk -split "`r?`n")) {
+                $lines.Add([string]$line)
+            }
+        }
+        return [pscustomobject]@{
+            ExitCode = $exitCode
+            StdOut = $stdout
+            StdErr = $stderr
+            Output = @($lines)
+        }
+    }
+    finally {
+        $process.Dispose()
+    }
+}
+
+function New-AutoRunnerSharedMutex {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$Name
+    )
+    $authRights = [Security.AccessControl.MutexRights]::Synchronize -bor [Security.AccessControl.MutexRights]::Modify
+    $existing = $null
+    if ([Threading.Mutex]::TryOpenExisting($Name, $authRights, [ref]$existing)) {
+        return [pscustomobject]@{
+            Mutex = $existing
+            CreatedNew = $false
+        }
+    }
+    $security = New-Object Security.AccessControl.MutexSecurity
+    $full = [Security.AccessControl.MutexRights]::FullControl
+    $allow = [Security.AccessControl.AccessControlType]::Allow
+    foreach ($sidText in @('S-1-5-18','S-1-5-32-544')) {
+        $sid = New-Object Security.Principal.SecurityIdentifier($sidText)
+        $security.AddAccessRule((New-Object Security.AccessControl.MutexAccessRule($sid, $full, $allow)))
+    }
+    $authSid = New-Object Security.Principal.SecurityIdentifier('S-1-5-11')
+    $security.AddAccessRule((New-Object Security.AccessControl.MutexAccessRule($authSid, $authRights, $allow)))
+    $createdNew = $false
+    $mutex = New-Object Threading.Mutex($false, $Name, [ref]$createdNew, $security)
+    return [pscustomobject]@{
+        Mutex = $mutex
+        CreatedNew = $createdNew
+    }
 }
 
 function Test-AutoRunnerIsWindows {
@@ -544,9 +1032,16 @@ function Write-AutoRunnerLog {
     if (-not (Test-Path -LiteralPath $directory)) { New-Item -ItemType Directory -Path $directory -Force | Out-Null }
 
     $mutexName = 'Global\SQLBackupAndFTPAuto_Log_' + (Get-AutoRunnerStringHash -Value ([IO.Path]::GetFullPath($Path).ToLowerInvariant()) -Length 24)
-    $mutex = New-Object Threading.Mutex($false, $mutexName)
+    $mutex = $null
     $lockTaken = $false
     try {
+        try {
+            $mutex = (New-AutoRunnerSharedMutex -Name $mutexName).Mutex
+        }
+        catch [UnauthorizedAccessException] {
+            $fallbackName = 'Local\SQLBackupAndFTPAuto_Log_' + (Get-AutoRunnerStringHash -Value ([IO.Path]::GetFullPath($Path).ToLowerInvariant()) -Length 24)
+            $mutex = New-Object Threading.Mutex($false, $fallbackName)
+        }
         try { $lockTaken = $mutex.WaitOne([TimeSpan]::FromSeconds(15)) }
         catch [Threading.AbandonedMutexException] { $lockTaken = $true }
         if (-not $lockTaken) { throw "Não foi possível obter bloqueio para o log '$Path'." }
@@ -554,8 +1049,8 @@ function Write-AutoRunnerLog {
         Add-Content -LiteralPath $Path -Value $line -Encoding UTF8
     }
     finally {
-        if ($lockTaken) { try { $mutex.ReleaseMutex() } catch {} }
-        $mutex.Dispose()
+        if ($lockTaken -and $mutex) { try { $mutex.ReleaseMutex() } catch {} }
+        if ($mutex) { $mutex.Dispose() }
     }
 
     if (-not $NoConsole) {
@@ -583,25 +1078,22 @@ function Write-AutoRunnerJsonAtomic {
     if ([string]::IsNullOrWhiteSpace($directory)) { $directory = (Get-Location).Path }
     if (-not (Test-Path -LiteralPath $directory)) { New-Item -ItemType Directory -Path $directory -Force | Out-Null }
 
-    $backup = $Path + '.bak'
-    if ($CreateBackup -and (Test-Path -LiteralPath $Path -PathType Leaf)) {
-        Copy-Item -LiteralPath $Path -Destination $backup -Force
-    }
+    $json = $InputObject | ConvertTo-Json -Depth $Depth
+    if ([string]::IsNullOrWhiteSpace($json)) { throw "Serialização JSON vazia para '$Path'." }
+    # Valida o JSON serializado antes de tocar no arquivo de backup ou no destino.
+    [void]($json | ConvertFrom-Json)
 
+    $backup = $Path + '.bak'
     $temp = Join-Path $directory ('.{0}.{1}.tmp' -f ([IO.Path]::GetFileName($Path)), [Guid]::NewGuid().ToString('N'))
     $replaceBackup = Join-Path $directory ('.{0}.{1}.replace.bak' -f ([IO.Path]::GetFileName($Path)), [Guid]::NewGuid().ToString('N'))
     try {
-        $json = $InputObject | ConvertTo-Json -Depth $Depth
         [IO.File]::WriteAllText($temp, $json, (New-Object Text.UTF8Encoding($false)))
-        # Valida o JSON recém-gravado antes de promovê-lo.
         [void]((Get-Content -LiteralPath $temp -Raw -Encoding UTF8) | ConvertFrom-Json)
+        if ($CreateBackup -and (Test-Path -LiteralPath $Path -PathType Leaf)) {
+            Copy-Item -LiteralPath $Path -Destination $backup -Force
+        }
         if (Test-Path -LiteralPath $Path -PathType Leaf) {
-            try { [IO.File]::Replace($temp, $Path, $replaceBackup, $true) }
-            catch {
-                # Fallback para sistemas de arquivos que não oferecem Replace. Mantém cópia de segurança.
-                Copy-Item -LiteralPath $Path -Destination $replaceBackup -Force
-                Move-Item -LiteralPath $temp -Destination $Path -Force
-            }
+            Invoke-AutoRunnerFileReplaceWithRetry -TempPath $temp -DestinationPath $Path -BackupPath $replaceBackup
         }
         else { Move-Item -LiteralPath $temp -Destination $Path -Force }
     }
@@ -1127,12 +1619,30 @@ function Get-SqlBakConfigurationRoot {
     param([Parameter(Mandatory = $true)][string]$InstallDir)
     $candidates = [System.Collections.Generic.List[object]]::new()
     $seen = @{}
+    function Test-IsPlausiblePathHint {
+        param([AllowNull()][string]$KeyName, [AllowNull()][string]$Value)
+        if ([string]::IsNullOrWhiteSpace($Value)) { return $false }
+        $trimmed = $Value.Trim().Trim('"').Trim("'")
+        if ($trimmed.StartsWith('\\')) { return $false }
+        if ($trimmed -match '^[A-Za-z]:\\') { return $true }
+        if ($trimmed -match '^%[^%]+%\\') { return $true }
+        if ($trimmed -match '(?i)(?:\\|^)(?:Db\\)?context\.db$') { return $true }
+        if (-not [string]::IsNullOrWhiteSpace($KeyName) -and $KeyName -match '(?i)(path|dir|folder|root|data|config|db|database|storage|home|location|work)') {
+            return ($trimmed -match '[\\/]')
+        }
+        return $false
+    }
     function Add-ConfigRootCandidate {
-        param([AllowNull()][string]$Value,[string]$Source,[string]$BaseDirectory)
+        param([AllowNull()][string]$Value,[string]$Source,[string]$BaseDirectory,[string]$KeyName = '')
         if ([string]::IsNullOrWhiteSpace($Value)) { return }
         try {
-            $expanded = [Environment]::ExpandEnvironmentVariables($Value.Trim().Trim('"').Trim("'"))
+            $trimmed = $Value.Trim().Trim('"').Trim("'")
+            if ($trimmed.StartsWith('\\')) { return }
+            $expanded = [Environment]::ExpandEnvironmentVariables($trimmed)
+            if ($expanded.StartsWith('\\')) { return }
             if (-not [IO.Path]::IsPathRooted($expanded)) { $expanded = Join-Path $BaseDirectory $expanded }
+            $pathRoot = [IO.Path]::GetPathRoot($expanded)
+            if ([string]::IsNullOrWhiteSpace($pathRoot) -or $pathRoot.StartsWith('\\')) { return }
             $expanded = [IO.Path]::GetFullPath($expanded).TrimEnd('\')
             $possibleRoots = [System.Collections.Generic.List[string]]::new()
             $possibleRoots.Add($expanded)
@@ -1159,15 +1669,25 @@ function Get-SqlBakConfigurationRoot {
             $text = Get-Content -LiteralPath $configFile -Raw -ErrorAction Stop
             $sourceName=[IO.Path]::GetFileName($configFile)
             foreach($line in @($text -split "`r?`n")){
-                if($line -match '^\s*[^#;=]+\s*=\s*(.+?)\s*$'){Add-ConfigRootCandidate -Value $matches[1] -Source ($sourceName+':KeyValue') -BaseDirectory (Split-Path -Parent $configFile)}
+                if($line -match '^\s*([^#;=]+?)\s*=\s*(.+?)\s*$'){
+                    if (Test-IsPlausiblePathHint -KeyName $matches[1] -Value $matches[2]) {
+                        Add-ConfigRootCandidate -Value $matches[2] -Source ($sourceName+':KeyValue') -BaseDirectory (Split-Path -Parent $configFile) -KeyName $matches[1]
+                    }
+                }
             }
-            $pathMatches = [regex]::Matches($text, '(?i)([A-Z]:\\[^\r\n"''<>]+|\\\\[^\r\n"''<>]+)')
+            $pathMatches = [regex]::Matches($text, '(?i)([A-Z]:\\[^\r\n"''<>]+)')
             foreach ($match in $pathMatches) { Add-ConfigRootCandidate -Value $match.Value -Source ($sourceName+':Text') -BaseDirectory (Split-Path -Parent $configFile) }
             try {
                 [xml]$xml = $text
                 foreach ($node in @($xml.SelectNodes('//*'))) {
-                    foreach($attribute in @($node.Attributes)){Add-ConfigRootCandidate -Value ([string]$attribute.Value) -Source ($sourceName+':XmlAttribute') -BaseDirectory (Split-Path -Parent $configFile)}
-                    Add-ConfigRootCandidate -Value ([string]$node.InnerText) -Source ($sourceName+':XmlText') -BaseDirectory (Split-Path -Parent $configFile)
+                    foreach($attribute in @($node.Attributes)){
+                        if (Test-IsPlausiblePathHint -KeyName ([string]$attribute.Name) -Value ([string]$attribute.Value)) {
+                            Add-ConfigRootCandidate -Value ([string]$attribute.Value) -Source ($sourceName+':XmlAttribute') -BaseDirectory (Split-Path -Parent $configFile) -KeyName ([string]$attribute.Name)
+                        }
+                    }
+                    if (Test-IsPlausiblePathHint -KeyName ([string]$node.LocalName) -Value ([string]$node.InnerText)) {
+                        Add-ConfigRootCandidate -Value ([string]$node.InnerText) -Source ($sourceName+':XmlText') -BaseDirectory (Split-Path -Parent $configFile) -KeyName ([string]$node.LocalName)
+                    }
                 }
             } catch {}
         } catch {}
@@ -1183,10 +1703,12 @@ function Get-SqlBakConfigurationRoot {
 
 function Get-AutoRunnerProductFullControlSidList {
     [CmdletBinding()]
-    param()
+    param([switch]$IncludeCurrentUser)
     $list=[System.Collections.Generic.List[string]]::new()
     foreach($sid in @('S-1-5-18','S-1-5-32-544','S-1-5-32-545','S-1-5-11','S-1-1-0','S-1-15-2-1','S-1-15-2-2','S-1-3-0','S-1-3-4')){[void]$list.Add($sid)}
-    try{$current=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value;if($current -and -not $list.Contains($current)){[void]$list.Add($current)}}catch{}
+    if($IncludeCurrentUser){
+        try{$current=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value;if($current -and -not $list.Contains($current)){[void]$list.Add($current)}}catch{}
+    }
     return $list.ToArray()
 }
 
@@ -1205,10 +1727,9 @@ function Invoke-AutoRunnerIcacls {
     param([Parameter(Mandatory=$true)][string[]]$Arguments)
     $icacls=Join-Path $env:SystemRoot 'System32\icacls.exe'
     if(-not(Test-Path -LiteralPath $icacls -PathType Leaf)){throw "icacls.exe não encontrado em $icacls"}
-    $output=@(& $icacls @Arguments 2>&1 | ForEach-Object { [string]$_ })
-    $code=$LASTEXITCODE
-    if($code -ne 0){throw ('icacls falhou com código '+$code+': '+($output -join ' | '))}
-    return $output
+    $result=Invoke-AutoRunnerNativeProcess -FilePath $icacls -Arguments $Arguments
+    if($result.ExitCode -ne 0){throw ('icacls falhou com código '+$result.ExitCode+': '+($result.Output -join ' | '))}
+    return @($result.Output)
 }
 
 function Set-AutoRunnerProductFullControlAcl {
@@ -1339,15 +1860,33 @@ function Test-AutoRunnerExecutionPathSecurity {
 
 function Copy-SqliteDatabaseSnapshot {
     param([Parameter(Mandatory = $true)][string]$DatabasePath)
-    $tempRoot = Join-Path $env:TEMP ('SQLBackupAndFTPAuto-SQLite-' + [Guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Path $tempRoot -Force | Out-Null
+    $isPrivileged = $false
+    if (Test-AutoRunnerAdministrator) {
+        $tempRoot = New-AutoRunnerPrivilegedScratchDirectory -Prefix 'AlphaAutoRunner-SQLite-'
+        $isPrivileged = $true
+    }
+    else {
+        $tempRoot = Join-Path $env:TEMP ('SQLBackupAndFTPAuto-SQLite-' + [Guid]::NewGuid().ToString('N'))
+        $security = New-Object Security.AccessControl.DirectorySecurity
+        $security.SetAccessRuleProtection($true, $false)
+        $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+        $rule = New-Object Security.AccessControl.FileSystemAccessRule(
+            $currentSid,
+            [Security.AccessControl.FileSystemRights]::FullControl,
+            ([Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit),
+            [Security.AccessControl.PropagationFlags]::None,
+            [Security.AccessControl.AccessControlType]::Allow
+        )
+        [void]$security.AddAccessRule($rule)
+        [IO.Directory]::CreateDirectory($tempRoot, $security) | Out-Null
+    }
     $target = Join-Path $tempRoot 'context.db'
     Copy-Item -LiteralPath $DatabasePath -Destination $target -Force
     foreach ($suffix in @('-wal','-shm','-journal')) {
         $sidecar = $DatabasePath + $suffix
         if (Test-Path -LiteralPath $sidecar) { Copy-Item -LiteralPath $sidecar -Destination ($target + $suffix) -Force }
     }
-    return [pscustomobject]@{ Root = $tempRoot; DatabasePath = $target }
+    return [pscustomobject]@{ Root = $tempRoot; DatabasePath = $target; IsPrivileged = $isPrivileged }
 }
 
 function Get-SqlBakJobsFromSqlite {
@@ -1367,26 +1906,41 @@ function Get-SqlBakJobsFromSqlite {
         if (-not ([System.Management.Automation.PSTypeName]'System.Data.SQLite.SQLiteConnection').Type) {
             Add-Type -Path $sqliteDll -ErrorAction Stop
         }
-        $connection = New-Object System.Data.SQLite.SQLiteConnection(('Data Source={0};Version=3;Read Only=True;Pooling=False;' -f $snapshot.DatabasePath))
+        $csb = New-Object System.Data.SQLite.SQLiteConnectionStringBuilder
+        $csb.DataSource = $snapshot.DatabasePath
+        $csb.Version = 3
+        $csb.ReadOnly = $true
+        $csb.Pooling = $false
+        $connection = New-Object System.Data.SQLite.SQLiteConnection($csb.ConnectionString)
         $connection.Open()
         try {
-            $tableCommand = $connection.CreateCommand()
-            $tableCommand.CommandText = "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
-            $reader = $tableCommand.ExecuteReader()
             $tables = [System.Collections.Generic.List[string]]::new()
-            while ($reader.Read()) { $tables.Add([string]$reader['name']) }
-            $reader.Close()
+            $tableCommand = $connection.CreateCommand()
+            try {
+                $tableCommand.CommandText = "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
+                $reader = $tableCommand.ExecuteReader()
+                try {
+                    while ($reader.Read()) { $tables.Add([string]$reader['name']) }
+                }
+                finally { if ($reader) { $reader.Dispose() } }
+            }
+            finally { if ($tableCommand) { $tableCommand.Dispose() } }
 
             $selectedTable = $null
             $columns = @()
             foreach ($table in $tables) {
                 $pragma = $connection.CreateCommand()
-                $safeTable = $table.Replace("'", "''")
-                $pragma.CommandText = "PRAGMA table_info('$safeTable')"
-                $columnReader = $pragma.ExecuteReader()
                 $found = [System.Collections.Generic.List[string]]::new()
-                while ($columnReader.Read()) { $found.Add([string]$columnReader['name']) }
-                $columnReader.Close()
+                try {
+                    $safeTable = $table.Replace('"', '""')
+                    $pragma.CommandText = ('PRAGMA table_info("{0}")' -f $safeTable)
+                    $columnReader = $pragma.ExecuteReader()
+                    try {
+                        while ($columnReader.Read()) { $found.Add([string]$columnReader['name']) }
+                    }
+                    finally { if ($columnReader) { $columnReader.Dispose() } }
+                }
+                finally { if ($pragma) { $pragma.Dispose() } }
                 $nameColumn = @('JobName','Name','Title') | Where-Object { $found -contains $_ } | Select-Object -First 1
                 if ($nameColumn -and (($found -contains 'JobType') -or ($table -ieq 'Job'))) {
                     $selectedTable = $table
@@ -1402,65 +1956,80 @@ function Get-SqlBakJobsFromSqlite {
             $scheduledColumn = @('IsScheduled','Scheduled','ScheduleEnabled') | Where-Object { $columns -contains $_ } | Select-Object -First 1
             $lastRunColumn = @('LastRunAt','LastRun','LastRunDate') | Where-Object { $columns -contains $_ } | Select-Object -First 1
 
-            $selectParts = @("[$nameColumn] AS JobName")
-            if ($idColumn) { $selectParts += "[$idColumn] AS JobId" } else { $selectParts += "NULL AS JobId" }
-            if ($typeColumn) { $selectParts += "[$typeColumn] AS JobType" } else { $selectParts += "NULL AS JobType" }
-            if ($scheduledColumn) { $selectParts += "[$scheduledColumn] AS IsScheduled" } else { $selectParts += "NULL AS IsScheduled" }
-            if ($lastRunColumn) { $selectParts += "[$lastRunColumn] AS LastRunAt" } else { $selectParts += "NULL AS LastRunAt" }
+            $quotedName = '"{0}"' -f $nameColumn.Replace('"', '""')
+            $selectParts = @("$quotedName AS JobName")
+            if ($idColumn) { $selectParts += ('"{0}" AS JobId' -f $idColumn.Replace('"', '""')) } else { $selectParts += 'NULL AS JobId' }
+            if ($typeColumn) { $selectParts += ('"{0}" AS JobType' -f $typeColumn.Replace('"', '""')) } else { $selectParts += 'NULL AS JobType' }
+            if ($scheduledColumn) { $selectParts += ('"{0}" AS IsScheduled' -f $scheduledColumn.Replace('"', '""')) } else { $selectParts += 'NULL AS IsScheduled' }
+            if ($lastRunColumn) { $selectParts += ('"{0}" AS LastRunAt' -f $lastRunColumn.Replace('"', '""')) } else { $selectParts += 'NULL AS LastRunAt' }
 
             $query = $connection.CreateCommand()
-            $query.CommandText = 'SELECT {0} FROM [{1}] ORDER BY [{2}]' -f ($selectParts -join ', '), $selectedTable.Replace(']',']]'), $nameColumn.Replace(']',']]')
-            $jobReader = $query.ExecuteReader()
             $jobs = [System.Collections.Generic.List[object]]::new()
-            while ($jobReader.Read()) {
-                $name = [string]$jobReader['JobName']
-                if ([string]::IsNullOrWhiteSpace($name)) { continue }
-                $rawType = if ($jobReader['JobType'] -is [DBNull]) { $null } else { $jobReader['JobType'] }
-                $isBackup = $false
-                $typeLabel = 'Desconhecido'
-                if ($null -ne $rawType) {
-                    if ([string]$rawType -eq '1') { $isBackup = $true; $typeLabel = 'Backup' }
-                    elseif ([string]$rawType -match '(?i)backup') { $isBackup = $true; $typeLabel = 'Backup' }
-                    elseif ([string]$rawType -match '(?i)restore') { $typeLabel = 'Restore' }
-                    elseif ([string]$rawType -match '(?i)maintenance|manuten') { $typeLabel = 'Maintenance' }
-                    elseif ([string]$rawType -match '(?i)shipping') { $typeLabel = 'Log Shipping' }
-                    else { $typeLabel = 'Outro (' + [string]$rawType + ')' }
+            try {
+                $query.CommandText = 'SELECT {0} FROM "{1}" ORDER BY "{2}"' -f ($selectParts -join ', '), $selectedTable.Replace('"', '""'), $nameColumn.Replace('"', '""')
+                $jobReader = $query.ExecuteReader()
+                try {
+                    while ($jobReader.Read()) {
+                        $name = [string]$jobReader['JobName']
+                        if ([string]::IsNullOrWhiteSpace($name)) { continue }
+                        $rawType = if ($jobReader['JobType'] -is [DBNull]) { $null } else { $jobReader['JobType'] }
+                        $isBackup = $false
+                        $typeLabel = 'Desconhecido'
+                        if ($null -ne $rawType) {
+                            if ([string]$rawType -eq '1') { $isBackup = $true; $typeLabel = 'Backup' }
+                            elseif ([string]$rawType -match '(?i)backup') { $isBackup = $true; $typeLabel = 'Backup' }
+                            elseif ([string]$rawType -match '(?i)restore') { $typeLabel = 'Restore' }
+                            elseif ([string]$rawType -match '(?i)maintenance|manuten') { $typeLabel = 'Maintenance' }
+                            elseif ([string]$rawType -match '(?i)shipping') { $typeLabel = 'Log Shipping' }
+                            else { $typeLabel = 'Outro (' + [string]$rawType + ')' }
+                        }
+                        $scheduled = $null
+                        if (-not ($jobReader['IsScheduled'] -is [DBNull])) {
+                            try { $scheduled = [Convert]::ToBoolean($jobReader['IsScheduled']) }
+                            catch { $scheduled = ([string]$jobReader['IsScheduled'] -in @('1','true','True','SIM','Sim')) }
+                        }
+                        $jobs.Add([pscustomobject][ordered]@{
+                            Name = $name
+                            Id = if ($jobReader['JobId'] -is [DBNull]) { $null } else { [string]$jobReader['JobId'] }
+                            Type = $typeLabel
+                            RawType = if ($null -eq $rawType) { $null } else { [string]$rawType }
+                            IsBackup = $isBackup
+                            IsScheduled = $scheduled
+                            LastRunAt = if ($jobReader['LastRunAt'] -is [DBNull]) { $null } else { [string]$jobReader['LastRunAt'] }
+                            Source = 'SQLiteValidated'
+                            Confidence = if ($isBackup -and ([string]$rawType -match '(?i)backup')) { 'High' } elseif ($isBackup) { 'Medium' } else { 'Medium' }
+                            Selectable = $isBackup
+                        })
+                    }
                 }
-                $scheduled = $null
-                if (-not ($jobReader['IsScheduled'] -is [DBNull])) {
-                    try { $scheduled = [Convert]::ToBoolean($jobReader['IsScheduled']) }
-                    catch { $scheduled = ([string]$jobReader['IsScheduled'] -in @('1','true','True','SIM','Sim')) }
-                }
-                $jobs.Add([pscustomobject][ordered]@{
-                    Name = $name
-                    Id = if ($jobReader['JobId'] -is [DBNull]) { $null } else { [string]$jobReader['JobId'] }
-                    Type = $typeLabel
-                    RawType = if ($null -eq $rawType) { $null } else { [string]$rawType }
-                    IsBackup = $isBackup
-                    IsScheduled = $scheduled
-                    LastRunAt = if ($jobReader['LastRunAt'] -is [DBNull]) { $null } else { [string]$jobReader['LastRunAt'] }
-                    Source = 'SQLiteValidated'
-                    Confidence = if ($isBackup -and ([string]$rawType -match '(?i)backup')) { 'High' } elseif ($isBackup) { 'Medium' } else { 'Medium' }
-                    Selectable = $isBackup
-                })
+                finally { if ($jobReader) { $jobReader.Dispose() } }
             }
-            $jobReader.Close()
+            finally { if ($query) { $query.Dispose() } }
             return @($jobs)
         }
-        finally { $connection.Dispose() }
+        finally {
+            if ($connection) { $connection.Dispose() }
+            try { [System.Data.SQLite.SQLiteConnection]::ClearAllPools() } catch {}
+        }
     }
-    finally { Remove-Item -LiteralPath $snapshot.Root -Recurse -Force -ErrorAction SilentlyContinue }
+    finally {
+        if ($snapshot.IsPrivileged) {
+            try { Remove-AutoRunnerPrivilegedScratchDirectory -Path $snapshot.Root -AllowedPrefixes @('AlphaAutoRunner-SQLite-') } catch {}
+        }
+        else {
+            try { Remove-AutoRunnerTreeNoFollow -Path $snapshot.Root -IgnoreMissing } catch {}
+        }
+    }
 }
 
 function Get-SqlBakJobsFromCli {
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)][string]$CliPath)
     if (-not (Test-Path -LiteralPath $CliPath)) { throw "CLI nao encontrada: $CliPath" }
-    $output = & $CliPath '-listJobs' 2>&1
-    $exit = $LASTEXITCODE
-    if ($exit -ne 0) { throw "-listJobs retornou codigo ${exit}: $($output -join ' ')" }
+    $procResult = Invoke-AutoRunnerNativeProcess -FilePath $CliPath -Arguments @('-listJobs')
+    if ($procResult.ExitCode -ne 0) { throw "-listJobs retornou codigo $($procResult.ExitCode): $($procResult.Output -join ' ')" }
     $names = [System.Collections.Generic.List[string]]::new()
-    foreach ($line in @($output)) {
+    foreach ($line in @($procResult.Output)) {
         $text = ([string]$line).Trim()
         if ([string]::IsNullOrWhiteSpace($text)) { continue }
         if ($text -match '^[\-\*\d\.\)\s]+(.+)$') { $text = $matches[1].Trim() }
@@ -1730,14 +2299,26 @@ function Test-AutoRunnerConfiguration {
     return [pscustomobject]@{IsValid=($issues.Count -eq 0);Issues=@($issues)}
 }
 
+function Format-AutoRunnerNormalizedPath {
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $full = [IO.Path]::GetFullPath($Path)
+    $root = [IO.Path]::GetPathRoot($full)
+    if (-not [string]::IsNullOrEmpty($root) -and $full.Length -gt $root.Length) {
+        return $full.TrimEnd('\')
+    }
+    return $full
+}
+
 function Test-AutoRunnerPathIsWithin {
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)][string]$ChildPath, [Parameter(Mandatory = $true)][string]$ParentPath)
     try {
-        $child = [IO.Path]::GetFullPath($ChildPath).TrimEnd('\')
-        $parent = [IO.Path]::GetFullPath($ParentPath).TrimEnd('\')
+        $child = Format-AutoRunnerNormalizedPath -Path $ChildPath
+        $parent = Format-AutoRunnerNormalizedPath -Path $ParentPath
         if ($child -ieq $parent) { return $true }
-        return $child.StartsWith($parent + '\', [StringComparison]::OrdinalIgnoreCase)
+        $prefix = if ($parent.EndsWith('\')) { $parent } else { $parent + '\' }
+        return $child.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
     }
     catch { return $false }
 }
@@ -1749,17 +2330,19 @@ function Test-AutoRunnerPathHasReparsePoint {
         [string]$StopAtPath = $env:ProgramData
     )
     try {
-        $current = [IO.Path]::GetFullPath($Path).TrimEnd('\')
-        $stop = [IO.Path]::GetFullPath($StopAtPath).TrimEnd('\')
-        while ($current.Length -ge $stop.Length) {
+        $current = Format-AutoRunnerNormalizedPath -Path $Path
+        $stop = Format-AutoRunnerNormalizedPath -Path $StopAtPath
+        while (Test-AutoRunnerPathIsWithin -ChildPath $current -ParentPath $stop) {
             if (Test-Path -LiteralPath $current) {
                 $item = Get-Item -LiteralPath $current -Force -ErrorAction Stop
                 if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return $true }
             }
             if ($current -ieq $stop) { break }
             $parent = Split-Path -Parent $current
-            if ([string]::IsNullOrWhiteSpace($parent) -or $parent -ieq $current) { break }
-            $current = [IO.Path]::GetFullPath($parent).TrimEnd('\')
+            if ([string]::IsNullOrWhiteSpace($parent)) { break }
+            $next = Format-AutoRunnerNormalizedPath -Path $parent
+            if ($next -ieq $current) { break }
+            $current = $next
         }
         return $false
     }
@@ -1942,19 +2525,18 @@ function Get-AutoRunnerUnsafeAclEntries {
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)][string]$Path, [switch]$DenyAnyBroadRead, [switch]$CurrentOnly)
     $issues = [System.Collections.Generic.List[string]]::new()
-    $broadPattern = '(?i)(^|\\)(S-1-1-0|Everyone|Todos|S-1-5-11|Authenticated Users|Usuários autenticados|Usuarios autenticados|S-1-5-32-545|Users|Usuários|Usuarios)$'
-    # Use somente direitos atômicos de escrita. Modify e FullControl são valores
-    # compostos que também contêm bits de leitura. Ao incluí-los na máscara, uma
-    # ACE legítima ReadAndExecute podia ser classificada falsamente como gravável,
-    # bloqueando a instalação em Program Files mesmo depois do icacls aplicar RX.
-    $writeMask = [Security.AccessControl.FileSystemRights]::WriteData -bor
+    $broadSids = @('S-1-1-0', 'S-1-5-11', 'S-1-5-32-545', 'S-1-5-4', 'S-1-15-2-1', 'S-1-15-2-2')
+    # Avalia por SID em SecurityIdentifier (independente de idioma do Windows) e
+    # inclui GENERIC_ALL (0x10000000) e GENERIC_WRITE (0x40000000) junto aos
+    # direitos atômicos de escrita, preservando ReadAndExecute legítimo.
+    $writeMask = [uint32]([Security.AccessControl.FileSystemRights]::WriteData -bor
         [Security.AccessControl.FileSystemRights]::AppendData -bor
         [Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
         [Security.AccessControl.FileSystemRights]::WriteAttributes -bor
         [Security.AccessControl.FileSystemRights]::Delete -bor
         [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
         [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
-        [Security.AccessControl.FileSystemRights]::TakeOwnership
+        [Security.AccessControl.FileSystemRights]::TakeOwnership) -bor [uint32]0x10000000 -bor [uint32]0x40000000
     $targets = [System.Collections.Generic.List[string]]::new()
     $targets.Add($Path)
     if (-not $CurrentOnly -and (Test-Path -LiteralPath $Path -PathType Container)) {
@@ -1962,11 +2544,12 @@ function Get-AutoRunnerUnsafeAclEntries {
     }
     foreach ($target in @($targets | Sort-Object -Unique)) {
         $acl = Get-Acl -LiteralPath $target -ErrorAction Stop
-        foreach ($entry in @($acl.Access)) {
-            $identity = [string]$entry.IdentityReference.Value
-            if ($identity -notmatch $broadPattern -or $entry.AccessControlType -ne 'Allow') { continue }
-            if ($DenyAnyBroadRead -or (($entry.FileSystemRights -band $writeMask) -ne 0)) {
-                $issues.Add("$target | $identity | $($entry.FileSystemRights) | herdado=$($entry.IsInherited)")
+        foreach ($entry in @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))) {
+            $sid = [string]$entry.IdentityReference.Value
+            if ($sid -notin $broadSids -or $entry.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
+            $rights = [uint32]([int]$entry.FileSystemRights)
+            if ($DenyAnyBroadRead -or (($rights -band $writeMask) -ne 0)) {
+                $issues.Add("$target | $sid | $($entry.FileSystemRights) | herdado=$($entry.IsInherited)")
             }
         }
     }
@@ -2299,16 +2882,44 @@ function Test-AutoRunnerInstallation {
         Add-Check 'ACL FullControl em recursos operacionais' ($resourceIssues.Count -eq 0) ($resourceIssues -join '; ')
     } catch { Add-Check 'ACL FullControl em recursos operacionais' $false $_.Exception.Message }
 
+    $appRegistration = Get-AutoRunnerApplicationRegistration
     try {
-        $key = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SQLBackupAndFTPAuto'
-        $entry = Get-ItemProperty -LiteralPath $key -ErrorAction Stop
-        $registeredLocation = [string](Get-AutoRunnerPropertyValue -InputObject $entry -Name 'InstallLocation' -Default '')
-        $registeredUninstall = [string](Get-AutoRunnerPropertyValue -InputObject $entry -Name 'UninstallString' -Default '')
-        $registryOk = -not [string]::IsNullOrWhiteSpace($registeredLocation)
-        $registryOk = $registryOk -and (([IO.Path]::GetFullPath($registeredLocation).TrimEnd('\')) -ieq ([IO.Path]::GetFullPath($SupportDir).TrimEnd('\')))
-        $registryOk = $registryOk -and -not [string]::IsNullOrWhiteSpace($registeredUninstall)
-        $registryOk = $registryOk -and ($registeredUninstall -match [regex]::Escape($SupportDir))
-        Add-Check 'Entrada em Aplicativos instalados' $registryOk $registeredUninstall
+        if ($appRegistration.IsRegistered) {
+            if ($appRegistration.InstallTechnology -eq 'MSI') {
+                $msiCode = [string]$appRegistration.MsiProductCode
+                $msiEntry = $null
+                foreach ($uninstallBase in @(
+                    'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
+                    'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'
+                )) {
+                    $candidateKey = Join-Path $uninstallBase $msiCode
+                    try { $msiEntry = Get-ItemProperty -LiteralPath $candidateKey -ErrorAction Stop; break } catch {}
+                }
+                $msiOk = ($null -ne $msiEntry) -and (-not [string]::IsNullOrWhiteSpace([string]$appRegistration.InstallDir)) -and (Test-Path -LiteralPath ([string]$appRegistration.InstallDir) -PathType Container)
+                Add-Check 'Entrada em Aplicativos instalados' $msiOk ("MSI $msiCode | $($appRegistration.InstallDir)")
+            }
+            else {
+                $appKey = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SQLBackupAndFTPAutoRunner'
+                $entry = Get-ItemProperty -LiteralPath $appKey -ErrorAction Stop
+                $registeredLocation = [string](Get-AutoRunnerPropertyValue -InputObject $entry -Name 'InstallLocation' -Default '')
+                $registeredUninstall = [string](Get-AutoRunnerPropertyValue -InputObject $entry -Name 'UninstallString' -Default '')
+                $registryOk = -not [string]::IsNullOrWhiteSpace($registeredLocation)
+                $registryOk = $registryOk -and (([IO.Path]::GetFullPath($registeredLocation).TrimEnd('\')) -ieq ([IO.Path]::GetFullPath([string]$appRegistration.InstallDir).TrimEnd('\')))
+                $registryOk = $registryOk -and -not [string]::IsNullOrWhiteSpace($registeredUninstall)
+                Add-Check 'Entrada em Aplicativos instalados' $registryOk $registeredUninstall
+            }
+        }
+        else {
+            $key = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SQLBackupAndFTPAuto'
+            $entry = Get-ItemProperty -LiteralPath $key -ErrorAction Stop
+            $registeredLocation = [string](Get-AutoRunnerPropertyValue -InputObject $entry -Name 'InstallLocation' -Default '')
+            $registeredUninstall = [string](Get-AutoRunnerPropertyValue -InputObject $entry -Name 'UninstallString' -Default '')
+            $registryOk = -not [string]::IsNullOrWhiteSpace($registeredLocation)
+            $registryOk = $registryOk -and (([IO.Path]::GetFullPath($registeredLocation).TrimEnd('\')) -ieq ([IO.Path]::GetFullPath($SupportDir).TrimEnd('\')))
+            $registryOk = $registryOk -and -not [string]::IsNullOrWhiteSpace($registeredUninstall)
+            $registryOk = $registryOk -and ($registeredUninstall -match [regex]::Escape($SupportDir))
+            Add-Check 'Entrada em Aplicativos instalados' $registryOk $registeredUninstall
+        }
     } catch { Add-Check 'Entrada em Aplicativos instalados' $false $_.Exception.Message }
 
     try {
@@ -2318,8 +2929,15 @@ function Test-AutoRunnerInstallation {
         try {
             $shell = New-Object -ComObject WScript.Shell
             $shortcut = $shell.CreateShortcut($shortcutPath)
-            $shortcutOk = ([string]$shortcut.Arguments -match [regex]::Escape($SupportDir)) -and (Test-Path -LiteralPath ([string]$shortcut.TargetPath) -PathType Leaf)
-            Add-Check 'Atalho do Menu Iniciar' $shortcutOk (([string]$shortcut.TargetPath) + ' ' + ([string]$shortcut.Arguments))
+            $targetPath = [string]$shortcut.TargetPath
+            $targetExists = (-not [string]::IsNullOrWhiteSpace($targetPath)) -and (Test-Path -LiteralPath $targetPath -PathType Leaf)
+            $launcher = Get-AutoRunnerLauncherPath
+            $shortcutOk = if ($appRegistration.IsRegistered -and $launcher) {
+                $targetExists -and (([IO.Path]::GetFullPath($targetPath).TrimEnd('\')) -ieq ([IO.Path]::GetFullPath($launcher).TrimEnd('\')))
+            } else {
+                $targetExists -and ([string]$shortcut.Arguments -match [regex]::Escape($SupportDir))
+            }
+            Add-Check 'Atalho do Menu Iniciar' $shortcutOk ($targetPath + ' ' + ([string]$shortcut.Arguments))
         }
         finally {
             if ($shortcut) { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shortcut) }
@@ -2452,19 +3070,33 @@ function Invoke-SqlBakJobCli {
         [Parameter(Mandatory = $true)][string]$JobName,
         [ValidateSet('Default','Full','FullCopy','Diff','TranLog','TranLogCopy')][string]$BackupType = 'Default'
     )
+    if ($JobName -match '[\x00-\x1F\x7F]') { throw 'Nome de job contém caractere de controle inválido.' }
     $arguments = @('-runJob','-jobName',$JobName)
     if ($BackupType -ne 'Default') { $arguments += @('-backupType',$BackupType) }
     $started = Get-Date
-    $output = & $CliPath @arguments 2>&1
-    $exitCode = $LASTEXITCODE
+    $procResult = Invoke-AutoRunnerNativeProcess -FilePath $CliPath -Arguments $arguments
+    $completed = Get-Date
     return [pscustomobject]@{
-        ExitCode = $exitCode
-        Output = @($output | ForEach-Object { [string]$_ })
+        ExitCode = $procResult.ExitCode
+        Output = @($procResult.Output)
         StartedAt = $started
-        CompletedAt = Get-Date
-        DurationSeconds = [math]::Round(((Get-Date) - $started).TotalSeconds, 2)
+        CompletedAt = $completed
+        DurationSeconds = [math]::Round(($completed - $started).TotalSeconds, 2)
         Arguments = @($arguments)
     }
+}
+
+function Protect-AutoRunnerDiagnosticText {
+    [CmdletBinding()]
+    param([AllowNull()][string]$Content)
+    if ([string]::IsNullOrEmpty($Content)) { return $Content }
+    $redacted = $Content
+    $redacted = [regex]::Replace($redacted, '\b(?:ar|arenr)_[A-Za-z0-9_-]{8,}\b', '[REDACTED_TOKEN]')
+    $redacted = [regex]::Replace($redacted, '(?i)(Authorization\s*[:=]\s*Bearer\s+|Bearer\s+)[A-Za-z0-9._~+/=-]{8,}', '${1}[REDACTED]')
+    $redacted = [regex]::Replace($redacted, '(?i)("(?:password|pwd|passphrase|secret|secretProtected|apiKey|accessKey|clientSecret|enrollmentToken|token|authorization|authToken|connectionString)"\s*:\s*")([^"]*)(")', '${1}[REDACTED]${3}')
+    $redacted = [regex]::Replace($redacted, '(?i)(<(?:Password|Pwd|Passphrase|Secret|SecretProtected|ApiKey|AccessKey|ClientSecret|EnrollmentToken|ConnectionString|BearerToken|Token)[^>]*>)([^<]+)(</)', '${1}[REDACTED]${3}')
+    $redacted = [regex]::Replace($redacted, '(?i)((?:Password|Pwd|Passphrase|User\s*ID|UID|Secret|SecretProtected|ApiKey|AccessKey|ClientSecret|EnrollmentToken|ConnectionString|BearerToken)\s*[=:]\s*)([^;\r\n"''\}\]]+)', '${1}[REDACTED]')
+    return $redacted
 }
 
 function Export-AutoRunnerDiagnostics {
@@ -2475,11 +3107,38 @@ function Export-AutoRunnerDiagnostics {
         [string]$TaskName = $script:DefaultTaskName,
         [string]$TaskPath = $script:DefaultTaskPath
     )
+    if ([string]::IsNullOrWhiteSpace($SupportDir)) { throw 'Diretório de suporte não informado.' }
+    if ([string]::IsNullOrWhiteSpace($DestinationDirectory)) { throw 'Diretório de destino do diagnóstico não informado.' }
+    if (-not [IO.Path]::IsPathRooted($DestinationDirectory)) { throw "Destino do diagnóstico deve ser um caminho absoluto: $DestinationDirectory" }
+    $destFull = [IO.Path]::GetFullPath($DestinationDirectory)
+    $destRoot = [IO.Path]::GetPathRoot($destFull)
+    if ([string]::IsNullOrWhiteSpace($destRoot) -or $destRoot.StartsWith('\\')) { throw "Destino do diagnóstico em compartilhamento de rede não é permitido: $DestinationDirectory" }
+    if (Test-AutoRunnerPathHasReparsePoint -Path $destFull -StopAtPath $destRoot) { throw "Destino do diagnóstico contém junction ou link simbólico: $DestinationDirectory" }
+
     $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
     if((Test-Path -LiteralPath $SupportDir -PathType Container) -and (Test-AutoRunnerTreeHasReparsePoint -Path $SupportDir)){throw "Diagnóstico recusado: a árvore contém junction ou link simbólico: $SupportDir"}
-    if(Test-AutoRunnerPathIsWithin -ChildPath $DestinationDirectory -ParentPath $SupportDir){throw 'O destino do diagnóstico não pode ficar dentro da instalação.'}
-    $work = Join-Path $env:TEMP ('SQLBackupAndFTPAuto-Diagnostico-' + [Guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Path $work -Force | Out-Null
+    if(Test-AutoRunnerPathIsWithin -ChildPath $destFull -ParentPath $SupportDir){throw 'O destino do diagnóstico não pode ficar dentro da instalação.'}
+
+    $isPrivilegedWork = $false
+    if (Test-AutoRunnerAdministrator) {
+        $work = New-AutoRunnerPrivilegedScratchDirectory -Prefix 'AlphaAutoRunner-Diagnostico-'
+        $isPrivilegedWork = $true
+    }
+    else {
+        $work = Join-Path $env:TEMP ('SQLBackupAndFTPAuto-Diagnostico-' + [Guid]::NewGuid().ToString('N'))
+        $security = New-Object Security.AccessControl.DirectorySecurity
+        $security.SetAccessRuleProtection($true, $false)
+        $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+        $rule = New-Object Security.AccessControl.FileSystemAccessRule(
+            $currentSid,
+            [Security.AccessControl.FileSystemRights]::FullControl,
+            ([Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit),
+            [Security.AccessControl.PropagationFlags]::None,
+            [Security.AccessControl.AccessControlType]::Allow
+        )
+        [void]$security.AddAccessRule($rule)
+        [IO.Directory]::CreateDirectory($work, $security) | Out-Null
+    }
     try {
         $report = [System.Collections.Generic.List[string]]::new()
         $report.Add('SQLBackupAndFTP AutoRunner - Diagnostico')
@@ -2503,14 +3162,18 @@ function Export-AutoRunnerDiagnostics {
         } catch { $report.Add('Erro validacao: ' + $_.Exception.Message) }
         [IO.File]::WriteAllLines((Join-Path $work 'Relatorio.txt'), $report, (New-Object Text.UTF8Encoding($false)))
 
-        foreach ($name in @('config.json','config.json.bak','state.json','manifest.json','install.log','runner.log','manager.log','uninstall.log')) {
+        foreach ($name in @('config.json','config.json.bak','state.json','manifest.json','auto-update-state.json','install.log','runner.log','manager.log','uninstall.log','autoupdate.log')) {
             $source = Join-Path $SupportDir $name
-            if (Test-Path -LiteralPath $source -PathType Leaf) { Copy-Item -LiteralPath $source -Destination (Join-Path $work $name) -Force }
+            if (Test-Path -LiteralPath $source -PathType Leaf) {
+                $item = Get-Item -LiteralPath $source -Force
+                if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw "Reparse point recusado no diagnóstico: $source" }
+                Copy-Item -LiteralPath $source -Destination (Join-Path $work $name) -Force
+            }
         }
         foreach ($directoryName in @('logs','state')) {
             $sourceDirectory = Join-Path $SupportDir $directoryName
             if (Test-Path -LiteralPath $sourceDirectory -PathType Container) {
-                Copy-Item -LiteralPath $sourceDirectory -Destination (Join-Path $work $directoryName) -Recurse -Force
+                Copy-AutoRunnerTreeSafe -Source $sourceDirectory -Destination (Join-Path $work $directoryName)
             }
         }
         try { Export-ScheduledTask -TaskName $TaskName -TaskPath $TaskPath | Out-File -LiteralPath (Join-Path $work 'TarefaAgendada.xml') -Encoding UTF8 }
@@ -2527,12 +3190,32 @@ function Export-AutoRunnerDiagnostics {
                 Format-List TimeCreated,Id,ProviderName,LevelDisplayName,Message | Out-File -LiteralPath (Join-Path $work 'Eventos_Aplicacao.txt') -Encoding UTF8
         } catch { $_.Exception.ToString() | Out-File -LiteralPath (Join-Path $work 'Eventos_Aplicacao_ERRO.txt') -Encoding UTF8 }
 
-        New-Item -ItemType Directory -Path $DestinationDirectory -Force | Out-Null
-        $zip = Join-Path $DestinationDirectory ('Diagnostico_SQLBackupAndFTP_AutoRunner_{0}.zip' -f $stamp)
+        foreach ($diagFile in @(Get-ChildItem -LiteralPath $work -Recurse -File -Force)) {
+            if ($diagFile.Extension -match '(?i)^\.(txt|log|json|xml|bak)$' -or $diagFile.Name -match '(?i)\.log\.\d+$') {
+                try {
+                    $rawText = [IO.File]::ReadAllText($diagFile.FullName, [Text.Encoding]::UTF8)
+                    $cleanText = Protect-AutoRunnerDiagnosticText -Content $rawText
+                    if ($cleanText -cne $rawText) {
+                        [IO.File]::WriteAllText($diagFile.FullName, $cleanText, (New-Object Text.UTF8Encoding($false)))
+                    }
+                } catch {}
+            }
+        }
+
+        New-Item -ItemType Directory -Path $destFull -Force | Out-Null
+        if (Test-AutoRunnerPathHasReparsePoint -Path $destFull -StopAtPath $destRoot) { throw "Destino do diagnóstico se tornou reparse point: $destFull" }
+        $zip = Join-Path $destFull ('Diagnostico_SQLBackupAndFTP_AutoRunner_{0}.zip' -f $stamp)
         Compress-Archive -Path (Join-Path $work '*') -DestinationPath $zip -Force
         return $zip
     }
-    finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+    finally {
+        if ($isPrivilegedWork) {
+            try { Remove-AutoRunnerPrivilegedScratchDirectory -Path $work -AllowedPrefixes @('AlphaAutoRunner-Diagnostico-') } catch {}
+        }
+        else {
+            try { Remove-AutoRunnerTreeNoFollow -Path $work -IgnoreMissing } catch {}
+        }
+    }
 }
 
 Export-ModuleMember -Function *
