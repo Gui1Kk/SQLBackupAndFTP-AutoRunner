@@ -377,24 +377,11 @@ paths:
       summary: Consulta job
       responses: {'200': {description: Job}, '404': {$ref: '#/components/responses/Problem'}}
     patch:
-      tags: [Jobs]
-      summary: Contrato reservado para edição futura
-      responses:
-        '404': {$ref: '#/components/responses/Problem'}
-        '409': {$ref: '#/components/responses/Problem'}
-        '501': {$ref: '#/components/responses/Problem'}
-    delete:
-      tags: [Jobs]
-      summary: Contrato reservado para exclusão futura
-      responses:
-        '404': {$ref: '#/components/responses/Problem'}
-        '409': {$ref: '#/components/responses/Problem'}
-        '501': {$ref: '#/components/responses/Problem'}
-  /api/v1/jobs:
-    post:
-      tags: [Jobs]
-      summary: Contrato reservado para criação futura
-      description: Não escreve diretamente no context.db do SQLBackupAndFTP.
+      tags: [Jobs, Commands]
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      summary: Atualiza remotamente a configuração de um job via CLI oficial (--import-job)
+      description: Preserva credenciais locais omitidas ou vazias. Nunca escreve diretamente em bancos SQLite internos.
       requestBody:
         required: true
         content:
@@ -402,13 +389,105 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [machineId]
+              required: [spec]
+              properties:
+                spec: {$ref: '#/components/schemas/JobSpec'}
+      responses:
+        '202':
+          description: Comando enfileirado
+          content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}
+        '200':
+          description: Replay idempotente
+          content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}
+        '409': {$ref: '#/components/responses/Problem'}
+    delete:
+      tags: [Jobs, Commands]
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      summary: Exclui remotamente um job via CLI oficial (--delete-job)
+      responses:
+        '202':
+          description: Comando enfileirado
+          content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}
+        '200':
+          description: Replay idempotente
+          content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}
+        '409': {$ref: '#/components/responses/Problem'}
+  /api/v1/jobs:
+    post:
+      tags: [Jobs, Commands]
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      summary: Cria remotamente um job via CLI oficial (--import-job)
+      description: Enfileira comando capability-gated (jobCreate). Não escreve diretamente em bancos SQLite do SQLBackupAndFTP.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [machineId, spec]
               properties:
                 machineId: {type: string, format: uuid}
+                spec: {$ref: '#/components/schemas/JobSpec'}
       responses:
-        '404': {$ref: '#/components/responses/Problem'}
+        '202':
+          description: Comando enfileirado
+          content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}
+        '200':
+          description: Replay idempotente
+          content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}
         '409': {$ref: '#/components/responses/Problem'}
-        '501': {$ref: '#/components/responses/Problem'}
+  /api/v1/jobs/{jobId}/config-fetch:
+    parameters:
+      - {$ref: '#/components/parameters/JobId'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+    post:
+      tags: [Jobs, Commands]
+      summary: Solicita leitura sanitizada da configuração atual do job (--export-job)
+      description: Todas as senhas e chaves secretas são removidas no agente e substituídas por flags booleanas (hasPassword, etc.).
+      responses:
+        '202':
+          description: Comando enfileirado
+          content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}
+        '200':
+          description: Replay idempotente
+          content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}
+        '409': {$ref: '#/components/responses/Problem'}
+  /api/v1/jobs/{jobId}/logs:
+    parameters:
+      - {$ref: '#/components/parameters/JobId'}
+    get:
+      tags: [Jobs, Executions]
+      summary: Lista execuções registradas no Control Plane para o job
+      responses:
+        '200': {description: Histórico de execuções do job}
+        '404': {$ref: '#/components/responses/Problem'}
+  /api/v1/jobs/{jobId}/logs-fetch:
+    parameters:
+      - {$ref: '#/components/parameters/JobId'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+    post:
+      tags: [Jobs, Commands]
+      summary: Solicita logs nativos detalhados do routines.db para o job em modo read-only
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                limitRuns: {type: integer, minimum: 1, maximum: 30, default: 15}
+                limitLogEntriesPerRun: {type: integer, minimum: 10, maximum: 200, default: 100}
+      responses:
+        '202':
+          description: Comando enfileirado
+          content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}
+        '200':
+          description: Replay idempotente
+          content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}
+        '409': {$ref: '#/components/responses/Problem'}
   /api/v1/jobs/{jobId}/executions:
     parameters:
       - {$ref: '#/components/parameters/JobId'}
@@ -767,7 +846,27 @@ components:
         type: {type: string}
         createdAt: {type: string, format: date-time}
         expiresAt: {type: string, format: date-time}
+        result: {type: [object, 'null'], additionalProperties: true}
+        errorCode: {type: [string, 'null']}
+        errorSummary: {type: [string, 'null']}
         idempotentReplay: {type: boolean}
+    JobSpec:
+      type: object
+      properties:
+        version: {type: integer, default: 1}
+        jobType: {type: string, default: backup}
+        name: {type: string, minLength: 1, maxLength: 200}
+        localStorageMethod: {type: string}
+        outputFileNameFormat: {type: string}
+        backupToSubFolders: {type: boolean}
+        publishWebLog: {type: boolean}
+        connection: {type: object, additionalProperties: true}
+        backup: {type: object, additionalProperties: true}
+        destinations: {type: array, items: {type: object, additionalProperties: true}}
+        schedule: {type: object, additionalProperties: true}
+        compression: {type: object, additionalProperties: true}
+        folderBackup: {type: object, additionalProperties: true}
+        scripts: {type: array, items: {type: object, additionalProperties: true}}
     WebhookCreate:
       type: object
       additionalProperties: false

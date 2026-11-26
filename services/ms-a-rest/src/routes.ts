@@ -18,7 +18,7 @@ import { log } from '../../shared/src/logger.ts';
 import { registerManagementRoutes } from './management.ts';
 import { resolveLatestWindowsRelease } from './releases.ts';
 import {
-  organizationById, clientById, machineById, agentById, jobById, requireCapability,
+  organizationById, clientById, machineById, agentById, jobById, requireCapability, validateJobSpec,
   createOrganization, createClient, createMachine, createEnrollment, enrollAgent,
   createCommand, commandView, listClients
 } from './domain.ts';
@@ -562,47 +562,97 @@ export async function registerRoutes(app) {
     return accepted(reply, result.row, result.existing);
   });
 
-  for (const [method, permission, cap] of [
-    ['post', 'jobs:create', 'jobCreate'],
-    ['patch', 'jobs:update', 'jobUpdate'],
-    ['delete', 'jobs:delete', 'jobDelete'],
-  ]) {
-    const routeOptions = method === 'post'
-      ? {
-          schema: {
-            body: {
-              type: 'object',
-              additionalProperties: false,
-              required: ['machineId'],
-              properties: { machineId: UUID },
+  // Auth and tenant scope come before any lookup (API-05); the agent must be active and expose the capability.
+  async function jobCommandContext(req, permission, cap, { jobId = null, machineId = null } = {}) {
+    const p = await requirePrincipal(req, permission);
+    const orgScope = await resolveOrganizationScope(p, null);
+    let job = null;
+    if (jobId) {
+      job = await jobById(jobId, orgScope);
+      if (!job) throw new DomainError('JOB_NOT_FOUND', 'Job não encontrado.', 404);
+      machineId = job.machine_id;
+    }
+    const machine = await machineById(machineId, orgScope);
+    if (!machine) throw new DomainError('MACHINE_NOT_FOUND', 'Máquina não encontrada.', 404);
+    const agent = machine.agent_id ? await agentById(machine.agent_id, orgScope) : null;
+    if (!agent) throw new DomainError('AGENT_NOT_FOUND', 'Máquina sem agente ativo.', 409);
+    assertAgentActive(agent);
+    requireCapability(agent, cap);
+    return { p, job, agent };
+  }
+  const jobParams = { type: 'object', required: ['jobId'], properties: { jobId: UUID } };
+  const jobSpecBody = { type: 'object' };
+  const jobRef = (job) => ({ jobId: job.id, nativeJobId: job.native_job_id, jobName: job.name });
+
+  app.post('/api/v1/jobs', {
+    schema: { body: { type: 'object', additionalProperties: false, required: ['machineId', 'spec'], properties: { machineId: UUID, spec: jobSpecBody } } },
+  }, async (req, reply) => {
+    const { p, agent } = await jobCommandContext(req, 'jobs:create', 'jobCreate', { machineId: req.body.machineId });
+    const spec = validateJobSpec(req.body.spec, { requireName: true });
+    const result = await createCommand({ agent, type: 'createJob', payload: { spec }, idempotencyKey: idempotency(req), principal: p, request: req });
+    return accepted(reply, result.row, result.existing);
+  });
+
+  app.patch('/api/v1/jobs/:jobId', {
+    schema: { params: jobParams, body: { type: 'object', additionalProperties: false, required: ['spec'], properties: { spec: jobSpecBody } } },
+  }, async (req, reply) => {
+    const { p, job, agent } = await jobCommandContext(req, 'jobs:update', 'jobUpdate', { jobId: req.params.jobId });
+    const spec = validateJobSpec(req.body.spec, { requireName: false, fallbackName: job.name });
+    const result = await createCommand({ agent, jobId: job.id, type: 'updateJob', payload: { ...jobRef(job), spec }, idempotencyKey: idempotency(req), principal: p, request: req });
+    return accepted(reply, result.row, result.existing);
+  });
+
+  app.delete('/api/v1/jobs/:jobId', {
+    schema: { params: jobParams, body: emptyOrNoBody },
+  }, async (req, reply) => {
+    const { p, job, agent } = await jobCommandContext(req, 'jobs:delete', 'jobDelete', { jobId: req.params.jobId });
+    const result = await createCommand({ agent, jobId: job.id, type: 'deleteJob', payload: jobRef(job), idempotencyKey: idempotency(req), principal: p, request: req });
+    return accepted(reply, result.row, result.existing);
+  });
+
+  app.post('/api/v1/jobs/:jobId/config-fetch', {
+    schema: { params: jobParams, body: emptyOrNoBody },
+  }, async (req, reply) => {
+    const { p, job, agent } = await jobCommandContext(req, 'jobs:read', 'jobConfigRead', { jobId: req.params.jobId });
+    const result = await createCommand({ agent, jobId: job.id, type: 'getJobConfig', payload: jobRef(job), idempotencyKey: idempotency(req), principal: p, request: req });
+    return accepted(reply, result.row, result.existing);
+  });
+
+  app.get('/api/v1/jobs/:jobId/logs', {
+    schema: { params: jobParams },
+  }, async (req) => {
+    const p = await requirePrincipal(req, 'jobs:read');
+    const orgScope = await resolveOrganizationScope(p, null);
+    const job = await jobById(req.params.jobId, orgScope);
+    if (!job) throw new DomainError('JOB_NOT_FOUND', 'Job não encontrado.', 404);
+    const items = await many(`select * from ar_executions where job_id=$1 order by started_at desc limit 200`, [job.id]);
+    return { ...jobRef(job), items };
+  });
+
+  app.post('/api/v1/jobs/:jobId/logs-fetch', {
+    schema: {
+      params: jobParams,
+      body: {
+        anyOf: [
+          {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              limitRuns: { type: 'integer', minimum: 1, maximum: 30 },
+              limitLogEntriesPerRun: { type: 'integer', minimum: 10, maximum: 200 },
             },
           },
-        }
-      : {
-          schema: {
-            params: { type: 'object', required: ['jobId'], properties: { jobId: UUID } },
-            body: method === 'patch' ? optionalObject : emptyOrNoBody,
-          },
-        };
-
-    app[method](method === 'post' ? '/api/v1/jobs' : '/api/v1/jobs/:jobId', routeOptions, async (req) => {
-      const p = await requirePrincipal(req, permission);
-      const orgScope = await resolveOrganizationScope(p, null);
-      let machineId = req.body?.machineId;
-      if (method !== 'post') {
-        const job = await jobById(req.params.jobId, orgScope);
-        if (!job) throw new DomainError('JOB_NOT_FOUND', 'Job não encontrado.', 404);
-        machineId = job.machine_id;
-      }
-      const machine = await machineById(machineId, orgScope);
-      if (!machine) throw new DomainError('MACHINE_NOT_FOUND', 'Máquina não encontrada.', 404);
-      const agent = machine.agent_id ? await agentById(machine.agent_id, orgScope) : null;
-      if (!agent) throw new DomainError('AGENT_NOT_FOUND', 'Agente não encontrado.', 409);
-      assertAgentActive(agent);
-      requireCapability(agent, cap);
-      throw new DomainError('CAPABILITY_NOT_IMPLEMENTED', 'Contrato reservado; o fornecedor não expõe mecanismo suportado para esta mutação nesta RC.', 501);
-    });
-  }
+          { type: 'null' },
+        ],
+      },
+    },
+  }, async (req, reply) => {
+    const { p, job, agent } = await jobCommandContext(req, 'jobs:read', 'jobLogs', { jobId: req.params.jobId });
+    const limitRuns = req.body?.limitRuns ?? 15;
+    const limitLogEntriesPerRun = req.body?.limitLogEntriesPerRun ?? 100;
+    const result = await createCommand({ agent, jobId: job.id, type: 'getJobLogs', payload: { ...jobRef(job), limitRuns, limitLogEntriesPerRun }, idempotencyKey: idempotency(req), principal: p, request: req });
+    return accepted(reply, result.row, result.existing);
+  });
 
   app.get('/api/v1/commands/:commandId', {
     schema: { params: { type: 'object', required: ['commandId'], properties: { commandId: UUID } } },

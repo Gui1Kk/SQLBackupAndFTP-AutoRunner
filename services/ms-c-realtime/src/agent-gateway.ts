@@ -4,12 +4,50 @@ import { pool, one, tx } from '../../shared/src/db.ts';
 import { appendEvent, listen } from '../../shared/src/events.ts';
 import { config } from '../../shared/src/config.ts';
 import { log } from '../../shared/src/logger.ts';
+import { decryptSecret } from '../../shared/src/crypto.ts';
 import { redactObject, redactText } from '../../shared/src/redaction.ts';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_SOCKET_QUEUE_DEPTH = 32;
 const LAST_SEEN_THROTTLE_MS = 30_000;
 const redispatchAfterSeconds = 15;
+const SECRET_KEY_RE = /password|passwd|pwd|secret|token|authorization|api[-_]?key|connectionstring|credential|privatekey|accesskey|accountkey|applicationkey/i;
+const FLAG_KEY_RE = /^(?:has|keep|clear)[A-Z_]|(?:Enabled|Configured|Set)$/i;
+
+function unsealCommandPayload(value, depth = 0) {
+  if (depth > 12 || value === null || value === undefined || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map((item) => unsealCommandPayload(item, depth + 1));
+  if (typeof value.__arSealedSecret === 'string' && Object.keys(value).length === 1) {
+    return decryptSecret(value.__arSealedSecret);
+  }
+  const out = {};
+  for (const [key, item] of Object.entries(value)) {
+    out[key] = unsealCommandPayload(item, depth + 1);
+  }
+  return out;
+}
+
+function sanitizeCommandData(value, depth = 0) {
+  if (depth > 12) return '[DEPTH_LIMIT]';
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'string') return redactText(value);
+  if (typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.slice(0, 500).map((item) => sanitizeCommandData(item, depth + 1));
+  if (typeof value.__arSealedSecret === 'string' && Object.keys(value).length === 1) {
+    return '***REDACTED***';
+  }
+  const out = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (FLAG_KEY_RE.test(key) && typeof item === 'boolean') {
+      out[key] = item;
+    } else if (SECRET_KEY_RE.test(key)) {
+      out[key] = typeof item === 'boolean' ? item : '***REDACTED***';
+    } else {
+      out[key] = sanitizeCommandData(item, depth + 1);
+    }
+  }
+  return out;
+}
 
 const sessions = new Map<string, { ws: any; connectionStamp: string }>();
 
@@ -51,6 +89,11 @@ function commandType(type: string) {
       collectDiagnostics: 'command.collectDiagnostics',
       updateAgent: 'command.updateAgent',
       cancel: 'command.cancel',
+      getJobConfig: 'command.getJobConfig',
+      createJob: 'command.createJob',
+      updateJob: 'command.updateJob',
+      deleteJob: 'command.deleteJob',
+      getJobLogs: 'command.getJobLogs',
     } as Record<string, string>)[type] || null
   );
 }
@@ -112,6 +155,16 @@ export async function dispatchPending(agentId: string) {
       );
       continue;
     }
+    let wirePayload;
+    try {
+      wirePayload = unsealCommandPayload(command.payload);
+    } catch {
+      await pool.query(
+        `update ar_commands set status='failed',completed_at=now(),payload=$2::jsonb,error_code='SECRET_UNSEAL_ERROR',error_summary='Falha ao decifrar credencial transitória do comando.' where id=$1 and status='dispatched'`,
+        [command.id, JSON.stringify(sanitizeCommandData(command.payload || {}))],
+      );
+      continue;
+    }
     const sent = jsonSend(
       session.ws,
       envelope(
@@ -120,7 +173,7 @@ export async function dispatchPending(agentId: string) {
           commandId: command.id,
           jobId: command.job_id,
           type: command.type,
-          payload: command.payload,
+          payload: wirePayload,
           expiresAt: command.expires_at,
           dispatchAttempt: command.dispatch_attempts,
         },
@@ -253,8 +306,9 @@ async function commandTransition(agent: any, msg: any) {
   }
   const transition = transitionFor(msg);
   if (!transition) return;
-  const result = redactObject(msg.payload?.result || {});
+  const result = sanitizeCommandData(msg.payload?.result || {});
   const errorSummary = redactText(String(msg.payload?.errorSummary || '')).slice(0, 2000) || null;
+  const isTerminal = ['succeeded', 'failed', 'cancelled', 'rejected'].includes(transition.status);
   await tx(async (client) => {
     const updated = await client.query(
       `update ar_commands set status=$2,${transition.time}=coalesce(${transition.time},now()),
@@ -273,6 +327,10 @@ async function commandTransition(agent: any, msg: any) {
       ],
     );
     if (!updated.rowCount) return;
+    if (isTerminal) {
+      const redactedPayload = sanitizeCommandData(updated.rows[0].payload || {});
+      await client.query(`update ar_commands set payload=$2::jsonb where id=$1`, [commandId, JSON.stringify(redactedPayload)]);
+    }
     await appendEvent(client, {
       organizationId: agent.organization_id,
       type: transition.event,
@@ -686,6 +744,7 @@ async function expireStaleCommands() {
     );
     const affectedCommandIds: string[] = [];
     for (const row of expired.rows) {
+      await client.query(`update ar_commands set payload=$2::jsonb where id=$1`, [row.id, JSON.stringify(sanitizeCommandData(row.payload || {}))]);
       affectedCommandIds.push(row.id);
       await appendEvent(client, {
         organizationId: row.organization_id,
@@ -701,6 +760,7 @@ async function expireStaleCommands() {
       [config.commandMaxRunningSeconds],
     );
     for (const row of lost.rows) {
+      await client.query(`update ar_commands set payload=$2::jsonb where id=$1`, [row.id, JSON.stringify(sanitizeCommandData(row.payload || {}))]);
       affectedCommandIds.push(row.id);
       await appendEvent(client, {
         organizationId: row.organization_id,

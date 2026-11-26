@@ -2,15 +2,24 @@
 
 ## Objetivo
 
-Separar o que o AutoRunner **já consegue comprovar**, o que é tecnicamente inferível e o que depende de funcionalidade que o SQLBackupAndFTP não expõe oficialmente.
+Separar o que o AutoRunner **já consegue comprovar**, o que é tecnicamente inferível e o que depende da CLI oficial e dos bancos locais de runtime em modo estritamente read-only.
 
 ## Evidência disponível
 
-A documentação oficial do SQLBackupAndFTP confirma o uso de `SqlBak.Job.Cli.exe -runJob -jobName <JobName>` para iniciar um job já configurado. A documentação histórica também descreve `-backupType` com `Full`, `FullCopy`, `Diff`, `TranLog` e `TranLogCopy`.
+A documentação e a inspeção da CLI oficial (`SqlBak.Job.Cli.exe`) confirmam os seguintes comandos suportados localmente:
 
-O AutoRunner 2.3.5 RC já contém descoberta de jobs por snapshot read-only do SQLite quando o esquema é reconhecido e fallback `-listJobs` de baixa confiança. O snapshot atual lê campos como nome, ID, tipo, `IsScheduled` e `LastRunAt` quando presentes.
+- `--list-jobs` (`-lj` / `-listJobs`): listagem de jobs configurados.
+- `--run-job -jobName <JobName> -backupType <Full|FullCopy|Diff|TranLog|TranLogCopy>` (`-rj`): execução remota de job existente.
+- `--export-job --job-id=<id> --file=<path> --code-page=utf-8` (`-ej`): exportação estruturada da definição do job (JSON `version: 1`, incluindo `connection`, `destinations`, `backup`, `schedule`, `compression`, `folderBackup`, `scripts`).
+- `--import-job --file=<path> --code-page=utf-8` (`-ij` / `-saveJob`): criação ou atualização de job a partir do JSON oficial.
+- `--delete-job --job-id=<id>` (`-dj`): exclusão de job existente.
 
-Em resposta oficial da comunidade do SQLBackupAndFTP em 2022, a equipe informou que **não existe forma de criar um novo backup job por linha de comando** para a linha moderna do SQLBackupAndFTP e sugeriu outro produto (SqlBak) para esse cenário. Portanto, a 3.0.0-RC não deve prometer criação remota de job como funcionalidade universal.
+Além disso, o banco de histórico `routines.db` expõe em modo **somente leitura (cópia snapshot em diretório temporário com ACL privada)** as tabelas `Backup`, `BackupLog`, `BackupLogParam`, `BackupObject` e `BackupObjectResult`, permitindo exibir execuções nativas separadas por job e logs detalhados passo a passo na Central.
+
+## Regra arquitetural ADR-002 (imutável)
+
+- **Nenhuma escrita direta no `context.db` ou `routines.db` do SQLBackupAndFTP.** Toda criação, alteração ou exclusão de job utiliza exclusivamente `SqlBak.Job.Cli.exe` (`--export-job`, `--import-job`, `--delete-job`) via `[System.Diagnostics.Process]` com validação `Test-AutoRunnerExecutionPathSecurity` e arquivos temporários transitórios removidos no bloco `finally`.
+- **Redação e preservação de segredos:** ao retornar configurações ao Control Plane (`getJobConfig`), todas as senhas/segredos (`password`, `sshPassword`, `sshPrivateKey`, `archivePassword`, `accessKey`, `secretKey`, `accountKey`, `applicationKey`, `token`) são removidos e substituídos por flags booleanas (`hasPassword`, `hasAccessKey`, etc.). Em edições (`updateJob`), campos deixados em branco preservam localmente a credencial existente obtida via `--export-job` no próprio agente. No Control Plane, credenciais transitórias em `ar_commands.payload` são seladas com AES-256-GCM antes do despacho e redatadas após conclusão/expiração, nunca permanecendo em claro no banco nem em `ar_audit_events`.
 
 ## Matriz
 
@@ -18,41 +27,42 @@ Em resposta oficial da comunidade do SQLBackupAndFTP em 2022, a equipe informou 
 |---|---:|---:|---|---|
 | Detectar instalação | Sim | Sim | Alta | Multi-origem, sem pasta fixa. |
 | Obter versão CLI/app | Sim | Sim | Alta | Metadata do executável. |
-| Listar nomes de jobs | Sim | Sim | Média/Alta | SQLite validado ou fallback CLI. |
-| Identificar tipo do job | Parcial | Sim | Média | Depende do schema local. |
-| Saber se agendamento está ativo | Parcial | Sim | Média | Quando coluna reconhecida existir. |
-| Obter última execução | Parcial | Sim | Média | Quando coluna reconhecida existir. |
-| Executar job existente | Sim | Sim remoto | Alta | CLI oficialmente documentada. |
-| Escolher tipo de backup no disparo | Sim | Sim remoto | Alta | CLI documentada. |
+| Listar nomes de jobs | Sim | Sim | Alta | Snapshot SQLite read-only ou fallback CLI. |
+| Identificar tipo do job | Parcial | Sim | Alta | Lido de `context.db` read-only e `--export-job`. |
+| Saber se agendamento está ativo | Parcial | Sim | Alta | Snapshot read-only + `schedule.enabled` no `--export-job`. |
+| Obter última execução | Parcial | Sim | Alta | Snapshot read-only de `context.db` e `routines.db`. |
+| Executar job existente | Sim | Sim remoto | Alta | `SqlBak.Job.Cli.exe -runJob`. |
+| Escolher tipo de backup no disparo | Sim | Sim remoto | Alta | `Full`, `FullCopy`, `Diff`, `TranLog`, `TranLogCopy`. |
 | Capturar exit code e stdout/stderr | Sim | Sim | Alta | Resultado do processo CLI. |
-| Afirmar que arquivo chegou ao destino só pelo exit code | Não | Não | Alta | Requer evidência adicional. |
-| Ler bases selecionadas no job | Não consolidado | Pesquisa | Baixa | Exige mapear schema/contrato com redaction. |
-| Ler destinos e retenção | Não consolidado | Pesquisa | Baixa | Nunca exportar segredo. |
-| Explicar causa completa da falha | Parcial | Pesquisa | Média | Combinar CLI, logs e histórico nativo. |
-| Criar job SQLBackupAndFTP | Não | Capability-gated | Baixa | Não suportado oficialmente via CLI conhecida. |
-| Alterar job SQLBackupAndFTP | Não | Capability-gated | Baixa | Não escrever diretamente em SQLite. |
-| Excluir job SQLBackupAndFTP | Não | Capability-gated | Baixa | Depende de mecanismo suportado. |
+| Afirmar que arquivo chegou ao destino só pelo exit code | Não | Não | Alta | Requer evidência adicional (`BackupObject` / `BackupObjectResult`). |
+| Ler configuração completa do job (sem segredos) | Não | Sim remoto | Alta | `--export-job` + `Redact-SqlBakConfigSecrets`. |
+| Criar job SQLBackupAndFTP | Não | Sim remoto | Alta | Via `--import-job` oficial (sem tocar `context.db`). |
+| Alterar job SQLBackupAndFTP | Não | Sim remoto | Alta | Merge local + `--import-job` preservando senhas omitidas. |
+| Excluir job SQLBackupAndFTP | Não | Sim remoto | Alta | Via `--delete-job` oficial. |
+| Consultar logs nativos por job | Não | Sim remoto | Alta | Snapshot read-only de `routines.db` (`Backup`, `BackupLog`, `BackupLogParam`, `BackupObjectResult`). |
 
 ## Regra de capability negotiation
 
-Cada agente envia um objeto semelhante conceitualmente a:
+Quando `SqlBak.Job.Cli.exe` é detectado localmente, o agente anuncia:
 
 ```text
 jobList=true
 jobRun=true
 jobRunBackupType=true
-jobDetails=schedule,lastRun,type
-jobCreate=false
-jobUpdate=false
-jobDelete=false
-executionNativeHistory=unknown
+inventoryRefresh=true
+diagnostics=true
+commandCancel=true
+jobConfigRead=true
+jobCreate=true
+jobUpdate=true
+jobDelete=true
+jobLogs=true
 ```
 
-A representação final será definida no contrato de implementação. O MS-A jamais despacha uma operação com capability falsa/ausente.
+O MS-A jamais despacha uma operação sem validar a capability correspondente no agente ativo.
 
 ## Fontes externas consultadas
 
 - https://sqlbackupandftp.com/docs/docs/job-settings/backup-job/scripts/cmd-scripts/
 - https://sqlbackupandftp.com/blog/run-sqlbackupandftp-v11-command-line/
-- https://community.sqlbackupandftp.com/t/create-new-backup-job-using-command-line/3762
 - https://sqlbackupandftp.com/docs/docs/introduction-and-getting-started/how-to-create-and-configure-a-basic-backup-job/

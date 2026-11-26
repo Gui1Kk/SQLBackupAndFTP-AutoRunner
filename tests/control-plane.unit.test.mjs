@@ -387,3 +387,18 @@ test('Download: latest Windows release resolver validates assets, caches with ET
   assert.equal(fallback.source, 'fallback');
   assert.equal(fallback.downloadUrl, GITHUB_LATEST_RELEASE_PAGE);
 });
+
+test('Jobs: validateJobSpec enforces name, object sections and list limits', async () => {
+  const { validateJobSpec } = await import('../services/ms-a-rest/src/domain.ts');
+  const bad = (spec, opts) => assert.throws(() => validateJobSpec(spec, opts), { code: 'INVALID_JOB_SPEC', status: 400 });
+  assert.deepEqual(validateJobSpec({ name: '  Diário  ', destinations: [{ type: 'ftp' }] }), { name: 'Diário', destinations: [{ type: 'ftp' }] });
+  assert.equal(validateJobSpec({ schedule: { daily: true } }, { requireName: false, fallbackName: 'Atual' }).name, 'Atual');
+  bad([]);
+  bad({});
+  bad({ name: 'x'.repeat(201) });
+  bad({ name: 'J', connection: 'Server=x' });
+  bad({ name: 'J', destinations: {} });
+  bad({ name: 'J', destinations: Array.from({ length: 26 }, () => ({})) });
+  bad({ name: 'J', scripts: ['rm -rf'] });
+  bad({ name: '' }, { requireName: false, fallbackName: 'Atual' });
+});

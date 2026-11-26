@@ -265,10 +265,16 @@ function Get-AgentStableMachineKey {
 }
 
 function Get-AgentCapabilities {
+    param($Install = $null)
+    Import-RemoteAgentCore
+    if ($null -eq $Install) {
+        try { $Install = Find-SqlBackupAndFTPInstallations -Quick | Select-Object -First 1 } catch {}
+    }
+    $hasCli = [bool]($Install -and $Install.CliPath -and (Test-Path -LiteralPath ([string]$Install.CliPath) -PathType Leaf))
     [ordered]@{
         jobList = $true; jobRun = $true; jobRunBackupType = $true; inventoryRefresh = $true
         diagnostics = $true; commandCancel = $true; agentUpdate = $true
-        jobCreate = $false; jobUpdate = $false; jobDelete = $false
+        jobConfigRead = $hasCli; jobCreate = $hasCli; jobUpdate = $hasCli; jobDelete = $hasCli; jobLogs = $hasCli
     }
 }
 
@@ -402,7 +408,7 @@ function Get-RemoteAgentInventory {
             }
         }
     }
-    [ordered]@{ inventoryComplete = $true; machine = Get-AgentMachineInfo; capabilities = Get-AgentCapabilities; sqlBackup = $sqlBackup; jobs = $mapped }
+    [ordered]@{ inventoryComplete = $true; machine = Get-AgentMachineInfo; capabilities = (Get-AgentCapabilities -Install $install); sqlBackup = $sqlBackup; jobs = $mapped }
 }
 
 function Get-AgentUtf8Head {
@@ -1084,6 +1090,43 @@ function Complete-RunningAgentJobs($Socket, $Running) {
     }
 }
 
+function Resolve-AgentSqlBakInstall {
+    Import-RemoteAgentCore
+    $all = @(Find-SqlBackupAndFTPInstallations -Quick)
+    if ($all.Count -eq 0) { $all = @(Find-SqlBackupAndFTPInstallations -DeepSearch) }
+    if ($all.Count -eq 0) { throw (New-AgentCommandException 'SQLBackupAndFTP não encontrado.' 'SQLBACKUP_NOT_FOUND') }
+    $issues = @()
+    foreach ($candidate in $all) {
+        $cli = [string](Get-AutoRunnerPropertyValue -InputObject $candidate -Name 'CliPath' -Default '')
+        if (-not $cli -or -not (Test-Path -LiteralPath $cli -PathType Leaf)) { continue }
+        # Job commands run SqlBak.Job.Cli.exe as SYSTEM: same trust check as executeJob (AGT-04).
+        $sec = Test-AutoRunnerExecutionPathSecurity -ExecutablePath $cli
+        if ($sec.IsSafe) { return $candidate }
+        $issues += @($sec.Issues)
+    }
+    if ($issues.Count -gt 0) {
+        throw (New-AgentCommandException ('Execução recusada: caminho da CLI inseguro (' + ($issues -join '; ') + ').') 'CLI_SECURITY_ERROR')
+    }
+    throw (New-AgentCommandException 'SqlBak.Job.Cli.exe não encontrado.' 'CLI_NOT_FOUND')
+}
+
+function Resolve-AgentNativeJobId($Install, $Payload) {
+    $rawId = [string](Get-AutoRunnerPropertyValue -InputObject $Payload -Name 'nativeJobId' -Default '')
+    $parsedId = 0
+    if ([int]::TryParse($rawId, [ref]$parsedId) -and $parsedId -gt 0) { return $parsedId }
+    $jobName = [string](Get-AutoRunnerPropertyValue -InputObject $Payload -Name 'jobName' -Default '')
+    if (-not [string]::IsNullOrWhiteSpace($jobName)) {
+        $discovery = Get-SqlBakJobs -InstallInfo $Install
+        foreach ($job in @($discovery.Jobs)) {
+            if ([string]$job.Name -ceq $jobName -and $job.Id) {
+                $idVal = 0
+                if ([int]::TryParse([string]$job.Id, [ref]$idVal) -and $idVal -gt 0) { return $idVal }
+            }
+        }
+    }
+    throw 'Identificador nativo do job (nativeJobId) não localizado.'
+}
+
 function Start-AgentBackgroundTask {
     param(
         [Parameter(Mandatory = $true)][string]$CommandId,
@@ -1674,6 +1717,88 @@ function Process-AgentCommand($Socket, $Message, $Running, $BackgroundTasks) {
             'command.refreshInventory' {
                 Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.accepted' @{ commandId = $commandId } $commandId)
                 $BackgroundTasks[$commandId] = Start-AsyncInventoryTask -CommandId $commandId
+            }
+            'command.getJobConfig' {
+                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.accepted' @{ commandId = $commandId } $commandId)
+                $install = Resolve-AgentSqlBakInstall
+                $nativeJobId = Resolve-AgentNativeJobId $install $cmd.payload
+                $cfg = Get-SqlBakJobConfigExport -CliPath ([string]$install.CliPath) -JobId $nativeJobId
+                $done = [ordered]@{
+                    commandId = $commandId; status = 'succeeded'; success = $true
+                    result = @{ jobId = $cmd.jobId; nativeJobId = $nativeJobId; config = $cfg }
+                }
+                Save-CachedAgentCommand -CommandId $commandId -Type 'getJobConfig' -CompletedPayload $done -PendingDelivery $true
+                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.completed' $done $commandId)
+                Set-CachedAgentCommandDelivered -CommandId $commandId
+            }
+            'command.createJob' {
+                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.accepted' @{ commandId = $commandId } $commandId)
+                $install = Resolve-AgentSqlBakInstall
+                $spec = Get-AutoRunnerPropertyValue -InputObject $cmd.payload -Name 'spec' -Default $cmd.payload
+                if ($null -eq $spec) { throw 'Especificação do job ausente.' }
+                $saved = Save-SqlBakJobConfig -CliPath ([string]$install.CliPath) -Config $spec
+                try { Send-AgentEnvelope $Socket (New-AgentEnvelope 'inventory.snapshot' (Get-RemoteAgentInventory) $commandId) } catch {}
+                $done = [ordered]@{
+                    commandId = $commandId; status = 'succeeded'; success = $true
+                    result = @{ created = $true; jobName = $saved.JobName; output = $saved.Output }
+                }
+                Save-CachedAgentCommand -CommandId $commandId -Type 'createJob' -CompletedPayload $done -PendingDelivery $true
+                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.completed' $done $commandId)
+                Set-CachedAgentCommandDelivered -CommandId $commandId
+            }
+            'command.updateJob' {
+                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.accepted' @{ commandId = $commandId } $commandId)
+                $install = Resolve-AgentSqlBakInstall
+                $nativeJobId = Resolve-AgentNativeJobId $install $cmd.payload
+                $spec = Get-AutoRunnerPropertyValue -InputObject $cmd.payload -Name 'spec' -Default $cmd.payload
+                if ($null -eq $spec) { throw 'Especificação do job ausente.' }
+                $saved = Save-SqlBakJobConfig -CliPath ([string]$install.CliPath) -Config $spec -ExistingJobId $nativeJobId
+                try { Send-AgentEnvelope $Socket (New-AgentEnvelope 'inventory.snapshot' (Get-RemoteAgentInventory) $commandId) } catch {}
+                $done = [ordered]@{
+                    commandId = $commandId; status = 'succeeded'; success = $true
+                    result = @{ updated = $true; nativeJobId = $nativeJobId; jobName = $saved.JobName; output = $saved.Output }
+                }
+                Save-CachedAgentCommand -CommandId $commandId -Type 'updateJob' -CompletedPayload $done -PendingDelivery $true
+                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.completed' $done $commandId)
+                Set-CachedAgentCommandDelivered -CommandId $commandId
+            }
+            'command.deleteJob' {
+                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.accepted' @{ commandId = $commandId } $commandId)
+                $install = Resolve-AgentSqlBakInstall
+                $nativeJobId = Resolve-AgentNativeJobId $install $cmd.payload
+                $removed = Remove-SqlBakJob -CliPath ([string]$install.CliPath) -JobId $nativeJobId
+                try { Send-AgentEnvelope $Socket (New-AgentEnvelope 'inventory.snapshot' (Get-RemoteAgentInventory) $commandId) } catch {}
+                $done = [ordered]@{
+                    commandId = $commandId; status = 'succeeded'; success = $true
+                    result = @{ deleted = $true; nativeJobId = $nativeJobId; output = $removed.Output }
+                }
+                Save-CachedAgentCommand -CommandId $commandId -Type 'deleteJob' -CompletedPayload $done -PendingDelivery $true
+                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.completed' $done $commandId)
+                Set-CachedAgentCommandDelivered -CommandId $commandId
+            }
+            'command.getJobLogs' {
+                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.accepted' @{ commandId = $commandId } $commandId)
+                $install = Resolve-AgentSqlBakInstall
+                $nativeJobId = Resolve-AgentNativeJobId $install $cmd.payload
+                $reqRuns = [int](Get-AutoRunnerPropertyValue -InputObject $cmd.payload -Name 'limitRuns' -Default 15)
+                $reqLogs = [int](Get-AutoRunnerPropertyValue -InputObject $cmd.payload -Name 'limitLogEntriesPerRun' -Default 100)
+                if ($reqRuns -le 0) { $reqRuns = 15 }
+                if ($reqLogs -le 0) { $reqLogs = 100 }
+                $done = $null
+                foreach ($capRuns in @($reqRuns, [Math]::Min($reqRuns, 5), [Math]::Min($reqRuns, 2), 1)) {
+                    $logs = Get-SqlBakJobNativeLogs -InstallDir ([string]$install.InstallDir) -JobId $nativeJobId -LimitRuns $capRuns -LimitLogEntriesPerRun $reqLogs
+                    $candidate = [ordered]@{
+                        commandId = $commandId; status = 'succeeded'; success = $true
+                        result = @{ jobId = $cmd.jobId; nativeJobId = $nativeJobId; nativeLogs = $logs }
+                    }
+                    $envPreview = New-AgentEnvelope 'command.completed' $candidate $commandId
+                    $byteLen = [Text.Encoding]::UTF8.GetByteCount(($envPreview | ConvertTo-Json -Depth 15 -Compress))
+                    $done = $candidate
+                    if ($byteLen -le ($script:MaxMessageBytes - 16384)) { break }
+                }
+                Save-CachedAgentCommand -CommandId $commandId -Type 'getJobLogs' -CompletedPayload $done -PendingDelivery $true
+                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.completed' $done $commandId)
+                Set-CachedAgentCommandDelivered -CommandId $commandId
             }
             'command.collectDiagnostics' {
                 Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.accepted' @{ commandId = $commandId } $commandId)
