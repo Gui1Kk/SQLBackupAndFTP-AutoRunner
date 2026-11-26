@@ -472,10 +472,10 @@ test('Central Web handles superseded AbortError cleanly', () => {
   const scalarHtml = fs.readFileSync(path.join(ROOT, 'apps/central-web/scalar.html'), 'utf8');
   const webhookHtml = fs.readFileSync(path.join(ROOT, 'apps/central-web/webhook-guide.html'), 'utf8');
   const appJs = fs.readFileSync(path.join(ROOT, 'apps/central-web/app.js'), 'utf8');
-  assert.equal(indexHtml.includes('/app.js?v=central-web-6'), true);
-  assert.equal(indexHtml.includes('/app.css?v=central-web-6'), true);
-  assert.equal(scalarHtml.includes('/app.css?v=central-web-6'), true);
-  assert.equal(webhookHtml.includes('/app.css?v=central-web-6'), true);
+  assert.equal(indexHtml.includes('/app.js?v=central-web-7'), true);
+  assert.equal(indexHtml.includes('/app.css?v=central-web-7'), true);
+  assert.equal(scalarHtml.includes('/app.css?v=central-web-7'), true);
+  assert.equal(webhookHtml.includes('/app.css?v=central-web-7'), true);
   assert.equal(indexHtml.includes('id="executionOrgFilter"'), true);
   assert.equal(indexHtml.includes('id="executionClientFilter"'), true);
   assert.equal(indexHtml.includes('id="executionStatusFilter"'), true);
@@ -531,4 +531,52 @@ test('Executions REST views expose summary metrics on list and redacted cliOutpu
   assert.equal(log.cliOutput.includes('abc123secret'), false);
   assert.equal(log.cliOutput.includes('passval'), false);
   assert.ok(log.cliOutput.includes('Erro FTP'));
+});
+
+test('Authz: executions:delete permission is granted to support_admin and allowed for API keys', async () => {
+  const { ROLE_PERMISSIONS, ALLOWED_API_KEY_PERMISSIONS, hasPermission, apiKeyHasPermission } = await import('../services/shared/src/authz.ts');
+  assert.ok(ROLE_PERMISSIONS.support_admin.includes('executions:delete'));
+  assert.equal(hasPermission('support_admin', 'executions:delete'), true);
+  assert.equal(hasPermission('support_operator', 'executions:delete'), false);
+  assert.equal(hasPermission('viewer', 'executions:delete'), false);
+  assert.ok(ALLOWED_API_KEY_PERMISSIONS.executions.includes('delete'));
+  assert.equal(apiKeyHasPermission({ permissions: { executions: ['read', 'delete'] } }, 'executions:delete'), true);
+  assert.equal(apiKeyHasPermission({ permissions: { executions: ['read'] } }, 'executions:delete'), false);
+});
+
+test('Central Web shortExecutionSummary returns single job-level message for failures and successes', () => {
+  const appJs = fs.readFileSync(path.join(ROOT, 'apps', 'central-web', 'app.js'), 'utf8');
+  const m = appJs.match(/function shortExecutionSummary\(execution, jobNameHint = ''\) \{[\s\S]*?\n\}/);
+  assert.ok(m, 'shortExecutionSummary must exist in app.js');
+  const fn = new Function('executionJobName', `${m[0]}; return shortExecutionSummary;`)(
+    (execution) => (execution?.jobId === 'job-1' ? 'Backup 09:00' : execution?.jobId || ''),
+  );
+
+  const failedVerbose = fn({
+    jobId: 'job-1',
+    status: 'failed',
+    summary: 'Iniciando o job "Backup 09:00". Erro do Destino: FTP timeout 162.245.185.27 Job "Backup 09:00" finished with "1" errors.',
+  });
+  assert.equal(failedVerbose, 'Job "Backup 09:00" finished with "1" errors.');
+
+  const failedTruncated = fn({
+    jobId: 'job-1',
+    status: 'failed',
+    summary: 'Iniciando o job "Backup 09:00". 26/11/2026 12:39:43 Erro do Destino: connection timeout...',
+  });
+  assert.equal(failedTruncated, 'Job "Backup 09:00" foi finalizado com erro(s)');
+
+  const succeededVerbose = fn({
+    jobId: 'job-1',
+    status: 'succeeded',
+    summary: 'Iniciando o job "Backup 09:00". Copia concluída. Job "Backup 09:00" finished successfully.',
+  });
+  assert.equal(succeededVerbose, 'Job "Backup 09:00" finished successfully.');
+
+  const succeededTruncated = fn({
+    jobId: 'job-1',
+    status: 'succeeded',
+    summary: 'Copia concluída sem texto final',
+  });
+  assert.equal(succeededTruncated, 'Job "Backup 09:00" concluído com sucesso');
 });

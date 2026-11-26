@@ -272,6 +272,8 @@ td { overflow-wrap: anywhere; }
 .sev-Detail { background: #edf1f0; color: #4b5c58; }
 .execution-filters { display: grid; grid-template-columns: repeat(3, minmax(170px, 1fr)) auto; align-items: end; gap: 12px; }
 .summary-ellipsis { max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.checkbox-cell { width: 38px; text-align: center; }
+.checkbox-cell input[type="checkbox"] { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
 .exec-log-card { border: 1px solid var(--line); border-radius: 9px; padding: 14px; background: #f6f9f8; display: grid; gap: 10px; }
 .exec-log-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 .exec-log-item { display: grid; gap: 2px; min-width: 0; }
