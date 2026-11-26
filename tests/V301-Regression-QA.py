@@ -20,6 +20,7 @@ workflow_path=ROOT/'.github/workflows/qa.yml'
 workflow_text=workflow_path.read_text(encoding='utf-8') if workflow_path.exists() else ''
 add('GitHub Actions não possui gatilho automático',workflow_path.exists() and 'workflow_call:' in workflow_text and all(x not in workflow_text for x in ('push:', 'pull_request:', 'schedule:', 'workflow_dispatch:')),'somente reusable workflow sem trigger autônomo')
 add('GitHub Actions não aloca runner',workflow_path.exists() and 'if: ${{ false }}' in workflow_text,'jobs hard-disabled antes de runner allocation')
+add('Referência QA usa VERSION dinâmico e cobre suíte 3.x', '$ver = (Get-Content VERSION -Raw).Trim()' in workflow_text and 'v3.0.2' not in workflow_text and all(x in workflow_text for x in ('ControlPlane-Syntax-QA.py','ControlPlane-Contract-QA.py','control-plane.unit.test.mjs','V300-Regression-QA.py','V301-Regression-QA.py')),'sem versão fixa v3.0.2 e com suítes 3.x')
 
 # PowerShell #27558 regression: List<T> created by New-Object can throw on @($list).
 ps_text='\n'.join(p.read_text(encoding='utf-8-sig') for p in ROOT.rglob('*') if p.is_file() and p.suffix.lower() in ('.ps1','.psm1'))

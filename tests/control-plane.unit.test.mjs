@@ -1,0 +1,273 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, '..');
+
+// Provide synthetic test secrets before dynamically importing modules that read config.ts.
+Object.assign(process.env, {
+  NODE_ENV: process.env.NODE_ENV || 'test',
+  DATABASE_URL: process.env.DATABASE_URL || 'postgres://autorunner:test@127.0.0.1:5432/autorunner_test',
+  BETTER_AUTH_SECRET: process.env.BETTER_AUTH_SECRET || 'test-better-auth-secret-32-chars-minimum',
+  AGENT_SECRET_PEPPER: process.env.AGENT_SECRET_PEPPER || 'test-agent-secret-pepper-32-chars-min',
+  REALTIME_SIGNING_SECRET: process.env.REALTIME_SIGNING_SECRET || 'test-realtime-signing-secret-32-chars',
+  INTERNAL_SERVICE_SECRET: process.env.INTERNAL_SERVICE_SECRET || 'test-internal-service-secret-32-chars',
+  WEBHOOK_ENCRYPTION_KEY: process.env.WEBHOOK_ENCRYPTION_KEY || 'test-webhook-encryption-key-32-chars',
+});
+
+const { isBlockedIp, resolveWebhookTarget } = await import('../services/shared/src/ssrf.ts');
+const {
+  randomToken,
+  sha256,
+  hmacSha256,
+  hashAgentSecret,
+  timingSafeHexEqual,
+  stableJson,
+  payloadHash,
+  signCompactToken,
+  verifyCompactToken,
+  encryptSecret,
+  decryptSecret,
+} = await import('../services/shared/src/crypto.ts');
+const { encodeCursor, decodeCursor, clampPageSize } = await import('../services/shared/src/pagination.ts');
+const { redactText, redactObject } = await import('../services/shared/src/redaction.ts');
+const { id, normalizeSlug } = await import('../services/shared/src/ids.ts');
+const {
+  PROTOCOL_VERSION,
+  AGENT_MESSAGE_TYPES,
+  SERVER_MESSAGE_TYPES,
+  envelope,
+  validateEnvelope,
+} = await import('../services/shared/src/agent-protocol.ts');
+const { DomainError, problem } = await import('../services/shared/src/problem.ts');
+const { config } = await import('../services/shared/src/config.ts');
+
+test('SSRF: isBlockedIp blocks private, loopback, link-local, CGNAT, reserved IPv4 and IPv6 ranges', () => {
+  const blocked = [
+    '127.0.0.1',
+    '10.0.0.5',
+    '172.16.0.1',
+    '172.31.255.254',
+    '192.168.1.10',
+    '169.254.169.254',
+    '100.64.0.1',
+    '0.0.0.0',
+    '224.0.0.1',
+    '192.0.2.1',
+    '198.18.0.1',
+    '203.0.113.5',
+    '::1',
+    '::',
+    'fe80::1',
+    'fc00::1',
+    'fd12:3456::1',
+    'ff02::1',
+    '2001:db8::1',
+    '::ffff:127.0.0.1',
+    '::ffff:169.254.169.254',
+    '::ffff:10.0.0.1',
+  ];
+  for (const ip of blocked) {
+    assert.equal(isBlockedIp(ip), true, `Expected ${ip} to be blocked`);
+  }
+
+  const allowed = ['8.8.8.8', '1.1.1.1', '172.15.255.254', '172.32.0.1', '93.184.216.34', '2606:4700:4700::1111', '::ffff:8.8.8.8'];
+  for (const ip of allowed) {
+    assert.equal(isBlockedIp(ip), false, `Expected ${ip} to be allowed`);
+  }
+});
+
+test('SSRF: resolveWebhookTarget rejects invalid URLs, credentials, non-HTTPS and local targets', async () => {
+  await assert.rejects(() => resolveWebhookTarget('not-a-url'), { code: 'WEBHOOK_URL_INVALID', status: 400 });
+  await assert.rejects(() => resolveWebhookTarget('https://user:pass@example.com/hook'), { code: 'WEBHOOK_URL_INVALID', status: 400 });
+  await assert.rejects(() => resolveWebhookTarget('http://example.com/hook'), { code: 'WEBHOOK_HTTPS_REQUIRED', status: 400 });
+  await assert.rejects(() => resolveWebhookTarget('https://localhost/hook'), { code: 'WEBHOOK_SSRF_BLOCKED', status: 400 });
+  await assert.rejects(() => resolveWebhookTarget('https://localhost.localdomain/hook'), { code: 'WEBHOOK_SSRF_BLOCKED', status: 400 });
+  await assert.rejects(() => resolveWebhookTarget('https://127.0.0.1/hook'), { code: 'WEBHOOK_SSRF_BLOCKED', status: 400 });
+  await assert.rejects(() => resolveWebhookTarget('https://169.254.169.254/latest/meta-data'), { code: 'WEBHOOK_SSRF_BLOCKED', status: 400 });
+});
+
+test('Crypto: hashing, stableJson, timingSafeHexEqual, compact tokens and AES-256-GCM encryption', () => {
+  const t1 = randomToken(24);
+  const t2 = randomToken(24);
+  assert.notEqual(t1, t2);
+  assert.match(t1, /^[A-Za-z0-9_-]+$/);
+
+  const digest = sha256('autorunner');
+  assert.equal(digest.length, 64);
+  assert.equal(hmacSha256('payload', 'secret').length, 64);
+  assert.equal(hashAgentSecret('agent-secret'), hashAgentSecret('agent-secret'));
+
+  assert.equal(timingSafeHexEqual(digest, digest), true);
+  assert.equal(timingSafeHexEqual(digest, digest.toUpperCase()), true);
+  assert.equal(timingSafeHexEqual(digest, '0'.repeat(64)), false);
+  assert.equal(timingSafeHexEqual('abcd', 'ab'), false);
+
+  assert.equal(stableJson({ b: 2, a: { y: 1, x: [3, 2, 1] } }), '{"a":{"x":[3,2,1],"y":1},"b":2}');
+  assert.equal(payloadHash({ b: 1, a: 2 }), payloadHash({ a: 2, b: 1 }));
+  assert.notEqual(payloadHash({ arr: [1, 2] }), payloadHash({ arr: [2, 1] }));
+
+  const compact = signCompactToken({ kind: 'ui', actorId: 'u1', role: 'viewer' }, 'unit-secret', 60);
+  const verified = verifyCompactToken(compact, 'unit-secret');
+  assert.equal(verified?.kind, 'ui');
+  assert.equal(verified?.actorId, 'u1');
+  assert.ok(verified?.jti);
+
+  const [encPart, sigPart] = compact.split('.');
+  const tamperedSig = `${encPart}.${sigPart.slice(0, -1)}${sigPart.endsWith('A') ? 'B' : 'A'}`;
+  assert.equal(verifyCompactToken(tamperedSig, 'unit-secret'), null);
+  assert.equal(verifyCompactToken(compact, 'wrong-secret'), null);
+  assert.equal(verifyCompactToken('malformed', 'unit-secret'), null);
+  assert.equal(verifyCompactToken(null, 'unit-secret'), null);
+
+  const expired = signCompactToken({ kind: 'ui' }, 'unit-secret', -10);
+  assert.equal(verifyCompactToken(expired, 'unit-secret'), null);
+
+  const cipherA = encryptSecret('super-secret-value');
+  const cipherB = encryptSecret('super-secret-value');
+  assert.ok(cipherA.startsWith('v1.'));
+  assert.notEqual(cipherA, cipherB);
+  assert.equal(decryptSecret(cipherA), 'super-secret-value');
+  assert.equal(decryptSecret(cipherB), 'super-secret-value');
+  assert.throws(() => decryptSecret('v1.bad.data'), /Segredo criptografado inválido/);
+  assert.throws(() => decryptSecret(`${cipherA}tampered`));
+});
+
+test('Pagination: cursor roundtrip, invalid cursor handling and clampPageSize bounds', () => {
+  const row = { createdAt: '2026-11-25T10:00:00.000Z', id: '00000000-0000-4000-8000-000000000001' };
+  const cursor = encodeCursor(row);
+  assert.deepEqual(decodeCursor(cursor), row);
+
+  const snakeCursor = encodeCursor({ created_at: row.createdAt, id: row.id });
+  assert.deepEqual(decodeCursor(snakeCursor), row);
+
+  assert.equal(decodeCursor(null), null);
+  assert.equal(decodeCursor(''), null);
+  assert.equal(decodeCursor('!!!not-base64url-json!!!'), null);
+  assert.equal(decodeCursor(Buffer.from('{"only":1}').toString('base64url')), null);
+
+  assert.equal(clampPageSize(undefined), 50);
+  assert.equal(clampPageSize('not-a-number', 25), 25);
+  assert.equal(clampPageSize(0), 1);
+  assert.equal(clampPageSize(-10), 1);
+  assert.equal(clampPageSize(9999), 200);
+  assert.equal(clampPageSize(300, 50, 500), 300);
+});
+
+test('Redaction: masks credentials in text and objects with depth and array caps', () => {
+  const masked = redactText('Server=db;Password=S3cr3t!;Bearer abc.def.ghi;x-api-key: ar_live_12345');
+  assert.doesNotMatch(masked, /S3cr3t!/);
+  assert.doesNotMatch(masked, /abc\.def\.ghi/);
+  assert.doesNotMatch(masked, /ar_live_12345/);
+  assert.match(masked, /\*\*\*REDACTED\*\*\*/);
+
+  const truncated = redactText('a'.repeat(100), 20);
+  assert.match(truncated, /\.\.\.\[TRUNCATED\]$/);
+
+  const obj = redactObject({
+    password: 'p1',
+    apiKey: 'k1',
+    api_key: 'k2',
+    connectionString: 'cs1',
+    nested: { authorization: 'Bearer tok', safe: 'ok' },
+    items: Array.from({ length: 550 }, (_, i) => i),
+  });
+  assert.equal(obj.password, '***REDACTED***');
+  assert.equal(obj.apiKey, '***REDACTED***');
+  assert.equal(obj.api_key, '***REDACTED***');
+  assert.equal(obj.connectionString, '***REDACTED***');
+  assert.equal(obj.nested.authorization, '***REDACTED***');
+  assert.equal(obj.nested.safe, 'ok');
+  assert.equal(obj.items.length, 500);
+
+  let deep = { leaf: 'val' };
+  for (let i = 0; i < 15; i += 1) deep = { child: deep };
+  const redactedDeep = redactObject(deep);
+  let cursor = redactedDeep;
+  for (let i = 0; i < 13; i += 1) cursor = cursor.child;
+  assert.equal(cursor, '[DEPTH_LIMIT]');
+});
+
+test('IDs, Agent Protocol and Problem: slug normalization, envelope validation and DomainError', () => {
+  assert.match(id(), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+  assert.equal(normalizeSlug('  São Paulo — Produção #01!  '), 'sao-paulo-producao-01');
+  assert.equal(normalizeSlug('a'.repeat(120)).length, 80);
+
+  const env = envelope('hello', { version: '3.0.3' }, 'corr-1');
+  assert.equal(env.protocolVersion, PROTOCOL_VERSION);
+  assert.equal(validateEnvelope(env, AGENT_MESSAGE_TYPES), null);
+  assert.equal(validateEnvelope(envelope('welcome', {}), SERVER_MESSAGE_TYPES), null);
+  assert.ok(validateEnvelope(null, AGENT_MESSAGE_TYPES));
+  assert.ok(validateEnvelope({ ...env, protocolVersion: 99 }, AGENT_MESSAGE_TYPES));
+  assert.ok(validateEnvelope({ ...env, messageId: 'short' }, AGENT_MESSAGE_TYPES));
+  assert.ok(validateEnvelope({ ...env, type: 'unknown.msg' }, AGENT_MESSAGE_TYPES));
+  assert.ok(validateEnvelope({ ...env, sentAt: 'invalid-date' }, AGENT_MESSAGE_TYPES));
+  assert.ok(validateEnvelope({ ...env, payload: null }, AGENT_MESSAGE_TYPES));
+
+  const err = new DomainError('TEST_CODE', 'Falha de teste', 409, { extra: 1 });
+  assert.equal(err.name, 'DomainError');
+  assert.equal(err.code, 'TEST_CODE');
+  assert.equal(err.status, 409);
+  assert.deepEqual(err.meta, { extra: 1 });
+
+  let sentStatus = 0;
+  let sentType = '';
+  let sentBody = null;
+  const mockReply = {
+    request: { id: 'req-42' },
+    code(s) { sentStatus = s; return this; },
+    type(t) { sentType = t; return this; },
+    send(b) { sentBody = b; return b; },
+  };
+  problem(mockReply, 422, 'UNPROCESSABLE', 'Inválido', 'Detalhe');
+  assert.equal(sentStatus, 422);
+  assert.equal(sentType, 'application/problem+json');
+  assert.equal(sentBody.type, 'urn:autorunner:problem:UNPROCESSABLE');
+  assert.equal(sentBody.traceId, 'req-42');
+});
+
+test('Config & Contracts: frozen config defaults, tsconfig typecheck and GraphQL contract alignment', async () => {
+  assert.equal(Object.isFrozen(config), true);
+  assert.equal(config.offlineAfterSeconds, 90);
+  assert.equal(config.graphqlMaxDepth, 10);
+  assert.equal(config.graphqlMaxFields, 250);
+  assert.equal(config.eventRetentionDays, 90);
+  assert.equal(config.webhookMaxAttempts, 8);
+
+  const version = fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').replace(/^\uFEFF/, '').trim();
+  assert.equal(config.approvedAgentVersion, version);
+
+  const tsconfig = JSON.parse(fs.readFileSync(path.join(ROOT, 'tsconfig.json'), 'utf8'));
+  assert.notEqual(tsconfig.compilerOptions?.noCheck, true);
+  assert.equal(tsconfig.compilerOptions?.noEmit, true);
+  assert.equal(tsconfig.compilerOptions?.allowImportingTsExtensions, true);
+
+  const schemaText = fs.readFileSync(path.join(ROOT, 'contracts/schema.graphql'), 'utf8');
+  const resolversText = fs.readFileSync(path.join(ROOT, 'services/ms-b-query-events/src/resolvers.ts'), 'utf8');
+  for (const field of ['me', 'fleetSummary', 'organizations', 'clients', 'client', 'machines', 'machine', 'job', 'executions', 'command', 'audit']) {
+    assert.ok(schemaText.includes(field), `schema.graphql missing ${field}`);
+    assert.ok(resolversText.includes(`${field}:`), `resolvers.ts missing ${field}`);
+  }
+  assert.ok(schemaText.includes('events(') && resolversText.includes('events:'), 'Subscription events must align');
+
+  const msbServerText = fs.readFileSync(path.join(ROOT, 'services/ms-b-query-events/src/server.ts'), 'utf8');
+  assert.ok(msbServerText.includes('operationBudgetRule(config.graphqlMaxDepth,config.graphqlMaxFields)'));
+  assert.ok(msbServerText.includes('NoSchemaIntrospectionCustomRule'));
+
+  let graphqlPkg = null;
+  try {
+    graphqlPkg = await import('graphql');
+  } catch {
+    graphqlPkg = null;
+  }
+  if (graphqlPkg) {
+    const schema = graphqlPkg.buildSchema(schemaText);
+    const validDoc = graphqlPkg.parse('{ fleetSummary { organizations machines agentsOnline } }');
+    assert.deepEqual(graphqlPkg.validate(schema, validDoc), []);
+    const invalidDoc = graphqlPkg.parse('{ nonExistentRootField { id } }');
+    assert.ok(graphqlPkg.validate(schema, invalidDoc).length > 0);
+  }
+});

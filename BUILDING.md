@@ -7,6 +7,7 @@ Os artefatos finais são exclusivamente Windows x64. A geração dos PE nativos 
 ## Dependências
 
 - Python 3.11 ou superior;
+- Node.js 24 LTS e `npm` (validação de sintaxe, testes unitários do Control Plane e scripts de deploy/migração);
 - `clang-cl` e `lld-link` no `PATH`;
 - Windows PowerShell 5.1 para QA nativo;
 - WiX Toolset v4 somente para MSI;
@@ -41,10 +42,17 @@ python .\tests\Deep-Review.py
 python .\tests\Adversarial-Review.py
 python .\tests\V22-Regression-QA.py
 python .\tests\V221-Regression-QA.py
+python .\tests\V225-Regression-QA.py
+python .\tests\V230-Regression-QA.py
 python .\tests\V235-Regression-QA.py
+python .\tests\V300-Regression-QA.py
+python .\tests\V301-Regression-QA.py
+python .\tests\ControlPlane-Syntax-QA.py
+python .\tests\ControlPlane-Contract-QA.py
+node --test .\tests\control-plane.unit.test.mjs
 python .\tests\Behavioral-Model.py
 python .\tests\Upgrade-Transaction-Model.py
-python .\tests\State-Machine-Fuzz.py --iterations 100000 --seed 20260806
+python .\tests\State-Machine-Fuzz.py --iterations 100000 --seed 20260807
 ```
 
 ## QA dos pacotes
@@ -87,4 +95,4 @@ Nunca versione PFX, senha, certificado privado ou chave privada.
 
 ## Gate de publicação
 
-A release só pode ser promovida após CI verde, instalação limpa, upgrade de versões anteriores, reparo, desinstalação, ACL, Agendador, reinicialização, backup no destino e restauração real.
+O projeto executa o gate de QA de forma local/manual (`.github/workflows/qa.yml` permanece desabilitado para alocação de runners). A release só pode ser promovida após aprovação completa das suítes portáteis e nativas locais, instalação limpa, upgrade de versões anteriores, reparo, desinstalação, ACL, Agendador, reinicialização, backup no destino e restauração real.
