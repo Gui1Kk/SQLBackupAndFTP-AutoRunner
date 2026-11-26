@@ -108,6 +108,12 @@ function debounce(fn, ms = 180) {
   };
 }
 
+function isAbortError(error, signal = null) {
+  if (!error) return false;
+  if (error.name === 'AbortError') return true;
+  return Boolean(signal?.aborted && error.name !== 'TimeoutError');
+}
+
 function beginRequest(tracker) {
   tracker.seq += 1;
   if (tracker.controller) tracker.controller.abort();
@@ -357,43 +363,48 @@ async function view(name, { updateHash = true } = {}) {
 
 async function load() {
   const req = beginRequest(loadTracker);
-  const clientFields = `{
-    edges{node{id organizationId code name status machinesTotal jobsTotal agentsOnline}}
-    pageInfo{hasNextPage endCursor}
-  }`;
-  const machineFields = `{
-    edges{node{id clientId organizationId displayName hostname osName osVersion architecture agent{id status version channel capabilities lastSeenAt} sqlBackup{present appVersion cliVersion installPath serviceStatus} jobs{id nativeJobId name jobType isScheduled scheduleState lastNativeRunAt source confidence metadata} lastExecution{id status startedAt summary exitCode}}}
-    pageInfo{hasNextPage endCursor}
-  }`;
-  const query = `query Dashboard{
-    fleetSummary{organizations clients machines agentsOnline agentsOffline jobs failures24h pendingCommands}
-    organizations{id name slug status createdAt}
-    clients(first:100)${clientFields}
-    machines(first:100)${machineFields}
-  }`;
-  const data = await gql(query, {}, { signal: req.signal });
-  if (!req.isCurrent()) return false;
-  const readAll = async (key, fields) => {
-    let page = data[key];
-    const records = page.edges.map(({ node }) => node);
-    while (page.pageInfo.hasNextPage) {
-      const next = await gql(`query DashboardPage($after:String!){${key}(first:100,after:$after)${fields}}`, { after: page.pageInfo.endCursor }, { signal: req.signal });
-      if (!req.isCurrent()) return null;
-      page = next[key];
-      records.push(...page.edges.map(({ node }) => node));
-    }
-    return records;
-  };
-  const [clients, machines] = await Promise.all([readAll('clients', clientFields), readAll('machines', machineFields)]);
-  if (!req.isCurrent() || clients === null || machines === null) return false;
-  state.summary = data.fleetSummary;
-  state.organizations = data.organizations || [];
-  state.clients = clients;
-  state.machines = machines;
-  render();
-  populateSelectors();
-  refreshOpenMachinePresence();
-  return true;
+  try {
+    const clientFields = `{
+      edges{node{id organizationId code name status machinesTotal jobsTotal agentsOnline}}
+      pageInfo{hasNextPage endCursor}
+    }`;
+    const machineFields = `{
+      edges{node{id clientId organizationId displayName hostname osName osVersion architecture agent{id status version channel capabilities lastSeenAt} sqlBackup{present appVersion cliVersion installPath serviceStatus} jobs{id nativeJobId name jobType isScheduled scheduleState lastNativeRunAt source confidence metadata} lastExecution{id status startedAt summary exitCode}}}
+      pageInfo{hasNextPage endCursor}
+    }`;
+    const query = `query Dashboard{
+      fleetSummary{organizations clients machines agentsOnline agentsOffline jobs failures24h pendingCommands}
+      organizations{id name slug status createdAt}
+      clients(first:100)${clientFields}
+      machines(first:100)${machineFields}
+    }`;
+    const data = await gql(query, {}, { signal: req.signal });
+    if (!req.isCurrent()) return false;
+    const readAll = async (key, fields) => {
+      let page = data[key];
+      const records = page.edges.map(({ node }) => node);
+      while (page.pageInfo.hasNextPage) {
+        const next = await gql(`query DashboardPage($after:String!){${key}(first:100,after:$after)${fields}}`, { after: page.pageInfo.endCursor }, { signal: req.signal });
+        if (!req.isCurrent()) return null;
+        page = next[key];
+        records.push(...page.edges.map(({ node }) => node));
+      }
+      return records;
+    };
+    const [clients, machines] = await Promise.all([readAll('clients', clientFields), readAll('machines', machineFields)]);
+    if (!req.isCurrent() || clients === null || machines === null) return false;
+    state.summary = data.fleetSummary;
+    state.organizations = data.organizations || [];
+    state.clients = clients;
+    state.machines = machines;
+    render();
+    populateSelectors();
+    refreshOpenMachinePresence();
+    return true;
+  } catch (error) {
+    if (isAbortError(error, req.signal) || !req.isCurrent()) return false;
+    throw error;
+  }
 }
 
 function machineButton(machine) {
@@ -804,7 +815,7 @@ function confirmDeleteJob(machineId,jobId){
       await load();
       openMachine(machineId);
     }catch(error){
-      if(!signal.aborted){
+      if(!signal.aborted && !isAbortError(error)){
         $('#deleteJobStatus').innerHTML=`<span class="error">${esc(error.message)}</span>`;
         btn.disabled=false;cancelBtn.disabled=false;
       }
@@ -1585,7 +1596,7 @@ async function openJobEditor(machineId,jobId=null){
       await load();
       openMachine(machineId);
     }catch(error){
-      if(!signal.aborted){
+      if(!signal.aborted && !isAbortError(error)){
         $('#jobEditorStatus').innerHTML=`<span class="error">${esc(error.message)}</span>`;
         saveBtn.disabled=false;cancelBtn.disabled=false;
       }
@@ -1674,7 +1685,7 @@ async function loadCommands({ append = false, refreshFirstPage = false } = {}) {
     renderExecutions();
     return true;
   } catch (error) {
-    if (error.name === 'AbortError' || !req.isCurrent()) return true;
+    if (isAbortError(error, req.signal) || !req.isCurrent()) return true;
     if (!append && !refreshFirstPage) {
       container.innerHTML = `<div class="error">${esc(error.message)}</div>`;
     } else {
@@ -1772,7 +1783,7 @@ function formModal(title, html, onSubmit, { submitLabel = 'Salvar', danger = fal
       if (close !== false) closeModal();
       if (typeof refresh === 'function') await refresh();
     } catch (error) {
-      toast(error.message, 6000, { error: true });
+      if (!isAbortError(error)) toast(error.message, 6000, { error: true });
     } finally {
       if (submit.isConnected) submit.disabled = false;
       if (cancel.isConnected) cancel.disabled = false;
@@ -1945,7 +1956,7 @@ async function loadWebhooks() {
     }
     return true;
   } catch (error) {
-    if (error.name === 'AbortError' || !req.isCurrent()) return true;
+    if (isAbortError(error, req.signal) || !req.isCurrent()) return true;
     webhooks.innerHTML = `<div class="error">${esc(error.message)}</div>`;
     return false;
   } finally {
@@ -1990,7 +2001,7 @@ async function loadApiKeys(orgId = $('#integrationOrg').value || state.organizat
     }, () => loadApiKeys(orgId)));
     return true;
   } catch (error) {
-    if (error.name === 'AbortError' || !req.isCurrent()) return true;
+    if (isAbortError(error, req.signal) || !req.isCurrent()) return true;
     apiKeys.innerHTML = `<div class="error">${esc(error.message)}</div>`;
     return false;
   } finally {
@@ -2020,7 +2031,7 @@ function refreshAfterRealtimeEvent() {
       await load();
       if (state.view === 'commands') await loadCommands({ refreshFirstPage: true });
     } catch (error) {
-      if (error.name !== 'AbortError') console.warn('Falha ao atualizar o painel em tempo real', error.message);
+      if (!isAbortError(error)) console.warn('Falha ao atualizar o painel em tempo real', error.message);
     } finally {
       realtimeRefreshTimer = undefined;
       if (realtimeRefreshPending && state.me) refreshAfterRealtimeEvent();
@@ -2156,7 +2167,7 @@ async function boot() {
     await load();
     await view(initialView, { updateHash: false });
   } catch (error) {
-    if (error.name !== 'AbortError') toast(error.message, 6000, { error: true });
+    if (!isAbortError(error)) toast(error.message, 6000, { error: true });
   } finally {
     mainEl.removeAttribute('aria-busy');
   }
@@ -2191,7 +2202,7 @@ $('#refresh').onclick = async () => {
     const viewOk = await view(state.view);
     if (viewOk !== false) toast('Painel atualizado.');
   } catch (error) {
-    if (error.name !== 'AbortError') toast(error.message, 6000, { error: true });
+    if (!isAbortError(error)) toast(error.message, 6000, { error: true });
   } finally {
     button.disabled = false;
   }

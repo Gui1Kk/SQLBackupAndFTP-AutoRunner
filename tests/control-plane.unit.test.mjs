@@ -463,3 +463,12 @@ test('Jobs: validateJobSpec enforces name, object sections and list limits', asy
   assert.equal(SERVER_MESSAGE_TYPES.has('command.getJobEnvironment'), true);
   assert.equal(SERVER_MESSAGE_TYPES.has('command.testJobConnection'), true);
 });
+
+test('Central Web handles superseded AbortError cleanly', () => {
+  const indexHtml = fs.readFileSync(path.join(ROOT, 'apps/central-web/index.html'), 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT, 'apps/central-web/app.js'), 'utf8');
+  assert.equal(indexHtml.includes('/app.js?v=central-web-5'), true);
+  assert.equal(appJs.includes('function isAbortError('), true);
+  assert.equal(appJs.includes('if (isAbortError(error, req.signal) || !req.isCurrent()) return false;'), true);
+  assert.equal(appJs.includes('if (!isAbortError(error)) toast(error.message, 6000, { error: true });'), true);
+});
