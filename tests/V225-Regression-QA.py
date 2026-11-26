@@ -53,8 +53,9 @@ add('Payload e runtime do Setup separados', ('g_payload[32768]' in setup_c and '
 add('Setup não gera host dentro do payload', "$hostExe=Join-Path $root 'SQLBackupAndFTP-AutoRunner.SetupHost.exe'" not in setup_c, 'mutação eliminada')
 add('Limpeza inclui payload e runtime', 'Remove-Item -LiteralPath $env:ALPHA_SETUP_TEMP_ROOT -Recurse -Force' in setup_c or ('Remove-Item -LiteralPath $env:ALPHA_PAYLOAD_ZIP -Force' in setup_c and 'Remove-Item -LiteralPath $env:ALPHA_PAYLOAD_DIR -Force' in setup_c), 'raiz privada removida após o encerramento')
 add('Sidebar usa layout responsivo', '$sideLayout=New-Object Windows.Forms.TableLayoutPanel' in setup_ps and '$stepsPanel=New-Object Windows.Forms.TableLayoutPanel' in setup_ps, 'sem bloco monolítico de texto')
-add('Etapas sem C-style newline literal', '\\r\\n' not in setup_ps and '\\r\\n' not in manager, 'PowerShell usa controles separados ou `r`n')
-add('Logo usa PNG original', "assets\\AutoRunner.png" in setup_ps and '[Drawing.Image]::FromFile($logoPath)' in setup_ps and '[Drawing.Image]::FromFile($mainLogoPath)' in manager, 'sem Icon.ToBitmap')
+# Regex character classes such as [^\r\n] are legitimate; only string literals with C-style escapes are flagged.
+add('Etapas sem C-style newline literal', all('\\r\\n' not in text.replace('[^\\r\\n]', '') for text in (setup_ps, manager)), 'PowerShell usa controles separados ou `r`n')
+add('Logo usa PNG original sem travar o arquivo', "assets\\AutoRunner.png" in setup_ps and '[IO.File]::ReadAllBytes($logoPath)' in setup_ps and '[IO.File]::ReadAllBytes($mainLogoPath)' in manager and all('[Drawing.Image]::FromStream(' in text and '[Drawing.Image]::FromFile(' not in text for text in (setup_ps, manager)), 'PNG carregado via MemoryStream, sem Icon.ToBitmap')
 add('Ícone usa construtor explícito', '[Drawing.Icon]::new($icon)' in setup_ps and '[Drawing.Icon]::new($mainIconPath)' in manager, 'overload não ambíguo')
 add('Título lateral não depende de AutoSize', "$sideTitle.Dock='Fill'" in setup_ps and '$sideTitle.AutoEllipsis=$true' in setup_ps, 'texto respeita largura disponível')
 
