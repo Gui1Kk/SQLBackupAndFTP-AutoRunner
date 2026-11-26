@@ -9,13 +9,15 @@ export const AGENT_MESSAGE_TYPES = new Set([
 
 export const COMMAND_TYPES = new Set([
   'executeJob', 'refreshInventory', 'collectDiagnostics', 'updateAgent', 'cancel',
-  'getJobConfig', 'createJob', 'updateJob', 'deleteJob', 'getJobLogs'
+  'getJobConfig', 'createJob', 'updateJob', 'deleteJob', 'getJobLogs',
+  'getJobEnvironment', 'testJobConnection'
 ]);
 
 export const SERVER_MESSAGE_TYPES = new Set([
   'welcome', 'heartbeat.ack', 'ping', 'command.executeJob', 'command.refreshInventory',
   'command.collectDiagnostics', 'command.updateAgent', 'command.cancel', 'session.revoke',
-  'command.getJobConfig', 'command.createJob', 'command.updateJob', 'command.deleteJob', 'command.getJobLogs'
+  'command.getJobConfig', 'command.createJob', 'command.updateJob', 'command.deleteJob', 'command.getJobLogs',
+  'command.getJobEnvironment', 'command.testJobConnection'
 ]);
 
 export function envelope(type, payload = {}, correlationId = null) {

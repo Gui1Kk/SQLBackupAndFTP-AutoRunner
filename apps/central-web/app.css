@@ -222,6 +222,23 @@ td { overflow-wrap: anywhere; }
 .job select { min-height: 33px; width: auto; }
 .job-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .job-badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: .72rem; font-weight: 650; background: #e8efec; color: #2b453f; }
+.job-badge.warn { background: #fcf0d9; color: #674918; }
+.info-banner { padding: 10px 12px; border-radius: 8px; border: 1px solid #c7dad3; background: #eef6f3; color: #194d3e; font-size: .84rem; margin-bottom: 12px; }
+.info-banner.ok { border-color: #a9d6c2; background: #e2f2ea; color: #155541; }
+.info-banner.err { border-color: #e6b8c0; background: #fcebee; color: #932a39; }
+.instance-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.chip-btn { min-height: 28px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); background: #f2f6f4; color: #214038; font-size: .78rem; font-weight: 600; cursor: pointer; }
+.chip-btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.inline-test-row { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; }
+.inline-test-row > label { flex: 1 1 260px; }
+.db-picker { border: 1px solid var(--line); border-radius: 9px; padding: 12px; background: #fafcfb; display: grid; gap: 10px; }
+.db-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.db-toolbar input[type="search"] { flex: 1 1 200px; }
+.db-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 7px; max-height: 220px; overflow: auto; padding: 2px; }
+.db-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 7px; background: #fff; font-size: .83rem; cursor: pointer; }
+.db-item-main { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.db-item-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
+.db-tag { font-size: .68rem; font-weight: 700; padding: 1px 6px; border-radius: 999px; background: #edf1f0; color: #4b5c58; }
 .modal-nav { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; padding-right: 36px; flex-wrap: wrap; }
 .section-tabs { display: flex; gap: 6px; flex-wrap: wrap; border-bottom: 1px solid var(--line); padding-bottom: 10px; margin-bottom: 14px; }
 .tab-btn { min-height: 34px; padding: 6px 11px; border-radius: 7px; background: transparent; border-color: transparent; color: var(--muted); font-size: .83rem; }
@@ -285,6 +302,15 @@ td { overflow-wrap: anywhere; }
 [data-theme="dark"] th, [data-theme="dark"] tr.clickable:hover, [data-theme="dark"] .code { background: #23322d; }
 [data-theme="dark"] .empty { background: #17221f; border-color: #547569; }
 [data-theme="dark"] .job-badge { background: #2b3e37; color: #cfe6dc; }
+[data-theme="dark"] .job-badge.warn { background: #4a3b22; color: #f9dca2; }
+[data-theme="dark"] .info-banner { background: #1c312b; border-color: #36594e; color: #cce8dd; }
+[data-theme="dark"] .info-banner.ok { background: #204234; border-color: #316952; color: #b2e9cc; }
+[data-theme="dark"] .info-banner.err { background: #47252d; border-color: #7d3c49; color: #ffc5cc; }
+[data-theme="dark"] .chip-btn { background: #22332e; border-color: #46635a; color: #d5e6df; }
+[data-theme="dark"] .chip-btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+[data-theme="dark"] .db-picker { background: #1d2a26; }
+[data-theme="dark"] .db-item { background: #24342f; border-color: #3d564e; }
+[data-theme="dark"] .db-tag { background: #2e403a; color: #cbdad3; }
 [data-theme="dark"] .dest-card, [data-theme="dark"] .script-card, [data-theme="dark"] .sub-panel, [data-theme="dark"] .log-run summary, [data-theme="dark"] .log-line { background: #202e2a; }
 [data-theme="dark"] .secret-hint { color: #85d7be; }
 [data-theme="dark"] .sev-Error { background: #4b2a32; color: #ffc5cc; }

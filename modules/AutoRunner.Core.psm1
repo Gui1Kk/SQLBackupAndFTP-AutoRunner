@@ -717,6 +717,13 @@ function Get-AutoRunnerPropertyValue {
         $Default = $null
     )
     if ($null -eq $InputObject) { return $Default }
+    if ($InputObject -is [System.Collections.IDictionary]) {
+        if ($InputObject.Contains($Name)) { return $InputObject[$Name] }
+        foreach ($k in $InputObject.Keys) {
+            if ([string]$k -ieq $Name) { return $InputObject[$k] }
+        }
+        return $Default
+    }
     $property = $InputObject.PSObject.Properties[$Name]
     if ($null -eq $property) { return $Default }
     return $property.Value
@@ -1913,7 +1920,7 @@ function Get-SqlBakJobsFromSqlite {
             Add-Type -Path $sqliteDll -ErrorAction Stop
         }
         $csb = New-Object System.Data.SQLite.SQLiteConnectionStringBuilder
-        $csb.DataSource = $snapshot.DatabasePath
+        $csb.DataSource = [string]$snapshot.DatabasePath
         $csb.Version = 3
         $csb.ReadOnly = $true
         $csb.Pooling = $false
@@ -1959,6 +1966,7 @@ function Get-SqlBakJobsFromSqlite {
             $nameColumn = @('JobName','Name','Title') | Where-Object { $columns -contains $_ } | Select-Object -First 1
             $idColumn = @('JobId','Id','Oid') | Where-Object { $columns -contains $_ } | Select-Object -First 1
             $typeColumn = @('JobType','Type') | Where-Object { $columns -contains $_ } | Select-Object -First 1
+            $infoColumn = @('JobInfo','Info','Xml','Settings') | Where-Object { $columns -contains $_ } | Select-Object -First 1
             $scheduledColumn = @('IsScheduled','Scheduled','ScheduleEnabled') | Where-Object { $columns -contains $_ } | Select-Object -First 1
             $lastRunColumn = @('LastRunAt','LastRun','LastRunDate') | Where-Object { $columns -contains $_ } | Select-Object -First 1
 
@@ -1966,6 +1974,7 @@ function Get-SqlBakJobsFromSqlite {
             $selectParts = @("$quotedName AS JobName")
             if ($idColumn) { $selectParts += ('"{0}" AS JobId' -f $idColumn.Replace('"', '""')) } else { $selectParts += 'NULL AS JobId' }
             if ($typeColumn) { $selectParts += ('"{0}" AS JobType' -f $typeColumn.Replace('"', '""')) } else { $selectParts += 'NULL AS JobType' }
+            if ($infoColumn) { $selectParts += ('"{0}" AS JobInfo' -f $infoColumn.Replace('"', '""')) } else { $selectParts += 'NULL AS JobInfo' }
             if ($scheduledColumn) { $selectParts += ('"{0}" AS IsScheduled' -f $scheduledColumn.Replace('"', '""')) } else { $selectParts += 'NULL AS IsScheduled' }
             if ($lastRunColumn) { $selectParts += ('"{0}" AS LastRunAt' -f $lastRunColumn.Replace('"', '""')) } else { $selectParts += 'NULL AS LastRunAt' }
 
@@ -1979,15 +1988,22 @@ function Get-SqlBakJobsFromSqlite {
                         $name = [string]$jobReader['JobName']
                         if ([string]::IsNullOrWhiteSpace($name)) { continue }
                         $rawType = if ($jobReader['JobType'] -is [DBNull]) { $null } else { $jobReader['JobType'] }
+                        $rawInfo = if ($jobReader['JobInfo'] -is [DBNull]) { '' } else { [string]$jobReader['JobInfo'] }
+                        $xmlJobType = ''
+                        if ($rawInfo -match 'JobType="([^"]+)"') { $xmlJobType = [string]$Matches[1] }
                         $isBackup = $false
                         $typeLabel = 'Desconhecido'
-                        if ($null -ne $rawType) {
-                            if ([string]$rawType -eq '1') { $isBackup = $true; $typeLabel = 'Backup' }
-                            elseif ([string]$rawType -match '(?i)backup') { $isBackup = $true; $typeLabel = 'Backup' }
-                            elseif ([string]$rawType -match '(?i)restore') { $typeLabel = 'Restore' }
-                            elseif ([string]$rawType -match '(?i)maintenance|manuten') { $typeLabel = 'Maintenance' }
-                            elseif ([string]$rawType -match '(?i)shipping') { $typeLabel = 'Log Shipping' }
-                            else { $typeLabel = 'Outro (' + [string]$rawType + ')' }
+                        if ($xmlJobType -ieq 'Backup') { $isBackup = $true; $typeLabel = 'Backup' }
+                        elseif ($xmlJobType -ieq 'Restore') { $typeLabel = 'Restore' }
+                        elseif ($null -ne $rawType) {
+                            $rt = [string]$rawType
+                            if ($rt -eq '1' -or $rt -match '(?i)backup') { $isBackup = $true; $typeLabel = 'Backup' }
+                            elseif ($rt -eq '3' -or $rt -match '(?i)restore') { $typeLabel = 'Restore' }
+                            elseif ($rt -match '(?i)maintenance|manuten') { $typeLabel = 'Maintenance' }
+                            elseif ($rt -match '(?i)shipping') { $typeLabel = 'Log Shipping' }
+                            else { $typeLabel = 'Outro (' + $rt + ')' }
+                        } elseif (-not [string]::IsNullOrWhiteSpace($xmlJobType)) {
+                            $typeLabel = $xmlJobType
                         }
                         $scheduled = $null
                         if (-not ($jobReader['IsScheduled'] -is [DBNull])) {
@@ -2003,7 +2019,7 @@ function Get-SqlBakJobsFromSqlite {
                             IsScheduled = $scheduled
                             LastRunAt = if ($jobReader['LastRunAt'] -is [DBNull]) { $null } else { [string]$jobReader['LastRunAt'] }
                             Source = 'SQLiteValidated'
-                            Confidence = if ($isBackup -and ([string]$rawType -match '(?i)backup')) { 'High' } elseif ($isBackup) { 'Medium' } else { 'Medium' }
+                            Confidence = if ($isBackup -and (($xmlJobType -ieq 'Backup') -or ([string]$rawType -match '(?i)backup'))) { 'High' } elseif ($isBackup) { 'Medium' } else { 'Medium' }
                             Selectable = $isBackup
                         })
                     }
@@ -2034,13 +2050,40 @@ function Get-SqlBakJobsFromCli {
     if (-not (Test-Path -LiteralPath $CliPath)) { throw "CLI nao encontrada: $CliPath" }
     $procResult = Invoke-AutoRunnerNativeProcess -FilePath $CliPath -Arguments @('-listJobs')
     if ($procResult.ExitCode -ne 0) { throw "-listJobs retornou codigo $($procResult.ExitCode): $($procResult.Output -join ' ')" }
+    $structured = [System.Collections.Generic.List[object]]::new()
     $names = [System.Collections.Generic.List[string]]::new()
     foreach ($line in @($procResult.Output)) {
-        $text = ([string]$line).Trim()
+        $rawLine = [string]$line
+        if ($rawLine -match '(?i)^\s*Job-Id:\s*"(?<id>[^"]+)"\s*,\s*Job-Type:\s*"(?<type>[^"]+)"\s*,\s*Job-Name:\s*"(?<name>[^"]*)"(?:\s*,\s*Job-Status:\s*"(?<status>[^"]*)")?') {
+            $jId = $Matches['id'].Trim()
+            $jTypeRaw = $Matches['type'].Trim()
+            $jName = $Matches['name']
+            if ([string]::IsNullOrWhiteSpace($jName)) { continue }
+            $jType = if ($jTypeRaw -ieq 'backup') { 'Backup' } elseif ($jTypeRaw -ieq 'restore') { 'Restore' } else { $jTypeRaw }
+            $isBackup = ($jType -ieq 'Backup')
+            $structured.Add([pscustomobject][ordered]@{
+                Name = $jName
+                Id = $jId
+                Type = $jType
+                RawType = $jTypeRaw
+                IsBackup = $isBackup
+                IsScheduled = $null
+                LastRunAt = $null
+                LastStatus = $Matches['status']
+                Source = 'CliListJobsStructured'
+                Confidence = 'High'
+                Selectable = $isBackup
+            })
+            continue
+        }
+        $text = $rawLine.Trim()
         if ([string]::IsNullOrWhiteSpace($text)) { continue }
         if ($text -match '^[\-\*\d\.\)\s]+(.+)$') { $text = $matches[1].Trim() }
         if ($text -match '(?i)^(jobs?|lista|available|sqlbackupandftp|version|usage|uso)\b') { continue }
         if ($text.Length -gt 0 -and $text.Length -le 250) { $names.Add($text) }
+    }
+    if ($structured.Count -gt 0) {
+        return @($structured.ToArray())
     }
     return @($names | Sort-Object -Unique | ForEach-Object {
         [pscustomobject][ordered]@{
@@ -3433,12 +3476,99 @@ function ConvertFrom-SqlBakUiNode {
     $out = [ordered]@{}
     $keys = if ($Node -is [System.Collections.IDictionary]) { @($Node.Keys) } else { @($Node.PSObject.Properties | ForEach-Object { $_.Name }) }
     foreach ($k in $keys) {
-        if ($k -match '^(?:has[A-Z_]|keepExisting|clear[A-Z_])') { continue }
-        if ($k -eq 'encryptionPassword') { continue }
+        if ($k -match '^(?:has[A-Z_]|keepExisting|clear[A-Z_]|inheritSecretsFrom)') { continue }
+        if ($k -in @('encryptionPassword', 'sourceJobName')) { continue }
         $v = if ($Node -is [System.Collections.IDictionary]) { $Node[$k] } else { $Node.PSObject.Properties[$k].Value }
         $out[$k] = ConvertFrom-SqlBakUiNode -Node $v
     }
     return [pscustomobject]$out
+}
+
+function ConvertTo-SqlBakStringList {
+    param($Value)
+    $list = [System.Collections.Generic.List[string]]::new()
+    if ($null -eq $Value) { return @() }
+    if ($Value -is [string]) {
+        foreach ($item in ($Value -split '[\r\n,]+')) {
+            $trimmed = $item.Trim()
+            if (-not [string]::IsNullOrEmpty($trimmed) -and -not $list.Contains($trimmed)) { [void]$list.Add($trimmed) }
+        }
+        return @($list.ToArray())
+    }
+    foreach ($entry in @($Value)) {
+        $trimmed = ([string]$entry).Trim()
+        if (-not [string]::IsNullOrEmpty($trimmed) -and -not $list.Contains($trimmed)) { [void]$list.Add($trimmed) }
+    }
+    return @($list.ToArray())
+}
+
+function ConvertTo-SqlBakDbTimeoutSeconds {
+    param($Value, [int]$Default = 0)
+    if ($null -eq $Value) { return $Default }
+    if ($Value -is [int] -or $Value -is [long] -or $Value -is [double] -or $Value -is [decimal]) {
+        $num = [int]$Value
+        if ($num -lt 0) { return 0 }
+        return $num
+    }
+    $str = ([string]$Value).Trim()
+    if ([string]::IsNullOrEmpty($str)) { return $Default }
+    $parsedInt = 0
+    if ([int]::TryParse($str, [ref]$parsedInt)) {
+        return [Math]::Max(0, $parsedInt)
+    }
+    $ts = [TimeSpan]::Zero
+    if ([TimeSpan]::TryParse($str, [ref]$ts)) {
+        return [Math]::Max(0, [int][Math]::Round($ts.TotalSeconds))
+    }
+    return $Default
+}
+
+function ConvertTo-SqlBakNativeCompressionEnum {
+    param($Value)
+    if ($Value -is [bool]) {
+        if ($Value) { return 'Compress' }
+        return 'DoNotCompress'
+    }
+    $str = ([string]$Value).Trim()
+    switch ($str.ToLowerInvariant()) {
+        'compress' { return 'Compress' }
+        'true' { return 'Compress' }
+        'donotcompress' { return 'DoNotCompress' }
+        'false' { return 'DoNotCompress' }
+        'default' { return 'Default' }
+        '' { return 'Default' }
+        default { return $str }
+    }
+}
+
+function Get-SqlBakDestinationSecretFallback {
+    param($DestNode, [hashtable]$TemplateExports = @{})
+    if ($null -eq $DestNode -or $null -eq $TemplateExports -or $TemplateExports.Count -eq 0) { return $null }
+    $rawJobId = Get-AutoRunnerPropertyValue -InputObject $DestNode -Name 'inheritSecretsFromJobId' -Default $null
+    $jobId = 0
+    if ($null -eq $rawJobId -or -not [int]::TryParse([string]$rawJobId, [ref]$jobId) -or $jobId -le 0) { return $null }
+    if (-not $TemplateExports.ContainsKey($jobId)) { return $null }
+    $tpl = $TemplateExports[$jobId]
+    $tplDestsRaw = Get-AutoRunnerPropertyValue -InputObject $tpl -Name 'destinations' -Default $null
+    $tplDests = [System.Collections.Generic.List[object]]::new()
+    if ($null -ne $tplDestsRaw) {
+        foreach ($td in @($tplDestsRaw)) { [void]$tplDests.Add($td) }
+    }
+    if ($tplDests.Count -eq 0) { return $null }
+    $dType = [string](Get-AutoRunnerPropertyValue -InputObject $DestNode -Name '$t' -Default '')
+    $rawOrd = Get-AutoRunnerPropertyValue -InputObject $DestNode -Name 'inheritSecretsFromDestOrd' -Default $null
+    $ord = -1
+    if ($null -ne $rawOrd -and [int]::TryParse([string]$rawOrd, [ref]$ord)) {
+        foreach ($cand in $tplDests) {
+            $cOrd = Get-AutoRunnerPropertyValue -InputObject $cand -Name 'ord' -Default $null
+            $cType = [string](Get-AutoRunnerPropertyValue -InputObject $cand -Name '$t' -Default '')
+            if ($null -ne $cOrd -and [int]$cOrd -eq $ord -and (-not $dType -or $cType -eq $dType)) { return $cand }
+        }
+    }
+    foreach ($cand in $tplDests) {
+        if ($dType -and [string](Get-AutoRunnerPropertyValue -InputObject $cand -Name '$t' -Default '') -eq $dType) { return $cand }
+    }
+    return $null
 }
 
 function Merge-SqlBakSecretProperties {
@@ -3475,7 +3605,7 @@ function ConvertTo-SqlBakOrderedHashtable {
 
 function ConvertTo-SqlBakImportDocument {
     [CmdletBinding()]
-    param([Parameter(Mandatory = $true)]$Config, $Existing = $null)
+    param([Parameter(Mandatory = $true)]$Config, $Existing = $null, [hashtable]$TemplateExports = @{})
     $incoming = ConvertFrom-SqlBakUiNode -Node $Config
     $doc = if ($null -ne $Existing) { ConvertTo-SqlBakOrderedHashtable (ConvertFrom-SqlBakUiNode -Node $Existing) } else { [ordered]@{} }
     if (-not $doc.Contains('version')) { $doc['version'] = 1 }
@@ -3485,14 +3615,25 @@ function ConvertTo-SqlBakImportDocument {
         $val = Get-AutoRunnerPropertyValue -InputObject $incoming -Name $scalar -Default $null
         if ($null -ne $val) { $doc[$scalar] = $val }
     }
+    if ([string]$doc['jobType'] -ieq 'restore') { throw 'Jobs do tipo Restore não podem ser criados ou alterados.' }
+    $doc['jobType'] = 'backup'
     if ([string]::IsNullOrWhiteSpace([string]$doc['name'])) { throw 'Nome do job é obrigatório.' }
     if (-not $doc.Contains('localStorageMethod') -or [string]::IsNullOrWhiteSpace([string]$doc['localStorageMethod'])) { $doc['localStorageMethod'] = 'BackupAllAndSend' }
     if (-not $doc.Contains('outputFileNameFormat') -or [string]::IsNullOrWhiteSpace([string]$doc['outputFileNameFormat'])) { $doc['outputFileNameFormat'] = 'DateAndTime' }
     if (-not $doc.Contains('backupToSubFolders')) { $doc['backupToSubFolders'] = $false }
     if (-not $doc.Contains('publishWebLog')) { $doc['publishWebLog'] = $false }
 
+    $rawIncConn = Get-AutoRunnerPropertyValue -InputObject $Config -Name 'connection' -Default $null
     $incConn = Get-AutoRunnerPropertyValue -InputObject $incoming -Name 'connection' -Default $null
     $exConn = if ($null -ne $Existing) { Get-AutoRunnerPropertyValue -InputObject $Existing -Name 'connection' -Default $null } else { $null }
+    $connSecretFallback = $exConn
+    if ($null -eq $connSecretFallback -and $null -ne $rawIncConn) {
+        $tplIdRaw = Get-AutoRunnerPropertyValue -InputObject $rawIncConn -Name 'inheritSecretsFromJobId' -Default $null
+        $tplId = 0
+        if ($null -ne $tplIdRaw -and [int]::TryParse([string]$tplIdRaw, [ref]$tplId) -and $TemplateExports.ContainsKey($tplId)) {
+            $connSecretFallback = Get-AutoRunnerPropertyValue -InputObject $TemplateExports[$tplId] -Name 'connection' -Default $null
+        }
+    }
     if ($null -ne $incConn) {
         $incType = [string](Get-AutoRunnerPropertyValue -InputObject $incConn -Name '$t' -Default '')
         $exType = if ($null -ne $exConn) { [string](Get-AutoRunnerPropertyValue -InputObject $exConn -Name '$t' -Default '') } else { '' }
@@ -3501,19 +3642,34 @@ function ConvertTo-SqlBakImportDocument {
             if ($p.Key -in @('password', 'sshPassword', 'sshPrivateKey', 'passwordSetter')) { continue }
             $connHt[$p.Key] = $p.Value
         }
-        Merge-SqlBakSecretProperties -TargetObj $connHt -ExistingObj $exConn -IncomingObj $incConn -SecretKeys @('password', 'sshPassword', 'sshPrivateKey', 'passwordSetter')
+        if ((-not $connHt.Contains('name') -or [string]::IsNullOrWhiteSpace([string]$connHt['name'])) -and $connHt.Contains('server')) {
+            $connHt['name'] = [string]$connHt['server']
+        }
+        Merge-SqlBakSecretProperties -TargetObj $connHt -ExistingObj $connSecretFallback -IncomingObj $incConn -SecretKeys @('password', 'sshPassword', 'sshPrivateKey', 'passwordSetter')
         $doc['connection'] = [pscustomobject]$connHt
     }
 
+    $rawIncDests = Get-AutoRunnerPropertyValue -InputObject $Config -Name 'destinations' -Default $null
+    $rawIncDestList = [System.Collections.Generic.List[object]]::new()
+    if ($null -ne $rawIncDests) {
+        foreach ($rd in @($rawIncDests)) { [void]$rawIncDestList.Add($rd) }
+    }
     $incDests = Get-AutoRunnerPropertyValue -InputObject $incoming -Name 'destinations' -Default $null
-    $exDests = if ($null -ne $Existing) { @(Get-AutoRunnerPropertyValue -InputObject $Existing -Name 'destinations' -Default @()) } else { @() }
+    $exDests = [System.Collections.Generic.List[object]]::new()
+    if ($null -ne $Existing) {
+        $rawExDests = Get-AutoRunnerPropertyValue -InputObject $Existing -Name 'destinations' -Default $null
+        if ($null -ne $rawExDests) {
+            foreach ($ed in @($rawExDests)) { [void]$exDests.Add($ed) }
+        }
+    }
     if ($null -ne $incDests) {
         $destList = [System.Collections.Generic.List[object]]::new()
         $idx = 0
         foreach ($d in @($incDests)) {
+            $rawDest = if ($idx -lt $rawIncDestList.Count) { $rawIncDestList[$idx] } else { $null }
             $idx++
             $dType = [string](Get-AutoRunnerPropertyValue -InputObject $d -Name '$t' -Default '')
-            $dOrd = Get-AutoRunnerPropertyValue -InputObject $d -Name 'ord' -Default $idx
+            $dOrd = Get-AutoRunnerPropertyValue -InputObject $d -Name 'ord' -Default ($idx - 1)
             $dName = [string](Get-AutoRunnerPropertyValue -InputObject $d -Name 'name' -Default '')
             $matchedEx = $null
             foreach ($exD in $exDests) {
@@ -3531,28 +3687,49 @@ function ConvertTo-SqlBakImportDocument {
                     $matchedEx = $candidate
                 }
             }
+            $dSecretFallback = if ($null -ne $matchedEx) { $matchedEx } else { Get-SqlBakDestinationSecretFallback -DestNode $rawDest -TemplateExports $TemplateExports }
             $dHt = if ($null -ne $matchedEx) { ConvertTo-SqlBakOrderedHashtable $matchedEx } else { [ordered]@{} }
             foreach ($p in (ConvertTo-SqlBakOrderedHashtable $d).GetEnumerator()) {
                 if ($p.Key -in @('password', 'accessKey', 'secretKey', 'accountKey', 'applicationKey', 'sshPrivateKey')) { continue }
                 $dHt[$p.Key] = $p.Value
             }
-            if (-not $dHt.Contains('ord')) { $dHt['ord'] = $idx }
-            Merge-SqlBakSecretProperties -TargetObj $dHt -ExistingObj $matchedEx -IncomingObj $d -SecretKeys @('password', 'accessKey', 'secretKey', 'accountKey', 'applicationKey', 'sshPrivateKey')
+            if (-not $dHt.Contains('ord')) { $dHt['ord'] = ($idx - 1) }
+            Merge-SqlBakSecretProperties -TargetObj $dHt -ExistingObj $dSecretFallback -IncomingObj $d -SecretKeys @('password', 'accessKey', 'secretKey', 'accountKey', 'applicationKey', 'sshPrivateKey')
             [void]$destList.Add([pscustomobject]$dHt)
         }
         $doc['destinations'] = @($destList.ToArray())
     }
 
+    $rawIncComp = Get-AutoRunnerPropertyValue -InputObject $Config -Name 'compression' -Default $null
+    $rawIncBackup = Get-AutoRunnerPropertyValue -InputObject $Config -Name 'backup' -Default $null
     $incBackup = Get-AutoRunnerPropertyValue -InputObject $incoming -Name 'backup' -Default $null
     $exBackup = if ($null -ne $Existing) { Get-AutoRunnerPropertyValue -InputObject $Existing -Name 'backup' -Default $null } else { $null }
+    $backupSecretFallback = $exBackup
+    if ($null -eq $backupSecretFallback) {
+        $compTplRaw = if ($null -ne $rawIncComp) { Get-AutoRunnerPropertyValue -InputObject $rawIncComp -Name 'inheritSecretsFromJobId' -Default $null } else { $null }
+        $bkpTplRaw = if ($null -ne $rawIncBackup) { Get-AutoRunnerPropertyValue -InputObject $rawIncBackup -Name 'inheritSecretsFromJobId' -Default $null } else { $null }
+        $archTplRaw = if ($null -ne $compTplRaw) { $compTplRaw } else { $bkpTplRaw }
+        $archTplId = 0
+        if ($null -ne $archTplRaw -and [int]::TryParse([string]$archTplRaw, [ref]$archTplId) -and $TemplateExports.ContainsKey($archTplId)) {
+            $backupSecretFallback = Get-AutoRunnerPropertyValue -InputObject $TemplateExports[$archTplId] -Name 'backup' -Default $null
+        }
+    }
     if ($null -ne $incBackup) {
         $bHt = if ($null -ne $exBackup) { ConvertTo-SqlBakOrderedHashtable $exBackup } else { [ordered]@{} }
         foreach ($p in (ConvertTo-SqlBakOrderedHashtable $incBackup).GetEnumerator()) {
             if ($p.Key -eq 'archivePassword') { continue }
             $bHt[$p.Key] = $p.Value
         }
-        Merge-SqlBakSecretProperties -TargetObj $bHt -ExistingObj $exBackup -IncomingObj $incBackup -SecretKeys @('archivePassword')
-        $rawEncPwd = [string](Get-AutoRunnerPropertyValue -InputObject (Get-AutoRunnerPropertyValue -InputObject $Config -Name 'compression' -Default $null) -Name 'encryptionPassword' -Default '')
+        $bHt['databases'] = @(ConvertTo-SqlBakStringList -Value (Get-AutoRunnerPropertyValue -InputObject $bHt -Name 'databases' -Default @()))
+        $bHt['excludeDatabases'] = @(ConvertTo-SqlBakStringList -Value (Get-AutoRunnerPropertyValue -InputObject $bHt -Name 'excludeDatabases' -Default @()))
+        if ($bHt.Contains('dbTimeout')) {
+            $bHt['dbTimeout'] = ConvertTo-SqlBakDbTimeoutSeconds -Value $bHt['dbTimeout'] -Default 0
+        }
+        if ($bHt.Contains('nativeBackupCompression')) {
+            $bHt['nativeBackupCompression'] = ConvertTo-SqlBakNativeCompressionEnum -Value $bHt['nativeBackupCompression']
+        }
+        Merge-SqlBakSecretProperties -TargetObj $bHt -ExistingObj $backupSecretFallback -IncomingObj $incBackup -SecretKeys @('archivePassword')
+        $rawEncPwd = [string](Get-AutoRunnerPropertyValue -InputObject $rawIncComp -Name 'encryptionPassword' -Default '')
         if (-not [string]::IsNullOrEmpty($rawEncPwd) -and $rawEncPwd -notin @('[REDACTED]', '***REDACTED***')) {
             $bHt['archivePassword'] = $rawEncPwd
         }
@@ -3597,8 +3774,43 @@ function Save-SqlBakJobConfig {
     $existing = $null
     if ($null -ne $ExistingJobId -and [int]$ExistingJobId -gt 0) {
         $existing = Get-SqlBakJobConfigExport -CliPath $CliPath -JobId ([int]$ExistingJobId) -IncludeSecrets
+        $existingJobType = [string](Get-AutoRunnerPropertyValue -InputObject $existing -Name 'jobType' -Default 'backup')
+        if ($existingJobType -ieq 'restore') {
+            throw 'Jobs do tipo Restore são indisponíveis para alteração remota.'
+        }
     }
-    $document = ConvertTo-SqlBakImportDocument -Config $Config -Existing $existing
+    $templateIds = [System.Collections.Generic.HashSet[int]]::new()
+    foreach ($holder in @(
+        (Get-AutoRunnerPropertyValue -InputObject $Config -Name 'connection' -Default $null),
+        (Get-AutoRunnerPropertyValue -InputObject $Config -Name 'compression' -Default $null),
+        (Get-AutoRunnerPropertyValue -InputObject $Config -Name 'backup' -Default $null)
+    )) {
+        if ($null -eq $holder) { continue }
+        $rawTplId = Get-AutoRunnerPropertyValue -InputObject $holder -Name 'inheritSecretsFromJobId' -Default $null
+        $tid = 0
+        if ($null -ne $rawTplId -and [int]::TryParse([string]$rawTplId, [ref]$tid) -and $tid -gt 0) {
+            [void]$templateIds.Add($tid)
+        }
+    }
+    foreach ($d in @(Get-AutoRunnerPropertyValue -InputObject $Config -Name 'destinations' -Default @())) {
+        if ($null -eq $d) { continue }
+        $rawTplId = Get-AutoRunnerPropertyValue -InputObject $d -Name 'inheritSecretsFromJobId' -Default $null
+        $tid = 0
+        if ($null -ne $rawTplId -and [int]::TryParse([string]$rawTplId, [ref]$tid) -and $tid -gt 0) {
+            [void]$templateIds.Add($tid)
+        }
+    }
+    $templateExports = @{}
+    foreach ($tid in $templateIds) {
+        if ($null -ne $ExistingJobId -and [int]$ExistingJobId -eq $tid -and $null -ne $existing) {
+            $templateExports[$tid] = $existing
+            continue
+        }
+        try {
+            $templateExports[$tid] = Get-SqlBakJobConfigExport -CliPath $CliPath -JobId $tid -IncludeSecrets
+        } catch {}
+    }
+    $document = ConvertTo-SqlBakImportDocument -Config $Config -Existing $existing -TemplateExports $templateExports
     $scratch = New-AutoRunnerJobScratchDirectory -Prefix 'AutoRunner-Job-'
     $importFile = Join-Path $scratch.Path ('import-' + [Guid]::NewGuid().ToString('N') + '.jobx')
     try {
@@ -3638,6 +3850,480 @@ function Remove-SqlBakJob {
         JobId = $JobId
         ExitCode = [int]$res.ExitCode
         Output = ($res.Output -join "`n")
+    }
+}
+
+function Get-LocalSqlServerInstances {
+    [CmdletBinding()]
+    param()
+    $map = [ordered]@{}
+    foreach ($view in @([Microsoft.Win32.RegistryView]::Registry64, [Microsoft.Win32.RegistryView]::Registry32)) {
+        $baseKey = $null
+        $subKey = $null
+        try {
+            $baseKey = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::LocalMachine, $view)
+            $subKey = $baseKey.OpenSubKey('SOFTWARE\Microsoft\Microsoft SQL Server\Instance Names\SQL')
+            if ($null -ne $subKey) {
+                foreach ($instName in @($subKey.GetValueNames())) {
+                    if ([string]::IsNullOrWhiteSpace($instName)) { continue }
+                    $keyKey = $instName.ToUpperInvariant()
+                    if (-not $map.Contains($keyKey)) {
+                        $verTag = [string]$subKey.GetValue($instName, '')
+                        $serverName = if ($instName -ieq 'MSSQLSERVER') { '.' } else { '.\' + $instName }
+                        $svcName = if ($instName -ieq 'MSSQLSERVER') { 'MSSQLSERVER' } else { 'MSSQL$' + $instName }
+                        $map[$keyKey] = [ordered]@{
+                            instanceName = $instName
+                            serverName = $serverName
+                            serviceName = $svcName
+                            status = 'Unknown'
+                            versionTag = $verTag
+                        }
+                    }
+                }
+            }
+        } catch {} finally {
+            if ($null -ne $subKey) { try { $subKey.Dispose() } catch {} }
+            if ($null -ne $baseKey) { try { $baseKey.Dispose() } catch {} }
+        }
+    }
+
+    try {
+        try { Add-Type -AssemblyName System.ServiceProcess -ErrorAction Stop } catch {}
+        $services = [System.ServiceProcess.ServiceController]::GetServices()
+        foreach ($svc in $services) {
+            $sName = [string]$svc.ServiceName
+            $instName = $null
+            if ($sName -ieq 'MSSQLSERVER') {
+                $instName = 'MSSQLSERVER'
+            } elseif ($sName -match '^MSSQL\$(.+)$') {
+                $instName = [string]$Matches[1]
+            }
+            if (-not $instName) { continue }
+            $keyKey = $instName.ToUpperInvariant()
+            $svcStatus = [string]$svc.Status
+            if ($map.Contains($keyKey)) {
+                $map[$keyKey]['status'] = $svcStatus
+                $map[$keyKey]['serviceName'] = $sName
+            } else {
+                $serverName = if ($instName -ieq 'MSSQLSERVER') { '.' } else { '.\' + $instName }
+                $map[$keyKey] = [ordered]@{
+                    instanceName = $instName
+                    serverName = $serverName
+                    serviceName = $sName
+                    status = $svcStatus
+                    versionTag = ''
+                }
+            }
+        }
+    } catch {}
+
+    $items = @($map.Values | Sort-Object @{ Expression = { if ($_.status -eq 'Running') { 0 } else { 1 } } }, @{ Expression = { [string]$_.serverName } } | ForEach-Object { [pscustomobject]$_ })
+    return ,$items
+}
+
+function Test-SqlBakDatabaseConnection {
+    [CmdletBinding()]
+    param(
+        [string]$CliPath = '',
+        [Parameter(Mandatory = $true)]$Connection,
+        [int]$ConnectTimeoutSeconds = 8
+    )
+    $connType = ([string](Get-AutoRunnerPropertyValue -InputObject $Connection -Name '$t' -Default 'local-sql')).Trim().ToLowerInvariant()
+    if ($connType -notin @('', 'local-sql', 'remote-sql', 'sql-server', 'sql-server-local', 'mssql', 'azure-sql', 'amazon-rds')) {
+        return [pscustomobject][ordered]@{
+            ok = $false
+            supported = $false
+            server = [string](Get-AutoRunnerPropertyValue -InputObject $Connection -Name 'server' -Default '')
+            serverName = ''
+            productVersion = ''
+            edition = ''
+            authMode = $null
+            note = $null
+            latencyMs = 0
+            error = 'Teste automático e listagem de bancos suportam apenas SQL Server; informe o banco manualmente.'
+            databases = @()
+        }
+    }
+
+    $server = ([string](Get-AutoRunnerPropertyValue -InputObject $Connection -Name 'server' -Default '')).Trim()
+    if ([string]::IsNullOrWhiteSpace($server)) {
+        return [pscustomobject][ordered]@{
+            ok = $false
+            supported = $true
+            server = ''
+            serverName = ''
+            productVersion = ''
+            edition = ''
+            authMode = $null
+            note = $null
+            latencyMs = 0
+            error = 'Informe o servidor ou instância do SQL Server.'
+            databases = @()
+        }
+    }
+
+    $integratedProp = Get-AutoRunnerPropertyValue -InputObject $Connection -Name 'integratedSecurity' -Default $true
+    $integrated = if ($null -eq $integratedProp) { $true } else { [bool]$integratedProp }
+    $userName = ([string](Get-AutoRunnerPropertyValue -InputObject $Connection -Name 'userName' -Default '')).Trim()
+    $password = [string](Get-AutoRunnerPropertyValue -InputObject $Connection -Name 'password' -Default '')
+    $encryptProp = Get-AutoRunnerPropertyValue -InputObject $Connection -Name 'encrypt' -Default $false
+    $encrypt = [bool]$encryptProp
+    $trustProp = Get-AutoRunnerPropertyValue -InputObject $Connection -Name 'trustServerCertificate' -Default $true
+    $trustCert = if ($null -eq $trustProp) { $true } else { [bool]$trustProp }
+    $portRaw = Get-AutoRunnerPropertyValue -InputObject $Connection -Name 'port' -Default $null
+    $portNum = 0
+    if ($null -ne $portRaw) { [void][int]::TryParse([string]$portRaw, [ref]$portNum) }
+
+    $inheritJobRaw = Get-AutoRunnerPropertyValue -InputObject $Connection -Name 'inheritSecretsFromJobId' -Default $null
+    $inheritJobId = 0
+    if ($null -ne $inheritJobRaw) { [void][int]::TryParse([string]$inheritJobRaw, [ref]$inheritJobId) }
+
+    $usedInheritedSecret = $false
+    if (-not $integrated -and ($password -in @('', '[REDACTED]', '***REDACTED***')) -and $inheritJobId -gt 0 -and -not [string]::IsNullOrWhiteSpace($CliPath)) {
+        try {
+            $exported = Get-SqlBakJobConfigExport -CliPath $CliPath -JobId $inheritJobId -IncludeSecrets
+            $expConn = Get-AutoRunnerPropertyValue -InputObject $exported -Name 'connection' -Default $null
+            if ($null -ne $expConn) {
+                $expPwd = [string](Get-AutoRunnerPropertyValue -InputObject $expConn -Name 'password' -Default '')
+                if (-not [string]::IsNullOrEmpty($expPwd)) {
+                    $password = $expPwd
+                    $usedInheritedSecret = $true
+                }
+                if ([string]::IsNullOrWhiteSpace($userName)) {
+                    $userName = ([string](Get-AutoRunnerPropertyValue -InputObject $expConn -Name 'userName' -Default '')).Trim()
+                }
+            }
+        } catch {}
+    }
+
+    $dataSource = $server
+    if ($portNum -gt 0 -and $dataSource -notmatch ',\d+$') {
+        $dataSource = "$dataSource,$portNum"
+    }
+
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $sqlConn = $null
+    $authMode = if ($integrated) { 'windows' } else { 'sql' }
+    $connectionNote = $null
+    try {
+        $csb = New-Object System.Data.SqlClient.SqlConnectionStringBuilder
+        $csb['Data Source'] = $dataSource
+        $csb['Initial Catalog'] = 'master'
+        $csb['Integrated Security'] = $integrated
+        if (-not $integrated) {
+            $csb['User ID'] = $userName
+            $csb['Password'] = $password
+        }
+        $csb['Connect Timeout'] = [Math]::Max(3, [Math]::Min(15, $ConnectTimeoutSeconds))
+        $csb['Encrypt'] = $encrypt
+        $csb['TrustServerCertificate'] = $trustCert
+        $csb['Pooling'] = $false
+        $csb['Application Name'] = 'SQLBackupAndFTP-AutoRunner'
+
+        $sqlConn = New-Object System.Data.SqlClient.SqlConnection($csb.ConnectionString)
+        try {
+            $sqlConn.Open()
+        } catch {
+            $canTryWindowsFallback = (-not $integrated) -and ($usedInheritedSecret -or (-not [string]::IsNullOrEmpty($CliPath) -and ($password -eq ''))) -and ($dataSource -match '^(?:\.|localhost|127\.0\.0\.1|\(local\))(?:\\|,|$)')
+            if (-not $canTryWindowsFallback) { throw }
+            try { $sqlConn.Dispose() } catch {}
+            $sqlConn = $null
+            $winCsb = New-Object System.Data.SqlClient.SqlConnectionStringBuilder
+            $winCsb['Data Source'] = $dataSource
+            $winCsb['Initial Catalog'] = 'master'
+            $winCsb['Integrated Security'] = $true
+            $winCsb['Connect Timeout'] = [Math]::Max(3, [Math]::Min(15, $ConnectTimeoutSeconds))
+            $winCsb['Encrypt'] = $false
+            $winCsb['TrustServerCertificate'] = $true
+            $winCsb['Pooling'] = $false
+            $winCsb['Application Name'] = 'SQLBackupAndFTP-AutoRunner'
+            $sqlConn = New-Object System.Data.SqlClient.SqlConnection($winCsb.ConnectionString)
+            $sqlConn.Open()
+            $authMode = 'windowsFallback'
+            $connectionNote = 'Bancos listados via autenticação Windows local (a credencial SQL salva no SQLBackupAndFTP permanece protegida no agente).'
+        }
+
+        $metaCmd = $sqlConn.CreateCommand()
+        $productVersion = ''
+        $edition = ''
+        $serverName = $server
+        try {
+            $metaCmd.CommandTimeout = 8
+            $metaCmd.CommandText = "SELECT CAST(SERVERPROPERTY('ProductVersion') AS NVARCHAR(128)) AS ProductVersion, CAST(SERVERPROPERTY('Edition') AS NVARCHAR(128)) AS Edition, @@SERVERNAME AS ServerName"
+            $r = $metaCmd.ExecuteReader()
+            try {
+                if ($r.Read()) {
+                    if (-not ($r['ProductVersion'] -is [DBNull])) { $productVersion = [string]$r['ProductVersion'] }
+                    if (-not ($r['Edition'] -is [DBNull])) { $edition = [string]$r['Edition'] }
+                    if (-not ($r['ServerName'] -is [DBNull])) { $serverName = [string]$r['ServerName'] }
+                }
+            } finally { $r.Dispose() }
+        } finally { $metaCmd.Dispose() }
+
+        $dbs = [System.Collections.Generic.List[object]]::new()
+        $dbCmd = $sqlConn.CreateCommand()
+        try {
+            $dbCmd.CommandTimeout = 8
+            $dbCmd.CommandText = 'SELECT name, database_id, state_desc FROM sys.databases ORDER BY CASE WHEN database_id <= 4 THEN 1 ELSE 0 END, name'
+            $r2 = $dbCmd.ExecuteReader()
+            try {
+                while ($r2.Read()) {
+                    $dbName = [string]$r2['name']
+                    if ([string]::IsNullOrWhiteSpace($dbName)) { continue }
+                    $dbId = if ($r2['database_id'] -is [DBNull]) { 999 } else { [int]$r2['database_id'] }
+                    $stateDesc = if ($r2['state_desc'] -is [DBNull]) { 'ONLINE' } else { [string]$r2['state_desc'] }
+                    $isSys = ($dbId -le 4) -or ($dbName -in @('master', 'tempdb', 'model', 'msdb'))
+                    $dbs.Add([pscustomobject][ordered]@{
+                        name = $dbName
+                        isSystem = [bool]$isSys
+                        state = $stateDesc
+                    })
+                }
+            } finally { $r2.Dispose() }
+        } finally { $dbCmd.Dispose() }
+
+        $sw.Stop()
+        return [pscustomobject][ordered]@{
+            ok = $true
+            supported = $true
+            server = $server
+            serverName = $serverName
+            productVersion = $productVersion
+            edition = $edition
+            authMode = $authMode
+            note = $connectionNote
+            latencyMs = [int]$sw.ElapsedMilliseconds
+            error = $null
+            databases = @($dbs.ToArray())
+        }
+    } catch {
+        $sw.Stop()
+        $safeMsg = Redact-AutoRunnerLogText -Text $_.Exception.Message
+        if ([string]::IsNullOrWhiteSpace($safeMsg)) { $safeMsg = 'Falha ao conectar ao SQL Server.' }
+        return [pscustomobject][ordered]@{
+            ok = $false
+            supported = $true
+            server = $server
+            serverName = $server
+            productVersion = ''
+            edition = ''
+            authMode = $authMode
+            note = $connectionNote
+            latencyMs = [int]$sw.ElapsedMilliseconds
+            error = $safeMsg
+            databases = @()
+        }
+    } finally {
+        if ($null -ne $sqlConn) { try { $sqlConn.Dispose() } catch {} }
+    }
+}
+
+function Get-SqlBakJobEnvironment {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$InstallDir,
+        [string]$CliPath = '',
+        [string]$ConfigRoot = ''
+    )
+    if ([string]::IsNullOrWhiteSpace($CliPath)) {
+        $CliPath = Join-Path $InstallDir 'SqlBak.Job.Cli.exe'
+    }
+    $sqlInstances = @(Get-LocalSqlServerInstances)
+    $installInfo = [pscustomobject]@{
+        InstallDir = $InstallDir
+        CliPath = $CliPath
+        ConfigRoot = $ConfigRoot
+    }
+    $backupJobs = @()
+    try {
+        $discovery = Get-SqlBakJobs -InstallInfo $installInfo
+        $backupJobs = @(
+            @($discovery.Jobs) |
+                Where-Object { ($_.IsBackup -eq $true) -and ([string]$_.Type -ieq 'Backup') -and (-not [string]::IsNullOrWhiteSpace([string]$_.Id)) } |
+                Sort-Object {
+                    $num = 0
+                    if ([int]::TryParse([string]$_.Id, [ref]$num)) { -1 * $num } else { 0 }
+                }
+        )
+    } catch {
+        $backupJobs = @()
+    }
+
+    $exportedJobs = [System.Collections.Generic.List[object]]::new()
+    if (-not [string]::IsNullOrWhiteSpace($CliPath) -and (Test-Path -LiteralPath $CliPath -PathType Leaf)) {
+        $limit = [Math]::Min(12, $backupJobs.Count)
+        for ($i = 0; $i -lt $limit; $i++) {
+            $jb = $backupJobs[$i]
+            $jid = 0
+            if (-not [int]::TryParse([string]$jb.Id, [ref]$jid) -or $jid -le 0) { continue }
+            try {
+                $exp = Get-SqlBakJobConfigExport -CliPath $CliPath -JobId $jid -IncludeSecrets
+                if ($null -ne $exp) {
+                    $expType = [string](Get-AutoRunnerPropertyValue -InputObject $exp -Name 'jobType' -Default 'backup')
+                    if ($expType -ieq 'restore') { continue }
+                    [void]$exportedJobs.Add([pscustomobject]@{
+                        JobId = $jid
+                        JobName = [string]$jb.Name
+                        Config = $exp
+                    })
+                }
+            } catch {}
+        }
+    }
+
+    $destinationPresets = [ordered]@{}
+    $templateEntry = if ($exportedJobs.Count -gt 0) { $exportedJobs[0] } else { $null }
+
+    foreach ($entry in $exportedJobs) {
+        $rawDests = @(Get-AutoRunnerPropertyValue -InputObject $entry.Config -Name 'destinations' -Default @())
+        $dIdx = 0
+        foreach ($d in $rawDests) {
+            $dType = ([string](Get-AutoRunnerPropertyValue -InputObject $d -Name '$t' -Default '')).Trim()
+            if ([string]::IsNullOrWhiteSpace($dType)) { continue }
+            if (-not $destinationPresets.Contains($dType)) {
+                $red = Redact-SqlBakConfigNode -Node $d
+                $ht = ConvertTo-SqlBakOrderedHashtable $red
+                $ordVal = Get-AutoRunnerPropertyValue -InputObject $d -Name 'ord' -Default $dIdx
+                $ht['inheritSecretsFromJobId'] = $entry.JobId
+                $ht['inheritSecretsFromDestOrd'] = [int]$ordVal
+                $ht['sourceJobName'] = $entry.JobName
+                $destinationPresets[$dType] = [pscustomobject]$ht
+            }
+            $dIdx++
+        }
+    }
+
+    $templateJobId = $null
+    $templateJobName = $null
+    $defaults = $null
+    $initialDbResult = $null
+
+    if ($null -ne $templateEntry) {
+        $templateJobId = $templateEntry.JobId
+        $templateJobName = $templateEntry.JobName
+        $tplRaw = $templateEntry.Config
+        $tplRedacted = Redact-SqlBakConfigSecrets -Config $tplRaw
+
+        $redConn = Get-AutoRunnerPropertyValue -InputObject $tplRedacted -Name 'connection' -Default $null
+        $connOut = $null
+        if ($null -ne $redConn) {
+            $cHt = ConvertTo-SqlBakOrderedHashtable $redConn
+            $hasPwd = [bool](Get-AutoRunnerPropertyValue -InputObject $redConn -Name 'hasPassword' -Default $false)
+            $hasSsh = [bool](Get-AutoRunnerPropertyValue -InputObject $redConn -Name 'hasSshPassword' -Default $false)
+            if ($hasPwd -or $hasSsh) {
+                $cHt['inheritSecretsFromJobId'] = $templateJobId
+            }
+            $cHt['sourceJobName'] = $templateJobName
+            $connOut = [pscustomobject]$cHt
+        }
+
+        $redBackup = Get-AutoRunnerPropertyValue -InputObject $tplRedacted -Name 'backup' -Default $null
+        $bkpOut = $null
+        if ($null -ne $redBackup) {
+            $bHt = ConvertTo-SqlBakOrderedHashtable $redBackup
+            $bHt['databases'] = @()
+            $bHt['excludeDatabases'] = @()
+            $bHt['allNonSystemDatabases'] = $false
+            if ($bHt.Contains('dbTimeout')) {
+                $bHt['dbTimeout'] = ConvertTo-SqlBakDbTimeoutSeconds -Value $bHt['dbTimeout'] -Default 0
+            }
+            if ($bHt.Contains('nativeBackupCompression')) {
+                $bHt['nativeBackupCompression'] = ConvertTo-SqlBakNativeCompressionEnum -Value $bHt['nativeBackupCompression']
+            }
+            $hasArch = [bool](Get-AutoRunnerPropertyValue -InputObject $redBackup -Name 'hasArchivePassword' -Default $false)
+            if ($hasArch) { $bHt['inheritSecretsFromJobId'] = $templateJobId }
+            $bkpOut = [pscustomobject]$bHt
+        }
+
+        $redComp = Get-AutoRunnerPropertyValue -InputObject $tplRedacted -Name 'compression' -Default $null
+        $compOut = $null
+        if ($null -ne $redComp) {
+            $compHt = ConvertTo-SqlBakOrderedHashtable $redComp
+            $hasEnc = [bool](Get-AutoRunnerPropertyValue -InputObject $redComp -Name 'hasEncryptionPassword' -Default $false)
+            if ($hasEnc) { $compHt['inheritSecretsFromJobId'] = $templateJobId }
+            $compOut = [pscustomobject]$compHt
+        }
+
+        $destList = [System.Collections.Generic.List[object]]::new()
+        $dIdx = 0
+        foreach ($d in @(Get-AutoRunnerPropertyValue -InputObject $tplRedacted -Name 'destinations' -Default @())) {
+            $dHt = ConvertTo-SqlBakOrderedHashtable $d
+            $ordVal = Get-AutoRunnerPropertyValue -InputObject $d -Name 'ord' -Default $dIdx
+            $dHt['inheritSecretsFromJobId'] = $templateJobId
+            $dHt['inheritSecretsFromDestOrd'] = [int]$ordVal
+            $dHt['sourceJobName'] = $templateJobName
+            [void]$destList.Add([pscustomobject]$dHt)
+            $dIdx++
+        }
+
+        $schedTpl = Get-AutoRunnerPropertyValue -InputObject $tplRedacted -Name 'schedule' -Default $null
+        $schedHt = if ($null -ne $schedTpl) { ConvertTo-SqlBakOrderedHashtable $schedTpl } else { [ordered]@{} }
+        $schedHt['enabled'] = $false
+
+        $defaults = [pscustomobject][ordered]@{
+            localStorageMethod = [string](Get-AutoRunnerPropertyValue -InputObject $tplRedacted -Name 'localStorageMethod' -Default 'BackupAllAndSend')
+            outputFileNameFormat = [string](Get-AutoRunnerPropertyValue -InputObject $tplRedacted -Name 'outputFileNameFormat' -Default 'DateAndTime')
+            backupToSubFolders = [bool](Get-AutoRunnerPropertyValue -InputObject $tplRedacted -Name 'backupToSubFolders' -Default $false)
+            publishWebLog = [bool](Get-AutoRunnerPropertyValue -InputObject $tplRedacted -Name 'publishWebLog' -Default $false)
+            tempFolder = (Get-AutoRunnerPropertyValue -InputObject $tplRedacted -Name 'tempFolder' -Default $null)
+            connection = $connOut
+            backup = $bkpOut
+            compression = $compOut
+            folderBackup = (Get-AutoRunnerPropertyValue -InputObject $tplRedacted -Name 'folderBackup' -Default $null)
+            scripts = @(Get-AutoRunnerPropertyValue -InputObject $tplRedacted -Name 'scripts' -Default @())
+            destinations = @($destList.ToArray())
+            schedule = [pscustomobject]$schedHt
+        }
+
+        $rawConn = Get-AutoRunnerPropertyValue -InputObject $tplRaw -Name 'connection' -Default $null
+        if ($null -ne $rawConn) {
+            $envConnHt = ConvertTo-SqlBakOrderedHashtable $rawConn
+            $envConnHt['password'] = ''
+            $envConnHt['inheritSecretsFromJobId'] = $templateJobId
+            $initialDbResult = Test-SqlBakDatabaseConnection -CliPath $CliPath -Connection $envConnHt -ConnectTimeoutSeconds 6
+        }
+    } else {
+        $runningInst = @($sqlInstances | Where-Object { $_.status -eq 'Running' } | Select-Object -First 1)
+        if ($runningInst.Count -eq 0 -and $sqlInstances.Count -gt 0) {
+            $runningInst = @($sqlInstances[0])
+        }
+        $defaultServer = if ($runningInst.Count -gt 0) { [string]$runningInst[0].serverName } else { '.\SQLEXPRESS' }
+        $connFallback = [pscustomobject][ordered]@{
+            '$t' = 'local-sql'
+            server = $defaultServer
+            timeout = 30
+            encrypt = $false
+            trustServerCertificate = $true
+            integratedSecurity = $true
+            userName = ''
+            password = ''
+        }
+        if ($runningInst.Count -gt 0 -and $runningInst[0].status -eq 'Running') {
+            $initialDbResult = Test-SqlBakDatabaseConnection -CliPath $CliPath -Connection $connFallback -ConnectTimeoutSeconds 4
+        }
+        $defaults = [pscustomobject][ordered]@{
+            localStorageMethod = 'BackupAllAndSend'
+            outputFileNameFormat = 'DateAndTime'
+            backupToSubFolders = $false
+            publishWebLog = $false
+            tempFolder = $null
+            connection = $connFallback
+            backup = $null
+            compression = $null
+            folderBackup = $null
+            scripts = @()
+            destinations = @()
+            schedule = [pscustomobject]@{ enabled = $false }
+        }
+    }
+
+    return [pscustomobject][ordered]@{
+        sqlInstances = @($sqlInstances)
+        templateJobId = $templateJobId
+        templateJobName = $templateJobName
+        defaults = $defaults
+        destinationPresets = [pscustomobject]$destinationPresets
+        initialDatabases = $initialDbResult
     }
 }
 

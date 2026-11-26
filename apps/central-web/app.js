@@ -7,8 +7,9 @@ const ROLE_PERMISSIONS = {
   platform_owner: ['*'],
   support_admin: [
     'clients:read', 'clients:manage', 'machines:read', 'machines:manage',
-    'agents:read', 'agents:enroll', 'agents:revoke', 'agents:update',
-    'jobs:read', 'jobs:execute', 'executions:read', 'executions:cancel',
+    'agents:read', 'agents:enroll', 'agents:revoke', 'agents:update', 'agents:refresh',
+    'jobs:read', 'jobs:execute', 'jobs:create', 'jobs:update', 'jobs:delete',
+    'executions:read', 'executions:cancel',
     'diagnostics:read', 'diagnostics:request', 'webhooks:read', 'webhooks:manage',
     'audit:read', 'integrations:manage',
   ],
@@ -361,7 +362,7 @@ async function load() {
     pageInfo{hasNextPage endCursor}
   }`;
   const machineFields = `{
-    edges{node{id clientId organizationId displayName hostname osName osVersion architecture agent{id status version channel capabilities lastSeenAt} sqlBackup{present appVersion cliVersion installPath serviceStatus} jobs{id nativeJobId name jobType isScheduled scheduleState lastNativeRunAt source confidence} lastExecution{id status startedAt summary exitCode}}}
+    edges{node{id clientId organizationId displayName hostname osName osVersion architecture agent{id status version channel capabilities lastSeenAt} sqlBackup{present appVersion cliVersion installPath serviceStatus} jobs{id nativeJobId name jobType isScheduled scheduleState lastNativeRunAt source confidence metadata} lastExecution{id status startedAt summary exitCode}}}
     pageInfo{hasNextPage endCursor}
   }`;
   const query = `query Dashboard{
@@ -415,7 +416,7 @@ function render() {
   renderClients();
   renderMachines();
   const dashboardContainer = $('#dashboardMachines');
-  const rows = state.machines.slice(0, 10).map((m) => `<tr class="clickable" data-machine="${esc(m.id)}"><td>${machineButton(m)}</td><td>${esc(m.hostname)}</td><td>${status(machineStatus(m))}</td><td>${m.sqlBackup?.present ? 'Sim' : 'Não'}</td><td>${m.jobs.length}</td></tr>`);
+  const rows = state.machines.slice(0, 10).map((m) => `<tr class="clickable" data-machine="${esc(m.id)}"><td>${machineButton(m)}</td><td>${esc(m.hostname)}</td><td>${status(machineStatus(m))}</td><td>${m.sqlBackup?.present ? 'Sim' : 'Não'}</td><td>${visibleMachineJobs(m).length}</td></tr>`);
   dashboardContainer.innerHTML = table(['Máquina', 'Host', 'Agente', 'SQLBackup', 'Jobs'], rows, { compact: true, empty: 'Nenhuma máquina cadastrada. Use Matricular máquina para começar.' });
   const failuresContainer = $('#failures');
   const failures = state.machines.filter((m) => m.lastExecution?.status === 'failed').map((m) => `<tr class="clickable" data-machine="${esc(m.id)}"><td>${machineButton(m)}</td><td>${status('failed')}</td><td>${esc(m.lastExecution?.summary || 'Sem resumo')}</td></tr>`);
@@ -514,6 +515,10 @@ const canRunMachineJob = (machine) => can('jobs:execute') && machine.agent?.stat
 const JOB_CAPABILITY_PERMISSION = { jobCreate: 'jobs:create', jobUpdate: 'jobs:update', jobDelete: 'jobs:delete' };
 const canManageMachineJob = (machine, cap) => can(JOB_CAPABILITY_PERMISSION[cap]) && machine.agent?.status === 'online' && machine.agent.capabilities?.[cap] === true;
 
+const isRestoreJob = (job) => String(job?.jobType || '').trim().toLowerCase() === 'restore';
+const isJobAvailable = (job) => !isRestoreJob(job) && String(job?.jobType || '').trim().toLowerCase() === 'backup' && job?.metadata?.selectable !== false;
+const visibleMachineJobs = (machine) => (machine?.jobs || []).filter((job) => !isRestoreJob(job));
+
 const machineColumns = [
   { key: 'organizationId', label: 'Organização', value: machineOrg },
   { key: 'clientId', label: 'Cliente', value: (machine) => clientName(machine.clientId) },
@@ -523,7 +528,7 @@ const machineColumns = [
   { key: 'lastSeen', label: 'Último contato', value: (machine) => machine.agent?.lastSeenAt },
   { key: 'version', label: 'Versão', value: (machine) => machine.agent?.version },
   { key: 'sql', label: 'SQLBackup', value: (machine) => (machine.sqlBackup?.present ? (machine.sqlBackup.appVersion || 'Detectado') : 'Não detectado') },
-  { key: 'jobs', label: 'Jobs', value: (machine) => machine.jobs.length },
+  { key: 'jobs', label: 'Jobs', value: (machine) => visibleMachineJobs(machine).length },
   { key: 'execution', label: 'Último backup', value: (machine) => machine.lastExecution?.startedAt },
 ];
 
@@ -540,7 +545,7 @@ function renderMachines() {
   ], machineColumns, state.machineOrder);
   $('#machineCount').textContent = `${number.format(machines.length)} de ${number.format(state.machines.length)} máquinas`;
   const container = $('#machinesTable');
-  const rows = machines.map((m) => `<tr class="clickable" data-machine="${esc(m.id)}"><td>${esc(machineOrg(m))}</td><td>${esc(clientName(m.clientId))}</td><td>${machineButton(m)}</td><td>${esc(m.hostname || '')}</td><td>${status(machineStatus(m))}</td><td>${esc(formatDate(m.agent?.lastSeenAt))}</td><td>${esc(m.agent?.version || '')}</td><td>${m.sqlBackup?.present ? esc(m.sqlBackup.appVersion || 'Detectado') : 'Não detectado'}</td><td>${m.jobs.length}</td><td>${m.lastExecution ? status(m.lastExecution.status) : '-'}</td><td>${rowActions('machine', m.id, allowManage) || '—'}</td></tr>`);
+  const rows = machines.map((m) => `<tr class="clickable" data-machine="${esc(m.id)}"><td>${esc(machineOrg(m))}</td><td>${esc(clientName(m.clientId))}</td><td>${machineButton(m)}</td><td>${esc(m.hostname || '')}</td><td>${status(machineStatus(m))}</td><td>${esc(formatDate(m.agent?.lastSeenAt))}</td><td>${esc(m.agent?.version || '')}</td><td>${m.sqlBackup?.present ? esc(m.sqlBackup.appVersion || 'Detectado') : 'Não detectado'}</td><td>${visibleMachineJobs(m).length}</td><td>${m.lastExecution ? status(m.lastExecution.status) : '-'}</td><td>${rowActions('machine', m.id, allowManage) || '—'}</td></tr>`);
   container.innerHTML = table([...machineColumns, 'Ações'], rows, { sort: state.machineOrder, empty: filter ? 'Nenhuma máquina corresponde à busca.' : 'Nenhuma máquina cadastrada.' });
   bindSort(container, state.machineOrder, renderMachines);
   bindMachineRows(container);
@@ -596,23 +601,28 @@ function updateEnrollmentClients() {
 }
 
 function renderMachineJobs(machine) {
-  if (!machine.jobs.length) return '<div class="empty">Nenhum job inventariado.</div>';
+  const jobs = visibleMachineJobs(machine);
+  if (!jobs.length) return '<div class="empty">Nenhum job inventariado.</div>';
   const runnable = canRunMachineJob(machine);
   const canUpdate = canManageMachineJob(machine, 'jobUpdate');
   const canDelete = canManageMachineJob(machine, 'jobDelete');
-  return machine.jobs.map((j) => `<div class="job">
-    <div class="job-main">
-      <div class="job-title-row"><strong>${esc(j.name)}</strong><span class="job-badge">${esc(j.jobType || 'Backup')}</span><span class="job-badge">${j.isScheduled ? 'Agendado' : 'Manual'}</span></div>
-      <div class="muted">${j.lastNativeRunAt ? `Última execução: ${esc(formatDate(j.lastNativeRunAt))}` : 'Sem execução nativa registrada'} · ${esc(j.source || '')}</div>
-    </div>
-    <div class="job-actions">
-      <select id="type-${esc(j.id)}" data-job-select="${esc(j.id)}" aria-label="Tipo de backup para ${esc(j.name)}"><option>Default</option><option>Full</option><option>FullCopy</option><option>Diff</option><option>TranLog</option><option>TranLogCopy</option></select>
-      <button type="button" class="primary small run-job" data-job="${esc(j.id)}" data-job-name="${esc(j.name)}" ${runnable ? '' : 'disabled'}>Executar</button>
-      <button type="button" class="ghost small logs-job" data-logs-job="${esc(j.id)}" ${can('jobs:read') ? '' : 'disabled'}>Logs</button>
-      <button type="button" class="ghost small edit-job" data-edit-job="${esc(j.id)}" ${canUpdate ? '' : 'disabled'}>Editar</button>
-      <button type="button" class="ghost small danger-text delete-job" data-delete-job="${esc(j.id)}" ${canDelete ? '' : 'disabled'}>Excluir</button>
-    </div>
-  </div>`).join('');
+  return jobs.map((j) => {
+    const available = isJobAvailable(j);
+    const reason = esc(j.metadata?.unavailableReason || 'Somente jobs do tipo Backup podem ser alterados ou executados.');
+    return `<div class="job">
+      <div class="job-main">
+        <div class="job-title-row"><strong>${esc(j.name)}</strong><span class="job-badge ${available ? '' : 'warn'}"${available ? '' : ` title="${reason}"`}>${available ? esc(j.jobType || 'Backup') : 'Indisponível'}</span><span class="job-badge">${j.isScheduled ? 'Agendado' : 'Manual'}</span></div>
+        <div class="muted">${j.lastNativeRunAt ? `Última execução: ${esc(formatDate(j.lastNativeRunAt))}` : 'Sem execução nativa registrada'} · ${esc(j.source || '')}</div>
+      </div>
+      <div class="job-actions">
+        <select id="type-${esc(j.id)}" data-job-select="${esc(j.id)}" aria-label="Tipo de backup para ${esc(j.name)}" ${available ? '' : 'disabled'}><option>Default</option><option>Full</option><option>FullCopy</option><option>Diff</option><option>TranLog</option><option>TranLogCopy</option></select>
+        <button type="button" class="primary small run-job" data-job="${esc(j.id)}" data-job-name="${esc(j.name)}" ${(runnable && available) ? '' : 'disabled'}>Executar</button>
+        <button type="button" class="ghost small logs-job" data-logs-job="${esc(j.id)}" ${can('jobs:read') ? '' : 'disabled'}>Logs</button>
+        <button type="button" class="ghost small edit-job" data-edit-job="${esc(j.id)}" ${(canUpdate && available) ? '' : 'disabled'}>Editar</button>
+        <button type="button" class="ghost small danger-text delete-job" data-delete-job="${esc(j.id)}" ${(canDelete && available) ? '' : 'disabled'}>Excluir</button>
+      </div>
+    </div>`;
+  }).join('');
 }
 
 function bindMachineJobButtons(machine) {
@@ -904,6 +914,28 @@ async function openJobLogs(machineId,jobId){
   }
 }
 
+function normalizeDbArray(value) {
+  if (Array.isArray(value)) return value.map((item) => String(item ?? '').trim()).filter(Boolean);
+  if (typeof value === 'string') return value.split(/[\r\n,]+/).map((item) => item.trim()).filter(Boolean);
+  return [];
+}
+
+function normalizeNativeCompressionValue(value) {
+  if (value === true) return 'Compress';
+  if (value === false) return 'DoNotCompress';
+  const str = String(value || 'Default').trim();
+  return ['Default', 'Compress', 'DoNotCompress'].includes(str) ? str : 'Default';
+}
+
+function normalizeDbTimeoutValue(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return Math.max(0, Math.round(value));
+  const raw = String(value ?? '').trim();
+  if (/^\d+$/.test(raw)) return Math.max(0, Number(raw));
+  const m = /^(\d{1,2}):(\d{2}):(\d{2})$/.exec(raw);
+  if (m) return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
+  return 0;
+}
+
 function defaultJobTemplate(){
   const now=new Date();
   now.setHours(23,0,0,0);
@@ -911,8 +943,8 @@ function defaultJobTemplate(){
     version:1,jobType:'backup',name:'',localStorageMethod:'BackupAllAndSend',outputFileNameFormat:'DateAndTime',
     backupToSubFolders:false,publishWebLog:false,
     connection:{$t:'local-sql',server:'.\\SQLEXPRESS',timeout:30,encrypt:false,trustServerCertificate:true,name:'',userName:'',password:'',integratedSecurity:true},
-    backup:{$t:'mssql',enableCheckSum:false,verifyAfterBackup:false,copyOnly:false,brokenChainBehavior:'Ignore',nativeBackupCompression:false,ignoreOfflineDatabases:true,allNonSystemDatabases:true,databases:'',excludeDatabases:'',dbTimeout:'00:10:00'},
-    destinations:[{$t:'folder',name:'',path:'C:\\Backups',ord:1,userName:'',password:''}],
+    backup:{$t:'mssql',enableCheckSum:false,verifyAfterBackup:false,copyOnly:false,brokenChainBehavior:'Warning',nativeBackupCompression:'Default',ignoreOfflineDatabases:true,allNonSystemDatabases:false,databases:[],excludeDatabases:[],dbTimeout:0},
+    destinations:[],
     schedule:{enabled:false,startAt:now.toISOString().slice(0,19),runMissedBackup:true,weekdays:['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'],full:{enabled:true,scheduleType:'Direct',intervalMinutes:1440},differential:{enabled:false,scheduleType:'Direct',intervalMinutes:0},transactionLog:{enabled:false,scheduleType:'Direct',intervalMinutes:0},incremental:{enabled:false,scheduleType:'Direct',intervalMinutes:0}},
     compression:{compressionEnabled:true,level:'Normal',method:'MZip',engine:'EInternal',priority:'Normal',encryptionMethod:'Compatible',encryptionEnabled:false},
     folderBackup:{enabled:false,folders:[],includeMasks:[],excludeMasks:[],backupTypes:[1,2,3,5]},
@@ -925,6 +957,15 @@ function defaultJobTemplate(){
   };
 }
 
+async function fetchMachineJobEnvironment(machine, { signal } = {}) {
+  if (!machine?.agent || machine.agent.status !== 'online' || machine.agent.capabilities?.jobEnvironment !== true) {
+    return null;
+  }
+  const queued = await command(`/api/v1/machines/${encodeURIComponent(machine.id)}/jobs/environment`, {}, null, 'POST');
+  const completed = await waitForCommand(queued.commandId, { signal, timeoutMs: 45000 });
+  return completed.result?.environment || null;
+}
+
 async function openJobEditor(machineId,jobId=null){
   const machine=state.machines.find(x=>x.id===machineId);
   if(!machine)return;
@@ -935,23 +976,83 @@ async function openJobEditor(machineId,jobId=null){
   $('#modalCard').classList.add('wide');
   $('#modalBody').innerHTML=`<div class="modal-nav"><button type="button" id="backToMachine" class="ghost small">← Voltar para ${esc(machine.displayName)}</button></div>
     <h2 id="modalTitle" tabindex="-1">${isEdit?`Editar job: ${esc(job.name)}`:'Novo job de backup'}</h2>
-    <div id="jobEditorHost"><div class="loading-box">${isEdit?'Carregando configuração atual do job no agente...':'Preparando formulário...'}</div></div>`;
+    <div id="jobEditorHost"><div class="loading-box">${isEdit?'Carregando configuração atual e ambiente do agente...':'Descobrindo instâncias SQL Server, bancos e presets do cliente...'}</div></div>`;
   $('#backToMachine').onclick=()=>openMachine(machineId);
 
   let cfg=defaultJobTemplate();
+  let env=null;
   if(isEdit){
     try{
-      const queued=await command(`/api/v1/jobs/${encodeURIComponent(jobId)}/config-fetch`,{});
-      const completed=await waitForCommand(queued.commandId,{signal});
+      const [configCmd, envData] = await Promise.all([
+        (async()=>{
+          const queued=await command(`/api/v1/jobs/${encodeURIComponent(jobId)}/config-fetch`,{});
+          return waitForCommand(queued.commandId,{signal});
+        })(),
+        fetchMachineJobEnvironment(machine,{signal}).catch(()=>null),
+      ]);
       if(signal.aborted)return;
-      if(completed.result?.config)cfg={...cfg,...completed.result.config};
+      env=envData;
+      if(configCmd.result?.config){
+        const raw=configCmd.result.config;
+        cfg={
+          ...cfg,
+          ...raw,
+          connection:{...cfg.connection,...(raw.connection||{})},
+          backup:{...cfg.backup,...(raw.backup||{})},
+          compression:{...cfg.compression,...(raw.compression||{})},
+          folderBackup:{...cfg.folderBackup,...(raw.folderBackup||{})},
+          schedule:{...cfg.schedule,...(raw.schedule||{})},
+        };
+      }
     }catch(error){
       if(!signal.aborted)$('#jobEditorHost').innerHTML=`<div class="error">${esc(error.message)}</div>`;
       return;
     }
+  }else{
+    try{
+      env=await fetchMachineJobEnvironment(machine,{signal});
+    }catch{
+      env=null;
+    }
+    if(signal.aborted)return;
+    const defs=env?.defaults;
+    if(defs){
+      cfg={
+        ...cfg,
+        localStorageMethod:defs.localStorageMethod||cfg.localStorageMethod,
+        outputFileNameFormat:defs.outputFileNameFormat||cfg.outputFileNameFormat,
+        backupToSubFolders:defs.backupToSubFolders??cfg.backupToSubFolders,
+        publishWebLog:defs.publishWebLog??cfg.publishWebLog,
+        tempFolder:defs.tempFolder??cfg.tempFolder,
+        connection:defs.connection?{...cfg.connection,...defs.connection}:cfg.connection,
+        backup:defs.backup?{...cfg.backup,...defs.backup,databases:[],excludeDatabases:[],allNonSystemDatabases:false}:cfg.backup,
+        compression:defs.compression?{...cfg.compression,...defs.compression}:cfg.compression,
+        folderBackup:defs.folderBackup?{...cfg.folderBackup,...defs.folderBackup}:cfg.folderBackup,
+        scripts:Array.isArray(defs.scripts)&&defs.scripts.length?defs.scripts:cfg.scripts,
+        schedule:{...cfg.schedule,...(defs.schedule||{}),enabled:false},
+        destinations:Array.isArray(defs.destinations)?defs.destinations.map((d,i)=>({...d,ord:d.ord??i})):[],
+      };
+    }else if(Array.isArray(env?.sqlInstances)&&env.sqlInstances.length){
+      const preferred=env.sqlInstances.find(inst=>inst.status==='Running')||env.sqlInstances[0];
+      if(preferred?.serverName)cfg.connection={...cfg.connection,server:preferred.serverName,integratedSecurity:true};
+    }
   }
 
-  const dests=Array.isArray(cfg.destinations)&&cfg.destinations.length?cfg.destinations.map((d,i)=>({...d,ord:d.ord||i+1})):[];
+  const sqlInstances=Array.isArray(env?.sqlInstances)?env.sqlInstances:[];
+  const destinationPresets=(env?.destinationPresets&&typeof env.destinationPresets==='object')?env.destinationPresets:{};
+  let discoveredDbs=Array.isArray(env?.initialDatabases?.databases)?env.initialDatabases.databases:[];
+  let lastConnTest=env?.initialDatabases||null;
+  let dbFilter='';
+
+  function applyDestinationPreset(type,ord){
+    const preset=destinationPresets[type];
+    if(preset&&typeof preset==='object'){
+      return {...preset,$t:type,ord,password:'',accessKey:'',secretKey:'',accountKey:'',applicationKey:'',sshPrivateKey:''};
+    }
+    return {$t:type,name:type==='folder'?'C:\\Backups':'',path:type==='folder'?'C:\\Backups':'/',ord,userName:'',password:''};
+  }
+
+  const dests=Array.isArray(cfg.destinations)&&cfg.destinations.length?cfg.destinations.map((d,i)=>({...d,ord:d.ord??i})):[];
   const scripts=Array.isArray(cfg.scripts)?cfg.scripts:defaultJobTemplate().scripts;
   const findScript=(phase,type)=>scripts.find(s=>s.phase===phase&&s.scriptType===type)||{phase,scriptType:type,text:'',stopOnFailed:true,timeout:'00:15:00'};
   const conn=cfg.connection||{};
@@ -959,6 +1060,11 @@ async function openJobEditor(machineId,jobId=null){
   const sched=cfg.schedule||{};
   const comp=cfg.compression||{};
   const fb=cfg.folderBackup||{};
+  const initialDbsList=normalizeDbArray(bkp.databases);
+  const selectedDbSet=new Set(initialDbsList);
+  const initialExcludeList=normalizeDbArray(bkp.excludeDatabases);
+  const nativeCompVal=normalizeNativeCompressionValue(bkp.nativeBackupCompression);
+  const dbTimeoutVal=normalizeDbTimeoutValue(bkp.dbTimeout);
   let activeTab='geral';
 
   const weekdaysMeta=[['Sunday','Dom'],['Monday','Seg'],['Tuesday','Ter'],['Wednesday','Qua'],['Thursday','Qui'],['Friday','Sex'],['Saturday','Sáb']];
@@ -968,6 +1074,7 @@ async function openJobEditor(machineId,jobId=null){
     const t=d.$t||'folder';
     const hint=(flag,label='Credencial configurada no agente — deixe em branco para manter')=>flag?`<span class="secret-hint">${esc(label)}</span>`:'';
     const ph=(flag)=>flag?'Deixe em branco para manter':'';
+    const presetTag=d.sourceJobName?`<span class="secret-hint">Pré-preenchido do job "${esc(d.sourceJobName)}"</span>`:'';
     let fields='';
     if(t==='folder'){
       fields=`<label>Caminho da pasta<input data-dest-idx="${idx}" data-dest-key="path" value="${esc(d.path||d.name||'')}" placeholder="C:\\Backups" required></label>
@@ -975,7 +1082,7 @@ async function openJobEditor(machineId,jobId=null){
         <label>Senha de rede (opcional)<input type="password" data-dest-idx="${idx}" data-dest-key="password" value="" placeholder="${ph(d.hasPassword)}">${hint(d.hasPassword)}</label></div>`;
     }else if(t==='ftp'){
       fields=`<div class="form-grid three">
-          <label>Host<input data-dest-idx="${idx}" data-dest-key="hostName" value="${esc(d.hostName||'')}" placeholder="ftp.exemplo.com" required></label>
+          <label>Host<input data-dest-idx="${idx}" data-dest-key="hostName" value="${esc(d.hostName||d.host||'')}" placeholder="ftp.exemplo.com" required></label>
           <label>Porta<input type="number" data-dest-idx="${idx}" data-dest-key="port" value="${esc(d.port??21)}"></label>
           <label>Protocolo<select data-dest-idx="${idx}" data-dest-key="protocol">${['Ftp','Sftp','Ftps'].map(p=>`<option value="${p}" ${d.protocol===p?'selected':''}>${p}</option>`).join('')}</select></label>
         </div>
@@ -1011,7 +1118,7 @@ async function openJobEditor(machineId,jobId=null){
     }
     return `<div class="dest-card" data-dest-card="${idx}">
       <div class="dest-head">
-        <strong>Destino #${idx+1}</strong>
+        <div><strong>Destino #${idx+1}</strong>${presetTag?`<div>${presetTag}</div>`:''}</div>
         <div class="inline-actions">
           <select data-dest-type="${idx}" aria-label="Tipo do destino ${idx+1}">${Object.entries(destLabels).map(([k,lbl])=>`<option value="${k}" ${t===k?'selected':''}>${esc(lbl)}</option>`).join('')}</select>
           <button type="button" class="small ghost danger-text" data-remove-dest="${idx}">Remover</button>
@@ -1028,7 +1135,7 @@ async function openJobEditor(machineId,jobId=null){
     listEl.querySelectorAll('[data-dest-type]').forEach(sel=>{
       sel.onchange=()=>{
         const idx=Number(sel.dataset.destType);
-        dests[idx]={...dests[idx],$t:sel.value,ord:idx+1};
+        dests[idx]=applyDestinationPreset(sel.value,idx);
         renderDestList();
       };
     });
@@ -1038,6 +1145,10 @@ async function openJobEditor(machineId,jobId=null){
         const k=inp.dataset.destKey;
         dests[idx][k]=inp.type==='number'?(Number(inp.value)||0):inp.value;
         if(k==='path'&&dests[idx].$t==='folder'&&!dests[idx].name)dests[idx].name=inp.value;
+        if(['password','accessKey','secretKey','accountKey','applicationKey','sshPrivateKey'].includes(k)&&inp.value){
+          delete dests[idx].inheritSecretsFromJobId;
+          delete dests[idx].inheritSecretsFromDestOrd;
+        }
       };
     });
     listEl.querySelectorAll('[data-remove-dest]').forEach(btn=>{
@@ -1058,8 +1169,27 @@ async function openJobEditor(machineId,jobId=null){
   const connTypes=[['local-sql','SQL Server (Local)'],['remote-sql','SQL Server (Remoto)'],['mysql','MySQL'],['postgresql','PostgreSQL'],['local-postgresql','PostgreSQL (Local)'],['azure-sql','Azure SQL'],['amazon-rds','Amazon RDS']];
   const startAtVal=String(sched.startAt||'').slice(0,16)||new Date().toISOString().slice(0,16);
   const selectedDays=new Set(Array.isArray(sched.weekdays)?sched.weekdays:['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday']);
+  const canTestConn=can('jobs:read')&&machine.agent?.status==='online'&&machine.agent?.capabilities?.jobTestConnection===true;
+  const connHintLabel=conn.hasPassword
+    ?(conn.sourceJobName?`Senha herdada do job "${conn.sourceJobName}" no agente — deixe em branco para manter`:'Senha configurada no agente — deixe em branco para manter')
+    :'';
+  const prefillBanner=(!isEdit&&env?.templateJobName)
+    ?`<div class="info-banner">Configurações pré-preenchidas a partir do job <strong>${esc(env.templateJobName)}</strong>. O agendamento foi mantido desligado por padrão.</div>`
+    :'';
+  const instancesHtml=sqlInstances.length
+    ?`<div>
+        <label>Instâncias SQL Server detectadas na máquina
+          <select id="sqlInstanceSelect">
+            <option value="">Personalizado...</option>
+            ${sqlInstances.map(inst=>`<option value="${esc(inst.serverName)}" ${(conn.server||'')===inst.serverName?'selected':''}>${esc(inst.serverName)} (${esc(inst.status||'Unknown')})</option>`).join('')}
+          </select>
+        </label>
+        <div class="instance-bar spaced-top">${sqlInstances.map(inst=>`<button type="button" class="chip-btn ${(conn.server||'')===inst.serverName?'active':''}" data-pick-instance="${esc(inst.serverName)}">${esc(inst.serverName)} · ${esc(inst.status||'?')}</button>`).join('')}</div>
+      </div>`
+    :'';
 
   $('#jobEditorHost').innerHTML=`
+    ${prefillBanner}
     <div class="section-tabs" role="tablist">${tabs.map(([id,lbl])=>`<button type="button" role="tab" class="tab-btn ${id===activeTab?'active':''}" data-tab="${id}">${esc(lbl)}</button>`).join('')}</div>
     <form id="jobEditorForm">
       <div class="tab-panel" data-panel="geral">
@@ -1076,10 +1206,15 @@ async function openJobEditor(machineId,jobId=null){
       </div>
 
       <div class="tab-panel hidden" data-panel="conexao">
+        ${instancesHtml}
         <div class="form-grid">
           <label>Tipo de SGBD<select id="connTypeSelect" name="connType">${connTypes.map(([v,lbl])=>`<option value="${v}" ${(conn.$t||'local-sql')===v?'selected':''}>${esc(lbl)}</option>`).join('')}</select></label>
-          <label>Servidor / Instância<input name="connServer" value="${esc(conn.server||'.\\SQLEXPRESS')}" placeholder=".\\SQLEXPRESS" required></label>
+          <div class="inline-test-row">
+            <label>Servidor / Instância<input id="connServerInput" name="connServer" value="${esc(conn.server||'.\\SQLEXPRESS')}" placeholder=".\\SQLEXPRESS" required></label>
+            <button type="button" id="testConnBtn" class="ghost small" ${canTestConn?'':'disabled'}>Testar conexão e listar bancos</button>
+          </div>
         </div>
+        <div id="connTestStatus"></div>
         <div class="form-grid three">
           <label>Porta (MySQL/PostgreSQL)<input type="number" name="connPort" value="${esc(conn.port??'')}" placeholder="3306 / 5432"></label>
           <label>Timeout conexão (seg)<input type="number" name="connTimeout" value="${esc(conn.timeout??30)}" min="5" max="3600"></label>
@@ -1087,7 +1222,7 @@ async function openJobEditor(machineId,jobId=null){
         </div>
         <div class="form-grid">
           <label>Usuário<input name="connUserName" value="${esc(conn.userName||'')}"></label>
-          <label>Senha<input type="password" name="connPassword" value="" placeholder="${conn.hasPassword?'Deixe em branco para manter a senha atual':''}">${conn.hasPassword?'<span class="secret-hint">Senha configurada no agente — deixe em branco para manter</span>':''}</label>
+          <label>Senha<input type="password" name="connPassword" value="" placeholder="${conn.hasPassword?'Deixe em branco para manter a senha atual':''}">${connHintLabel?`<span class="secret-hint">${esc(connHintLabel)}</span>`:''}</label>
         </div>
         <div class="form-grid">
           <label class="check-row"><input type="checkbox" class="check-inline" name="connEncrypt" ${conn.encrypt?'checked':''}> Criptografar conexão (Encrypt)</label>
@@ -1096,18 +1231,20 @@ async function openJobEditor(machineId,jobId=null){
       </div>
 
       <div class="tab-panel hidden" data-panel="bancos">
-        <label class="check-row"><input type="checkbox" class="check-inline" name="allNonSystemDatabases" ${bkp.allNonSystemDatabases!==false?'checked':''}> Todos os bancos não-sistema</label>
+        <label class="check-row"><input type="checkbox" class="check-inline" name="allNonSystemDatabases" ${bkp.allNonSystemDatabases?'checked':''}> Todos os bancos não-sistema</label>
+        <div id="dbPickerHost"></div>
         <div class="form-grid">
-          <label>Bancos incluídos (separados por vírgula ou linha)<textarea name="databases" placeholder="db_cliente1, db_cliente2">${esc(bkp.databases||'')}</textarea></label>
-          <label>Bancos excluídos (separados por vírgula ou linha)<textarea name="excludeDatabases" placeholder="temp_db">${esc(bkp.excludeDatabases||'')}</textarea></label>
+          <label>Bancos incluídos (separados por vírgula ou linha)<textarea id="databasesTextarea" name="databases" placeholder="betaexpress">${esc(initialDbsList.join(', '))}</textarea></label>
+          <label>Bancos excluídos (separados por vírgula ou linha)<textarea name="excludeDatabases" placeholder="temp_db">${esc(initialExcludeList.join(', '))}</textarea></label>
         </div>
         <div class="form-grid three">
           <label class="check-row"><input type="checkbox" class="check-inline" name="enableCheckSum" ${bkp.enableCheckSum?'checked':''}> CHECKSUM</label>
           <label class="check-row"><input type="checkbox" class="check-inline" name="verifyAfterBackup" ${bkp.verifyAfterBackup?'checked':''}> Verificar após backup</label>
           <label class="check-row"><input type="checkbox" class="check-inline" name="copyOnly" ${bkp.copyOnly?'checked':''}> Copy-Only</label>
-          <label class="check-row"><input type="checkbox" class="check-inline" name="nativeBackupCompression" ${bkp.nativeBackupCompression?'checked':''}> Compressão nativa SQL</label>
+          <label>Compressão nativa SQL<select name="nativeBackupCompression">${[['Default','Padrão do servidor'],['Compress','Comprimir'],['DoNotCompress','Não comprimir']].map(([v,lbl])=>`<option value="${v}" ${nativeCompVal===v?'selected':''}>${lbl}</option>`).join('')}</select></label>
+          <label>Cadeia quebrada<select name="brokenChainBehavior">${[['Warning','Avisar (Warning)'],['Ignore','Ignorar (Ignore)'],['Error','Falhar (Error)']].map(([v,lbl])=>`<option value="${v}" ${(bkp.brokenChainBehavior||'Warning')===v?'selected':''}>${lbl}</option>`).join('')}</select></label>
           <label class="check-row"><input type="checkbox" class="check-inline" name="ignoreOfflineDatabases" ${bkp.ignoreOfflineDatabases!==false?'checked':''}> Ignorar bancos offline</label>
-          <label>Timeout DB<input name="dbTimeout" value="${esc(bkp.dbTimeout||'00:10:00')}"></label>
+          <label>Timeout DB (seg)<input type="number" name="dbTimeout" value="${esc(dbTimeoutVal)}" min="0" max="86400"></label>
         </div>
       </div>
 
@@ -1183,8 +1320,146 @@ async function openJobEditor(machineId,jobId=null){
       </div>
     </form>`;
 
+  function renderConnTestStatus(){
+    const el=$('#connTestStatus');
+    if(!el)return;
+    if(!lastConnTest){el.innerHTML='';return;}
+    if(lastConnTest.ok){
+      const ver=lastConnTest.productVersion?`SQL Server ${lastConnTest.productVersion}`:'SQL Server';
+      const note=lastConnTest.note?` — ${lastConnTest.note}`:'';
+      el.innerHTML=`<div class="info-banner ok">Conectado em <strong>${esc(lastConnTest.serverName||lastConnTest.server)}</strong> (${esc(ver)}, ${lastConnTest.latencyMs} ms) — ${number.format((lastConnTest.databases||[]).length)} banco(s) listado(s)${esc(note)}.</div>`;
+    }else if(lastConnTest.error){
+      el.innerHTML=`<div class="info-banner err">${esc(lastConnTest.error)}</div>`;
+    }else{
+      el.innerHTML='';
+    }
+  }
+
+  function syncDatabasesTextarea(){
+    const ta=$('#databasesTextarea');
+    if(ta)ta.value=[...selectedDbSet].join(', ');
+  }
+
+  function renderDbPicker(){
+    const host=$('#dbPickerHost');
+    if(!host)return;
+    if(!discoveredDbs.length){
+      host.innerHTML='<div class="empty">Use "Testar conexão e listar bancos" na aba Conexão ou informe os nomes manualmente abaixo.</div>';
+      return;
+    }
+    const q=searchText(dbFilter);
+    const filtered=discoveredDbs.filter(db=>!q||searchText(db.name).includes(q));
+    host.innerHTML=`<div class="db-picker">
+      <div class="db-toolbar">
+        <input type="search" id="dbFilterInput" value="${esc(dbFilter)}" placeholder="Filtrar bancos encontrados (${discoveredDbs.length})...">
+        <div class="inline-actions">
+          <button type="button" id="dbSelectNonSystem" class="ghost small">Marcar não-sistema</button>
+          <button type="button" id="dbClearSelected" class="ghost small">Limpar seleção</button>
+        </div>
+      </div>
+      <div class="db-list">
+        ${filtered.map(db=>{
+          const checked=selectedDbSet.has(db.name);
+          const tag=db.isSystem?'Sistema':(db.state&&db.state!=='ONLINE'?db.state:'');
+          return `<label class="db-item"><span class="db-item-main"><input type="checkbox" class="check-inline" data-db-name="${esc(db.name)}" ${checked?'checked':''}><span class="db-item-name" title="${esc(db.name)}">${esc(db.name)}</span></span>${tag?`<span class="db-tag">${esc(tag)}</span>`:''}</label>`;
+        }).join('')}
+      </div>
+    </div>`;
+    const filterInput=$('#dbFilterInput');
+    if(filterInput){
+      filterInput.oninput=()=>{
+        const pos=filterInput.selectionStart;
+        dbFilter=filterInput.value;
+        renderDbPicker();
+        const nextInput=$('#dbFilterInput');
+        if(nextInput){nextInput.focus();if(pos!==null)nextInput.setSelectionRange(pos,pos);}
+      };
+    }
+    $('#dbSelectNonSystem')?.addEventListener('click',()=>{
+      discoveredDbs.filter(d=>!d.isSystem).forEach(d=>selectedDbSet.add(d.name));
+      syncDatabasesTextarea();
+      renderDbPicker();
+    });
+    $('#dbClearSelected')?.addEventListener('click',()=>{
+      selectedDbSet.clear();
+      syncDatabasesTextarea();
+      renderDbPicker();
+    });
+    host.querySelectorAll('[data-db-name]').forEach(cb=>{
+      cb.onchange=()=>{
+        const name=cb.dataset.dbName;
+        if(cb.checked)selectedDbSet.add(name);else selectedDbSet.delete(name);
+        syncDatabasesTextarea();
+      };
+    });
+  }
+
+  function syncInstanceControls(val){
+    const input=$('#connServerInput');
+    if(input&&input.value!==val)input.value=val;
+    const sel=$('#sqlInstanceSelect');
+    if(sel)sel.value=[...sel.options].some(o=>o.value===val)?val:'';
+    $$('[data-pick-instance]').forEach(btn=>btn.classList.toggle('active',btn.dataset.pickInstance===val));
+  }
+
+  $('#sqlInstanceSelect')?.addEventListener('change',(e)=>{if(e.target.value)syncInstanceControls(e.target.value);});
+  $$('[data-pick-instance]').forEach(btn=>{btn.onclick=()=>syncInstanceControls(btn.dataset.pickInstance);});
+  $('#connServerInput')?.addEventListener('input',(e)=>syncInstanceControls(e.target.value));
+  $('#databasesTextarea')?.addEventListener('input',(e)=>{
+    selectedDbSet.clear();
+    normalizeDbArray(e.target.value).forEach(name=>selectedDbSet.add(name));
+    renderDbPicker();
+  });
+
+  $('#testConnBtn')?.addEventListener('click',async()=>{
+    const btn=$('#testConnBtn');
+    const form=$('#jobEditorForm');
+    if(!btn||!form||btn.disabled)return;
+    const fd=new FormData(form);
+    const connPayload={
+      $t:String(fd.get('connType')||'local-sql'),
+      server:String(fd.get('connServer')||'').trim(),
+      integratedSecurity:Boolean(fd.get('integratedSecurity')),
+      encrypt:Boolean(fd.get('connEncrypt')),
+      trustServerCertificate:Boolean(fd.get('connTrustCert')),
+      userName:String(fd.get('connUserName')||'').trim(),
+    };
+    const portNum=Number(fd.get('connPort'));
+    if(portNum>0)connPayload.port=portNum;
+    const pwd=String(fd.get('connPassword')||'');
+    if(pwd){connPayload.password=pwd;}
+    else if(conn.inheritSecretsFromJobId){connPayload.inheritSecretsFromJobId=Number(conn.inheritSecretsFromJobId);}
+
+    btn.disabled=true;
+    $('#connTestStatus').innerHTML='<div class="info-banner">Testando conexão no agente e consultando bancos...</div>';
+    try{
+      const queued=await command(`/api/v1/machines/${encodeURIComponent(machine.id)}/jobs/test-connection`,{connection:connPayload});
+      const completed=await waitForCommand(queued.commandId,{signal,timeoutMs:45000});
+      if(signal.aborted)return;
+      lastConnTest=completed.result||null;
+      if(lastConnTest?.ok&&Array.isArray(lastConnTest.databases)){
+        discoveredDbs=lastConnTest.databases;
+        renderDbPicker();
+      }
+      renderConnTestStatus();
+    }catch(error){
+      if(!signal.aborted){
+        lastConnTest={ok:false,error:error.message,databases:[]};
+        renderConnTestStatus();
+      }
+    }finally{
+      if(!signal.aborted&&btn.isConnected)btn.disabled=false;
+    }
+  });
+
+  renderConnTestStatus();
+  renderDbPicker();
   renderDestList();
-  $('#addDestBtn').onclick=()=>{dests.push({$t:'folder',name:'',path:'',ord:dests.length+1,userName:'',password:''});renderDestList();};
+  $('#addDestBtn').onclick=()=>{
+    const preferredType=destinationPresets.folder?'folder':(Object.keys(destinationPresets)[0]||'folder');
+    dests.push(applyDestinationPreset(preferredType,dests.length));
+    renderDestList();
+  };
   $('#cancelJobBtn').onclick=()=>openMachine(machineId);
   $$('#jobEditorHost [data-tab]').forEach(btn=>{
     btn.onclick=()=>{
@@ -1207,6 +1482,7 @@ async function openJobEditor(machineId,jobId=null){
     const nextConn={
       $t:connType,
       server:String(fd.get('connServer')||'').trim(),
+      name:String(fd.get('connServer')||'').trim(),
       timeout:Number(fd.get('connTimeout'))||30,
       encrypt:Boolean(fd.get('connEncrypt')),
       trustServerCertificate:Boolean(fd.get('connTrustCert')),
@@ -1216,36 +1492,55 @@ async function openJobEditor(machineId,jobId=null){
     const connPort=Number(fd.get('connPort'));
     if(connPort>0&&(connType==='mysql'||connType.includes('postgresql')))nextConn.port=connPort;
     const newConnPwd=String(fd.get('connPassword')||'');
-    if(newConnPwd)nextConn.password=newConnPwd;
+    if(newConnPwd){nextConn.password=newConnPwd;}
+    else if(conn.inheritSecretsFromJobId){nextConn.inheritSecretsFromJobId=Number(conn.inheritSecretsFromJobId);}
 
     const nextBackup={
       ...(cfg.backup||{}),
       $t:backupDisc,
       allNonSystemDatabases:Boolean(fd.get('allNonSystemDatabases')),
-      databases:normList(fd.get('databases')).join(','),
-      excludeDatabases:normList(fd.get('excludeDatabases')).join(','),
+      databases:normList(fd.get('databases')),
+      excludeDatabases:normList(fd.get('excludeDatabases')),
       enableCheckSum:Boolean(fd.get('enableCheckSum')),
       verifyAfterBackup:Boolean(fd.get('verifyAfterBackup')),
       copyOnly:Boolean(fd.get('copyOnly')),
-      nativeBackupCompression:Boolean(fd.get('nativeBackupCompression')),
+      brokenChainBehavior:String(fd.get('brokenChainBehavior')||'Warning'),
+      nativeBackupCompression:String(fd.get('nativeBackupCompression')||'Default'),
       ignoreOfflineDatabases:Boolean(fd.get('ignoreOfflineDatabases')),
-      dbTimeout:String(fd.get('dbTimeout')||'00:10:00').trim()||'00:10:00',
+      dbTimeout:Math.max(0,Number(fd.get('dbTimeout'))||0),
     };
+    delete nextBackup.hasArchivePassword;
     const newArchPwd=String(fd.get('archivePassword')||'');
-    if(newArchPwd)nextBackup.archivePassword=newArchPwd;
+    if(newArchPwd){
+      nextBackup.archivePassword=newArchPwd;
+      delete nextBackup.inheritSecretsFromJobId;
+    }
 
     const cleanDests=dests.map((d,i)=>{
-      const out={...d,ord:i+1};
-      for(const k of ['hasPassword','hasAccessKey','hasSecretKey','hasAccountKey','hasApplicationKey','hasSshPrivateKey']){delete out[k];}
+      const out={...d,ord:i};
+      for(const k of ['hasPassword','hasAccessKey','hasSecretKey','hasAccountKey','hasApplicationKey','hasSshPrivateKey','sourceJobName']){delete out[k];}
       for(const sk of ['password','accessKey','secretKey','accountKey','applicationKey','sshPrivateKey']){
         if(!out[sk])delete out[sk];
       }
       return out;
     });
 
+    const nextComp={
+      compressionEnabled:Boolean(fd.get('compEnabled')),
+      method:String(fd.get('compMethod')||'MZip'),
+      level:String(fd.get('compLevel')||'Normal'),
+      engine:comp.engine||'EInternal',
+      priority:comp.priority||'Normal',
+      encryptionEnabled:Boolean(fd.get('encEnabled')),
+      encryptionMethod:String(fd.get('encMethod')||'Compatible'),
+    };
+    if(!newArchPwd&&comp.inheritSecretsFromJobId){
+      nextComp.inheritSecretsFromJobId=Number(comp.inheritSecretsFromJobId);
+    }
+
     const spec={
       version:1,
-      jobType:cfg.jobType||'backup',
+      jobType:'backup',
       name:String(fd.get('name')||'').trim(),
       localStorageMethod:String(fd.get('localStorageMethod')||'BackupAllAndSend'),
       outputFileNameFormat:String(fd.get('outputFileNameFormat')||'DateAndTime'),
@@ -1264,15 +1559,7 @@ async function openJobEditor(machineId,jobId=null){
         transactionLog:{enabled:Boolean(fd.get('logEnabled')),scheduleType:'Direct',intervalMinutes:Number(fd.get('logInterval'))||0},
         incremental:sched.incremental||{enabled:false,scheduleType:'Direct',intervalMinutes:0},
       },
-      compression:{
-        compressionEnabled:Boolean(fd.get('compEnabled')),
-        method:String(fd.get('compMethod')||'MZip'),
-        level:String(fd.get('compLevel')||'Normal'),
-        engine:comp.engine||'EInternal',
-        priority:comp.priority||'Normal',
-        encryptionEnabled:Boolean(fd.get('encEnabled')),
-        encryptionMethod:String(fd.get('encMethod')||'Compatible'),
-      },
+      compression:nextComp,
       folderBackup:{
         enabled:Boolean(fd.get('fbEnabled')),
         folders:String(fd.get('fbFolders')||'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean),

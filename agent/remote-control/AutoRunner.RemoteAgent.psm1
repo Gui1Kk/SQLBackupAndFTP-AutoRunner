@@ -275,6 +275,7 @@ function Get-AgentCapabilities {
         jobList = $true; jobRun = $true; jobRunBackupType = $true; inventoryRefresh = $true
         diagnostics = $true; commandCancel = $true; agentUpdate = $true
         jobConfigRead = $hasCli; jobCreate = $hasCli; jobUpdate = $hasCli; jobDelete = $hasCli; jobLogs = $hasCli
+        jobEnvironment = $hasCli; jobTestConnection = $hasCli
     }
 }
 
@@ -354,12 +355,24 @@ function Get-RemoteAgentInventory {
         $jobId = Get-AutoRunnerPropertyValue -InputObject $job -Name 'Id'
         $jobName = [string](Get-AutoRunnerPropertyValue -InputObject $job -Name 'Name' -Default '')
         if ([string]::IsNullOrWhiteSpace($jobName)) { continue }
+        $jobType = [string](Get-AutoRunnerPropertyValue -InputObject $job -Name 'Type' -Default 'Desconhecido')
+        if ($jobType -ieq 'Restore') { continue }
+        $selectable = [bool](Get-AutoRunnerPropertyValue -InputObject $job -Name 'Selectable' -Default $true)
+        $isBackup = Get-AutoRunnerPropertyValue -InputObject $job -Name 'IsBackup' -Default $null
+        if ($isBackup -eq $false) { $selectable = $false }
         $stable = if ($jobId) { [string]$jobId } else { $jobName }
+        $meta = @{
+            selectable = $selectable
+            rawType = Get-AutoRunnerPropertyValue -InputObject $job -Name 'RawType'
+        }
+        if (-not $selectable) {
+            $meta['unavailableReason'] = 'Somente jobs do tipo Backup podem ser alterados ou executados.'
+        }
         $mapped += [ordered]@{
             stableKey = $stable
             nativeJobId = $(if ($jobId) { [string]$jobId } else { $null })
             name = $jobName
-            jobType = [string](Get-AutoRunnerPropertyValue -InputObject $job -Name 'Type' -Default 'Desconhecido')
+            jobType = $jobType
             isScheduled = Get-AutoRunnerPropertyValue -InputObject $job -Name 'IsScheduled'
             scheduleState = $null
             lastNativeRunAt = Get-AutoRunnerPropertyValue -InputObject $job -Name 'LastRunAt'
@@ -367,10 +380,7 @@ function Get-RemoteAgentInventory {
             confidence = Convert-AgentConfidence (Get-AutoRunnerPropertyValue -InputObject $job -Name 'Confidence' -Default '')
             databases = @()
             destinations = @()
-            metadata = @{
-                selectable = Get-AutoRunnerPropertyValue -InputObject $job -Name 'Selectable' -Default $true
-                rawType = Get-AutoRunnerPropertyValue -InputObject $job -Name 'RawType'
-            }
+            metadata = $meta
         }
     }
 
@@ -914,6 +924,11 @@ function Start-AgentJobExecution($Command, $Running) {
     if ($matchedJob.Count -eq 0) {
         throw (New-AgentCommandException "Job '$jobName' não encontrado no inventário local." 'JOB_NOT_FOUND')
     }
+    $matchedMeta = Get-AutoRunnerPropertyValue -InputObject $matchedJob[0] -Name 'metadata' -Default $null
+    $isSelectable = [bool](Get-AutoRunnerPropertyValue -InputObject $matchedMeta -Name 'selectable' -Default $true)
+    if (([string]$matchedJob[0].jobType -ieq 'Restore') -or (-not $isSelectable)) {
+        throw (New-AgentCommandException 'Jobs do tipo Restore ou não-Backup são indisponíveis para execução.' 'JOB_UNAVAILABLE')
+    }
     $canonicalJobName = [string]$matchedJob[0].name
     if (-not (Test-AgentJobNameValid $canonicalJobName)) {
         throw (New-AgentCommandException 'Nome do job descoberto contém caracteres inválidos.' 'INVALID_JOB_NAME')
@@ -1108,6 +1123,19 @@ function Resolve-AgentSqlBakInstall {
         throw (New-AgentCommandException ('Execução recusada: caminho da CLI inseguro (' + ($issues -join '; ') + ').') 'CLI_SECURITY_ERROR')
     }
     throw (New-AgentCommandException 'SqlBak.Job.Cli.exe não encontrado.' 'CLI_NOT_FOUND')
+}
+
+function Test-AgentNativeJobAvailable($Install, [int]$NativeJobId) {
+    $discovery = Get-SqlBakJobs -InstallInfo $Install
+    foreach ($job in @($discovery.Jobs)) {
+        $jid = 0
+        if ([int]::TryParse([string]$job.Id, [ref]$jid) -and $jid -eq $NativeJobId) {
+            if (([string]$job.Type -ieq 'Restore') -or ($job.IsBackup -eq $false) -or ($job.Selectable -eq $false)) {
+                throw (New-AgentCommandException 'Jobs do tipo Restore ou não-Backup são indisponíveis para alteração.' 'JOB_UNAVAILABLE')
+            }
+            return
+        }
+    }
 }
 
 function Resolve-AgentNativeJobId($Install, $Payload) {
@@ -1724,12 +1752,46 @@ function Process-AgentCommand($Socket, $Message, $Running, $BackgroundTasks) {
                 Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.accepted' @{ commandId = $commandId } $commandId)
                 $install = Resolve-AgentSqlBakInstall
                 $nativeJobId = Resolve-AgentNativeJobId $install $cmd.payload
+                Test-AgentNativeJobAvailable $install $nativeJobId
                 $cfg = Get-SqlBakJobConfigExport -CliPath ([string]$install.CliPath) -JobId $nativeJobId
                 $done = [ordered]@{
                     commandId = $commandId; status = 'succeeded'; success = $true
                     result = @{ jobId = $cmd.jobId; nativeJobId = $nativeJobId; config = $cfg }
                 }
                 Save-CachedAgentCommand -CommandId $commandId -Type 'getJobConfig' -CompletedPayload $done -PendingDelivery $true
+                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.completed' $done $commandId)
+                Set-CachedAgentCommandDelivered -CommandId $commandId
+            }
+            'command.getJobEnvironment' {
+                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.accepted' @{ commandId = $commandId } $commandId)
+                $install = Resolve-AgentSqlBakInstall
+                $envData = Get-SqlBakJobEnvironment -InstallDir ([string]$install.InstallDir) -CliPath ([string]$install.CliPath)
+                $done = [ordered]@{
+                    commandId = $commandId; status = 'succeeded'; success = $true
+                    result = @{ environment = $envData }
+                }
+                $envPreview = New-AgentEnvelope 'command.completed' $done $commandId
+                $byteLen = [Text.Encoding]::UTF8.GetByteCount(($envPreview | ConvertTo-Json -Depth 16 -Compress))
+                if ($byteLen -gt ($script:MaxMessageBytes - 16384) -and $done.result.environment.initialDatabases -and $done.result.environment.initialDatabases.databases) {
+                    $done.result.environment.initialDatabases.databases = @($done.result.environment.initialDatabases.databases | Select-Object -First 200)
+                }
+                Save-CachedAgentCommand -CommandId $commandId -Type 'getJobEnvironment' -CompletedPayload $done -PendingDelivery $true
+                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.completed' $done $commandId)
+                Set-CachedAgentCommandDelivered -CommandId $commandId
+            }
+            'command.testJobConnection' {
+                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.accepted' @{ commandId = $commandId } $commandId)
+                $install = Resolve-AgentSqlBakInstall
+                $connSpec = Get-AutoRunnerPropertyValue -InputObject $cmd.payload -Name 'connection' -Default $cmd.payload
+                if ($null -eq $connSpec) {
+                    throw (New-AgentCommandException 'Configuração de conexão ausente.' 'INVALID_ARGS')
+                }
+                $testResult = Test-SqlBakDatabaseConnection -CliPath ([string]$install.CliPath) -Connection $connSpec -ConnectTimeoutSeconds 8
+                $done = [ordered]@{
+                    commandId = $commandId; status = 'succeeded'; success = $true
+                    result = $testResult
+                }
+                Save-CachedAgentCommand -CommandId $commandId -Type 'testJobConnection' -CompletedPayload $done -PendingDelivery $true
                 Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.completed' $done $commandId)
                 Set-CachedAgentCommandDelivered -CommandId $commandId
             }
@@ -1752,6 +1814,7 @@ function Process-AgentCommand($Socket, $Message, $Running, $BackgroundTasks) {
                 Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.accepted' @{ commandId = $commandId } $commandId)
                 $install = Resolve-AgentSqlBakInstall
                 $nativeJobId = Resolve-AgentNativeJobId $install $cmd.payload
+                Test-AgentNativeJobAvailable $install $nativeJobId
                 $spec = Get-AutoRunnerPropertyValue -InputObject $cmd.payload -Name 'spec' -Default $cmd.payload
                 if ($null -eq $spec) { throw 'Especificação do job ausente.' }
                 $saved = Save-SqlBakJobConfig -CliPath ([string]$install.CliPath) -Config $spec -ExistingJobId $nativeJobId
@@ -1768,6 +1831,7 @@ function Process-AgentCommand($Socket, $Message, $Running, $BackgroundTasks) {
                 Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.accepted' @{ commandId = $commandId } $commandId)
                 $install = Resolve-AgentSqlBakInstall
                 $nativeJobId = Resolve-AgentNativeJobId $install $cmd.payload
+                Test-AgentNativeJobAvailable $install $nativeJobId
                 $removed = Remove-SqlBakJob -CliPath ([string]$install.CliPath) -JobId $nativeJobId
                 try { Send-AgentEnvelope $Socket (New-AgentEnvelope 'inventory.snapshot' (Get-RemoteAgentInventory) $commandId) } catch {}
                 $done = [ordered]@{

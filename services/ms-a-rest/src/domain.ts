@@ -76,8 +76,129 @@ function sanitizeCommandResult(value, depth = 0) {
   return out;
 }
 
+function normalizeDatabaseList(value) {
+  if (value === undefined || value === null) return undefined;
+  let items;
+  if (Array.isArray(value)) {
+    items = value.map((item) => String(item ?? '').trim()).filter(Boolean);
+  } else if (typeof value === 'string') {
+    items = value.split(/[\r\n,]+/).map((item) => item.trim()).filter(Boolean);
+  } else {
+    throw new DomainError('INVALID_JOB_SPEC', 'Lista de bancos inválida.', 400);
+  }
+  if (items.length > 200) {
+    throw new DomainError('INVALID_JOB_SPEC', 'Lista de bancos excede o limite de 200 itens.', 400);
+  }
+  return Array.from(new Set(items));
+}
+
+function normalizeDbTimeout(value) {
+  if (value === undefined || value === null || value === '') return undefined;
+  if (typeof value === 'number') {
+    if (!Number.isInteger(value) || value < 0 || value > 86400) {
+      throw new DomainError('INVALID_JOB_SPEC', 'dbTimeout inválido (0 a 86400 segundos).', 400);
+    }
+    return value;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const n = Number(trimmed);
+      if (n < 0 || n > 86400) throw new DomainError('INVALID_JOB_SPEC', 'dbTimeout fora do intervalo permitido.', 400);
+      return n;
+    }
+    const m = /^(\d{1,2}):(\d{2}):(\d{2})$/.exec(trimmed);
+    if (m) {
+      const total = Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
+      if (total <= 86400) return total;
+    }
+  }
+  throw new DomainError('INVALID_JOB_SPEC', 'dbTimeout deve ser um número inteiro de segundos ou HH:MM:SS.', 400);
+}
+
+function normalizeNativeCompression(value) {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === 'boolean') return value ? 'Compress' : 'DoNotCompress';
+  const raw = String(value).trim();
+  if (['Default', 'Compress', 'DoNotCompress'].includes(raw)) return raw;
+  throw new DomainError('INVALID_JOB_SPEC', 'nativeBackupCompression inválido.', 400);
+}
+
+function assertOptionalInheritRef(obj, label) {
+  if (!isPlainObject(obj)) return;
+  if (obj.inheritSecretsFromJobId !== undefined && obj.inheritSecretsFromJobId !== null) {
+    const jid = Number(obj.inheritSecretsFromJobId);
+    if (!Number.isInteger(jid) || jid <= 0 || jid > 1_000_000) {
+      throw new DomainError('INVALID_JOB_SPEC', `${label}.inheritSecretsFromJobId inválido.`, 400);
+    }
+  }
+  if (obj.inheritSecretsFromDestOrd !== undefined && obj.inheritSecretsFromDestOrd !== null) {
+    const ord = Number(obj.inheritSecretsFromDestOrd);
+    if (!Number.isInteger(ord) || ord < 0 || ord > 100) {
+      throw new DomainError('INVALID_JOB_SPEC', `${label}.inheritSecretsFromDestOrd inválido.`, 400);
+    }
+  }
+}
+
+export function assertJobAvailable(job) {
+  const jobType = String(job?.job_type || '').trim().toLowerCase();
+  const selectable = job?.metadata?.selectable;
+  if (jobType === 'restore' || selectable === false) {
+    throw new DomainError('JOB_UNAVAILABLE', 'Jobs do tipo Restore ou não-Backup são indisponíveis para execução e alteração.', 409);
+  }
+}
+
+export function validateTestConnectionPayload(rawBody) {
+  if (!isPlainObject(rawBody)) {
+    throw new DomainError('INVALID_CONNECTION_SPEC', 'Payload de teste de conexão inválido.', 400);
+  }
+  const conn = isPlainObject(rawBody.connection) ? rawBody.connection : rawBody;
+  const server = String(conn.server || '').trim();
+  if (!server || server.length > 255) {
+    throw new DomainError('INVALID_CONNECTION_SPEC', 'Informe o servidor ou instância SQL Server (1 a 255 caracteres).', 400);
+  }
+  if (conn.inheritSecretsFromJobId !== undefined && conn.inheritSecretsFromJobId !== null) {
+    const jid = Number(conn.inheritSecretsFromJobId);
+    if (!Number.isInteger(jid) || jid <= 0 || jid > 1_000_000) {
+      throw new DomainError('INVALID_CONNECTION_SPEC', 'inheritSecretsFromJobId inválido.', 400);
+    }
+  }
+  const normalized: Record<string, unknown> = {
+    $t: String(conn.$t || 'local-sql').trim().slice(0, 64) || 'local-sql',
+    server,
+    integratedSecurity: conn.integratedSecurity !== false,
+    encrypt: Boolean(conn.encrypt),
+    trustServerCertificate: conn.trustServerCertificate !== false,
+    userName: conn.userName !== undefined && conn.userName !== null ? String(conn.userName).trim().slice(0, 200) : '',
+  };
+  if (conn.port !== undefined && conn.port !== null && conn.port !== '') {
+    const port = Number(conn.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new DomainError('INVALID_CONNECTION_SPEC', 'Porta inválida.', 400);
+    }
+    normalized.port = port;
+  }
+  if (conn.timeout !== undefined && conn.timeout !== null && conn.timeout !== '') {
+    const timeout = Number(conn.timeout);
+    if (!Number.isInteger(timeout) || timeout < 3 || timeout > 3600) {
+      throw new DomainError('INVALID_CONNECTION_SPEC', 'Timeout inválido.', 400);
+    }
+    normalized.timeout = timeout;
+  }
+  if (typeof conn.password === 'string' && conn.password.length > 0) {
+    normalized.password = conn.password.slice(0, 1024);
+  }
+  if (conn.inheritSecretsFromJobId !== undefined && conn.inheritSecretsFromJobId !== null) {
+    normalized.inheritSecretsFromJobId = Number(conn.inheritSecretsFromJobId);
+  }
+  return normalized;
+}
+
 export function validateJobSpec(rawSpec, { requireName = true, fallbackName = null } = {}) {
   if (!isPlainObject(rawSpec)) throw new DomainError('INVALID_JOB_SPEC', 'Especificação do job deve ser um objeto JSON.', 400);
+  if (rawSpec.jobType !== undefined && String(rawSpec.jobType).trim().toLowerCase() === 'restore') {
+    throw new DomainError('INVALID_JOB_SPEC', 'Jobs do tipo Restore não podem ser criados ou alterados.', 400);
+  }
   const name = String((rawSpec.name ?? fallbackName) || '').trim();
   if (requireName && (!name || name.length > 200)) {
     throw new DomainError('INVALID_JOB_SPEC', 'Informe o nome do job (1 a 200 caracteres).', 400);
@@ -100,7 +221,31 @@ export function validateJobSpec(rawSpec, { requireName = true, fallbackName = nu
       }
     }
   }
-  return { ...rawSpec, ...(name ? { name } : {}) };
+  assertOptionalInheritRef(rawSpec.connection, 'connection');
+  assertOptionalInheritRef(rawSpec.compression, 'compression');
+  assertOptionalInheritRef(rawSpec.backup, 'backup');
+  if (Array.isArray(rawSpec.destinations)) {
+    rawSpec.destinations.forEach((dest, idx) => assertOptionalInheritRef(dest, `destinations[${idx}]`));
+  }
+
+  let normalizedBackup = rawSpec.backup;
+  if (isPlainObject(rawSpec.backup)) {
+    normalizedBackup = { ...rawSpec.backup };
+    const databases = normalizeDatabaseList(rawSpec.backup.databases);
+    if (databases !== undefined) normalizedBackup.databases = databases;
+    const excludeDatabases = normalizeDatabaseList(rawSpec.backup.excludeDatabases);
+    if (excludeDatabases !== undefined) normalizedBackup.excludeDatabases = excludeDatabases;
+    const dbTimeout = normalizeDbTimeout(rawSpec.backup.dbTimeout);
+    if (dbTimeout !== undefined) normalizedBackup.dbTimeout = dbTimeout;
+    const nativeComp = normalizeNativeCompression(rawSpec.backup.nativeBackupCompression);
+    if (nativeComp !== undefined) normalizedBackup.nativeBackupCompression = nativeComp;
+  }
+
+  return {
+    ...rawSpec,
+    ...(normalizedBackup !== undefined ? { backup: normalizedBackup } : {}),
+    ...(name ? { name } : {}),
+  };
 }
 
 export async function organizationById(id) { return one(`select * from ar_organizations where id=$1`, [id]); }
@@ -335,7 +480,7 @@ export function commandView(row) {
 }
 
 export async function listClients(orgId=null) {
-  return many(`select c.*,count(distinct m.id)::int machines_total,count(distinct j.id) filter(where j.active)::int jobs_total,
+  return many(`select c.*,count(distinct m.id)::int machines_total,count(distinct j.id) filter(where j.active and lower(coalesce(j.job_type,'')) <> 'restore')::int jobs_total,
     count(distinct a.id) filter(where a.status='online')::int agents_online from ar_clients c
     left join ar_machines m on m.client_id=c.id left join ar_agents a on a.machine_id=m.id left join ar_jobs j on j.machine_id=m.id
     where ($1::uuid is null or c.organization_id=$1) group by c.id order by c.name`,[orgId]);

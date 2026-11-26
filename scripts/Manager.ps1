@@ -1657,6 +1657,7 @@ public static class NativeUi {
             }
 
             foreach($job in @($discovery.Jobs)) {
+                if([string]$job.Type -ieq 'Restore'){continue}
                 $selected=$false;$backupType='Default'
                 if($existingNames.ContainsKey([string]$job.Name)){$selected=$true;if($existingNames[[string]$job.Name].BackupType){$backupType=[string]$existingNames[[string]$job.Name].BackupType}}
                 [void](Add-AutoRunnerJobGridRow -Job $job -Selected $selected -BackupType $backupType)

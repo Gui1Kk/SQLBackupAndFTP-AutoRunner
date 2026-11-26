@@ -38,6 +38,7 @@ const { id, normalizeSlug } = await import('../services/shared/src/ids.ts');
 const {
   PROTOCOL_VERSION,
   AGENT_MESSAGE_TYPES,
+  COMMAND_TYPES,
   SERVER_MESSAGE_TYPES,
   envelope,
   validateEnvelope,
@@ -409,10 +410,29 @@ test('Download: latest Windows release resolver validates assets, caches with ET
 });
 
 test('Jobs: validateJobSpec enforces name, object sections and list limits', async () => {
-  const { validateJobSpec } = await import('../services/ms-a-rest/src/domain.ts');
+  const { validateJobSpec, assertJobAvailable, validateTestConnectionPayload } = await import('../services/ms-a-rest/src/domain.ts');
   const bad = (spec, opts) => assert.throws(() => validateJobSpec(spec, opts), { code: 'INVALID_JOB_SPEC', status: 400 });
   assert.deepEqual(validateJobSpec({ name: '  Diário  ', destinations: [{ type: 'ftp' }] }), { name: 'Diário', destinations: [{ type: 'ftp' }] });
   assert.equal(validateJobSpec({ schedule: { daily: true } }, { requireName: false, fallbackName: 'Atual' }).name, 'Atual');
+  const normalized = validateJobSpec({
+    name: 'Novo Backup',
+    connection: { $t: 'local-sql', server: '.\\ALPHASOFTWARE', inheritSecretsFromJobId: 1 },
+    backup: {
+      databases: 'betaexpress, db2',
+      excludeDatabases: ['temp_db'],
+      dbTimeout: '00:10:00',
+      nativeBackupCompression: true,
+    },
+    destinations: [{ $t: 'ftp', inheritSecretsFromJobId: 1, inheritSecretsFromDestOrd: 0 }],
+  });
+  assert.deepEqual(normalized.backup.databases, ['betaexpress', 'db2']);
+  assert.deepEqual(normalized.backup.excludeDatabases, ['temp_db']);
+  assert.equal(normalized.backup.dbTimeout, 600);
+  assert.equal(normalized.backup.nativeBackupCompression, 'Compress');
+  assert.equal(validateJobSpec({ name: 'J', backup: { nativeBackupCompression: 'Default', dbTimeout: 0 } }).backup.nativeBackupCompression, 'Default');
+  bad({ name: 'RestoreX', jobType: 'restore' });
+  bad({ name: 'J', backup: { nativeBackupCompression: 'InvalidEnum' } });
+  bad({ name: 'J', connection: { inheritSecretsFromJobId: 0 } });
   bad([]);
   bad({});
   bad({ name: 'x'.repeat(201) });
@@ -421,4 +441,19 @@ test('Jobs: validateJobSpec enforces name, object sections and list limits', asy
   bad({ name: 'J', destinations: Array.from({ length: 26 }, () => ({})) });
   bad({ name: 'J', scripts: ['rm -rf'] });
   bad({ name: '' }, { requireName: false, fallbackName: 'Atual' });
+
+  assert.doesNotThrow(() => assertJobAvailable({ job_type: 'Backup', metadata: { selectable: true } }));
+  assert.throws(() => assertJobAvailable({ job_type: 'Restore', metadata: { selectable: false } }), { code: 'JOB_UNAVAILABLE', status: 409 });
+  assert.throws(() => assertJobAvailable({ job_type: 'Maintenance', metadata: { selectable: false } }), { code: 'JOB_UNAVAILABLE', status: 409 });
+
+  const testConn = validateTestConnectionPayload({ connection: { server: '.\\ALPHASOFTWARE', integratedSecurity: false, userName: 'sa', inheritSecretsFromJobId: 1 } });
+  assert.equal(testConn.server, '.\\ALPHASOFTWARE');
+  assert.equal(testConn.integratedSecurity, false);
+  assert.equal(testConn.inheritSecretsFromJobId, 1);
+  assert.throws(() => validateTestConnectionPayload({ connection: { server: '' } }), { code: 'INVALID_CONNECTION_SPEC', status: 400 });
+
+  assert.equal(COMMAND_TYPES.has('getJobEnvironment'), true);
+  assert.equal(COMMAND_TYPES.has('testJobConnection'), true);
+  assert.equal(SERVER_MESSAGE_TYPES.has('command.getJobEnvironment'), true);
+  assert.equal(SERVER_MESSAGE_TYPES.has('command.testJobConnection'), true);
 });

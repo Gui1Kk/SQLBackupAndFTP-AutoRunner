@@ -19,6 +19,7 @@ import { registerManagementRoutes } from './management.ts';
 import { resolveLatestWindowsRelease } from './releases.ts';
 import {
   organizationById, clientById, machineById, agentById, jobById, requireCapability, validateJobSpec,
+  assertJobAvailable, validateTestConnectionPayload,
   createOrganization, createClient, createMachine, createEnrollment, enrollAgent,
   createCommand, commandView, listClients
 } from './domain.ts';
@@ -352,7 +353,34 @@ export async function registerRoutes(app) {
     const orgScope = await resolveOrganizationScope(p, null);
     const row = await machineById(req.params.machineId, orgScope);
     if (!row) throw new DomainError('MACHINE_NOT_FOUND', 'Máquina não encontrada.', 404);
-    return { items: await many(`select * from ar_jobs where machine_id=$1 and active=true order by name`, [row.id]) };
+    return { items: await many(`select * from ar_jobs where machine_id=$1 and active=true and lower(coalesce(job_type,'')) <> 'restore' order by name`, [row.id]) };
+  });
+
+  app.post('/api/v1/machines/:machineId/jobs/environment', {
+    schema: { params: { type: 'object', required: ['machineId'], properties: { machineId: UUID } }, body: emptyOrNoBody },
+  }, async (req, reply) => {
+    const { p, agent } = await jobCommandContext(req, 'jobs:read', 'jobEnvironment', { machineId: req.params.machineId });
+    const result = await createCommand({ agent, type: 'getJobEnvironment', payload: {}, idempotencyKey: idempotency(req), principal: p, request: req });
+    return accepted(reply, result.row, result.existing);
+  });
+
+  app.post('/api/v1/machines/:machineId/jobs/test-connection', {
+    schema: {
+      params: { type: 'object', required: ['machineId'], properties: { machineId: UUID } },
+      body: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          connection: { type: 'object' },
+          server: { type: 'string', maxLength: 255 },
+        },
+      },
+    },
+  }, async (req, reply) => {
+    const { p, agent } = await jobCommandContext(req, 'jobs:read', 'jobTestConnection', { machineId: req.params.machineId });
+    const connection = validateTestConnectionPayload(req.body);
+    const result = await createCommand({ agent, type: 'testJobConnection', payload: { connection }, idempotencyKey: idempotency(req), principal: p, request: req });
+    return accepted(reply, result.row, result.existing);
   });
 
   app.get('/api/v1/machines/:machineId/executions', {
@@ -540,6 +568,7 @@ export async function registerRoutes(app) {
     const orgScope = await resolveOrganizationScope(p, null);
     const job = await jobById(req.params.jobId, orgScope);
     if (!job) throw new DomainError('JOB_NOT_FOUND', 'Job não encontrado.', 404);
+    assertJobAvailable(job);
     const agent = await one(
       `select a.*,c.organization_id,c.status client_status,o.status organization_status
        from ar_agents a join ar_machines m on m.id=a.machine_id join ar_clients c on c.id=m.client_id join ar_organizations o on o.id=c.organization_id
@@ -570,6 +599,7 @@ export async function registerRoutes(app) {
     if (jobId) {
       job = await jobById(jobId, orgScope);
       if (!job) throw new DomainError('JOB_NOT_FOUND', 'Job não encontrado.', 404);
+      if (cap !== 'jobLogs') assertJobAvailable(job);
       machineId = job.machine_id;
     }
     const machine = await machineById(machineId, orgScope);

@@ -94,6 +94,8 @@ function commandType(type: string) {
       updateJob: 'command.updateJob',
       deleteJob: 'command.deleteJob',
       getJobLogs: 'command.getJobLogs',
+      getJobEnvironment: 'command.getJobEnvironment',
+      testJobConnection: 'command.testJobConnection',
     } as Record<string, string>)[type] || null
   );
 }
