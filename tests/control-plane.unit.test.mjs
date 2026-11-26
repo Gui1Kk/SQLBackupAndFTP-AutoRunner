@@ -254,7 +254,7 @@ test('Config & Contracts: frozen config defaults, tsconfig typecheck and GraphQL
   assert.ok(schemaText.includes('events(') && resolversText.includes('events:'), 'Subscription events must align');
 
   const msbServerText = fs.readFileSync(path.join(ROOT, 'services/ms-b-query-events/src/server.ts'), 'utf8');
-  assert.ok(msbServerText.includes('operationBudgetRule(config.graphqlMaxDepth,config.graphqlMaxFields)'));
+  assert.match(msbServerText, /operationBudgetRule\(\s*config\.graphqlMaxDepth\s*,\s*config\.graphqlMaxFields\s*\)/);
   assert.ok(msbServerText.includes('NoSchemaIntrospectionCustomRule'));
 
   let graphqlPkg = null;
@@ -270,4 +270,49 @@ test('Config & Contracts: frozen config defaults, tsconfig typecheck and GraphQL
     const invalidDoc = graphqlPkg.parse('{ nonExistentRootField { id } }');
     assert.ok(graphqlPkg.validate(schema, invalidDoc).length > 0);
   }
+});
+
+test('Webhooks: postPinnedWebhook connects to the pinned address on Node 24 and caps the response body', async () => {
+  const http = await import('node:http');
+  const { postPinnedWebhook } = await import('../services/ms-b-query-events/src/webhooks.ts');
+  let seenHost = null;
+  const server = http.createServer((req, res) => {
+    seenHost = req.headers.host;
+    req.resume();
+    res.writeHead(200, { 'content-type': 'text/plain' });
+    res.end('x'.repeat(10_000));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const { port } = server.address();
+    const target = { url: new URL(`http://hooks.example.test:${port}/hook`), address: '127.0.0.1', family: 4 };
+    const response = await postPinnedWebhook(target, '{"ok":true}', { 'content-type': 'application/json' });
+    assert.equal(response.status, 200);
+    assert.equal(response.ok, true);
+    assert.equal(seenHost, `hooks.example.test:${port}`);
+    assert.ok((await response.text()).length <= 2048);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('GraphQL: operationBudgetRule rejects exponential fragment spreads and accepts normal queries', async () => {
+  const { buildSchema, parse, validate } = await import('graphql');
+  const previousVercel = process.env.VERCEL;
+  process.env.VERCEL = '1'; // import server.ts without listening or starting webhook workers
+  const { operationBudgetRule } = await import('../services/ms-b-query-events/src/server.ts');
+  if (previousVercel === undefined) delete process.env.VERCEL; else process.env.VERCEL = previousVercel;
+  const schema = buildSchema('type Node { id: ID! name: String child: Node } type Query { node: Node }');
+  const rule = operationBudgetRule(10, 250);
+
+  assert.equal(validate(schema, parse('{ node { id name child { id } } }'), [rule]).length, 0);
+
+  const fragments = ['fragment F0 on Node { id name }'];
+  for (let i = 1; i <= 12; i += 1) fragments.push(`fragment F${i} on Node { ...F${i - 1} child { ...F${i - 1} } }`);
+  const bomb = `{ node { ...F12 } } ${fragments.join(' ')}`;
+  assert.ok(bomb.length < 2048);
+  const started = Date.now();
+  const errors = validate(schema, parse(bomb), [rule]);
+  assert.ok(errors.length > 0, 'fragment bomb must be rejected');
+  assert.ok(Date.now() - started < 1000, 'budget check must stay linear in the fragment DAG');
 });
