@@ -21,6 +21,14 @@
 - **Objetivo:** criar `AGENTS.md`, `CLAUDE.md` e `.ai-memory/`.
 - **Arquivos:** os três itens acima.
 
+## 2026-11-26 — Correção de descoberta de jobs, filtro de Restore, editor inteligente + Release v3.5.1
+
+- **Objetivo:** corrigir a listagem de jobs no app local e na Central Web, filtrar/bloquear jobs de `Restore`, implementar criação/edição inteligente pela Central Web (instâncias SQL Server, teste de conexão, listagem de bancos, presets de destino, agendamento desligado por padrão e herança local de segredos) e lançar `v3.5.1` Stable (não assinado).
+- **Entregas (`PR #34`, `PR` `release/3.5.1`):**
+  - `PR #34` (`feat/job-discovery-restore-filter-and-smart-editor`, merge `f1609b1`): correção de cast `[string]$snapshot.DatabasePath`, mapeamento XML `JobInfo`/`JobType=3`, parser estruturado `-listJobs`, exclusão/bloqueio de `Restore` em toda a stack (`JOB_UNAVAILABLE`), comandos `getJobEnvironment`/`testJobConnection`, rotas REST `/jobs/environment` & `/test-connection`, OpenAPI/GraphQL, editor inteligente com `?v=central-web-4` e testes unitários.
+  - `release/3.5.1`: bump para `3.5.1`, build nativo + 10 artefatos de release (não assinados), atualização de documentação, checksums em `downloads/` e publicação da tag `v3.5.1` (`--latest`).
+- **Pendências fora deste host:** conferência da variável `APPROVED_AGENT_VERSION` no painel da Vercel (`3.5.1` ou removida) e MSI (WiX v4 ausente).
+
 ## 2026-11-26 — Hotfix GraphQL cursor + Release v3.5.0 Stable
 
 - **Objetivo:** corrigir erro de produção `CURSOR_INVALID` na Central Web e lançar `v3.5.0` Stable (não assinado) com build LLVM, QA completo local, atualização de documentação e publicação da release.

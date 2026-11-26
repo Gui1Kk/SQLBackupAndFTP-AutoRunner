@@ -1,4 +1,4 @@
-# AutoRunner Remote Agent 3.5.0
+# AutoRunner Remote Agent 3.5.1
 
 Agente outbound-only que conecta o AutoRunner instalado ao Control Plane por WSS. Não abre porta de entrada no cliente.
 
@@ -21,11 +21,11 @@ powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File 
 
 O enrollment grava a identidade em HKLM com ACL restrita a `SYSTEM` e `Administrators`, protege o segredo via DPAPI `LocalMachine`, remove o `EnrollmentRequestId` transitório após concluir e instala uma tarefa `SYSTEM` no boot. O agente anuncia inventário, mantém heartbeat, gerencia fila idempotente de entregas e executa somente comandos tipados e autorizados pelo Control Plane.
 
-## Capacidades na 3.5.0
+## Capacidades na 3.5.1
 
-- `jobList` / `inventoryRefresh`: descoberta assíncrona de instalações e jobs do SQLBackupAndFTP com validação de segurança do caminho executável.
+- `jobList` / `inventoryRefresh`: descoberta assíncrona de instalações e jobs de backup do SQLBackupAndFTP (excluindo `Restore`) com validação de segurança do caminho executável.
 - `jobRun` / `jobRunBackupType`: execução direta via `SqlBak.Job.Cli.exe` com validação contra jobs descobertos, guarda de concorrência e respeito ao mutex `Global\SQLBackupAndFTPAutoRunner-*`.
-- `jobConfigRead` / `jobCreate` / `jobUpdate` / `jobDelete`: leitura sanitizada, criação, atualização e exclusão remota de jobs via CLI oficial (`SqlBak.Job.Cli.exe` com `--export-job`, `--import-job` e `--delete-job`), com validação de caminho como `SYSTEM`, sem escrita direta em `context.db` ou `routines.db` (ADR-002).
+- `jobConfigRead` / `jobCreate` / `jobUpdate` / `jobDelete` / `jobEnvironment` / `jobTestConnection`: leitura sanitizada, descoberta local de instâncias SQL Server, teste de conexão com listagem de bancos, criação com herança local de segredos, atualização e exclusão remota de jobs via CLI oficial (`SqlBak.Job.Cli.exe` com `--export-job`, `--import-job` e `--delete-job`), com validação de caminho como `SYSTEM`, sem escrita direta em `context.db` ou `routines.db` (ADR-002).
 - `jobLogs`: consulta separada de histórico e logs nativos por job a partir de snapshots read-only do `routines.db`.
 - `diagnostics`: coleta isolada em diretório dedicado com ACL restrita e limpeza automática após envio do resumo.
 - `commandCancel`: encerramento limpo da árvore de processos do job ativo sem órfãos.
