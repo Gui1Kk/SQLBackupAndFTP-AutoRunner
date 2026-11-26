@@ -1,5 +1,9 @@
 # Histórico de versões
 
+## 3.5.1 — Stable
+
+Correção da descoberta de jobs SQLite/CLI no SQLBackupAndFTP real, exclusão e bloqueio de jobs `Restore` no aplicativo Windows e na Central Web, e criação/edição inteligente de jobs pela Central Web (descoberta de instâncias SQL Server, teste de conexão e listagem de bancos, presets por destino, herança local de segredos e agendamento desligado por padrão).
+
 ## 3.5.0 — Stable
 
 Release Stable com gestão remota de jobs do SQLBackupAndFTP pela Central Web (criar, editar, excluir e consultar logs via CLI oficial e leitura controlada sem mutação de SQLite), auto-update silencioso no boot e em intervalo aleatório de 2–6 horas pelo GitHub Releases, download dinâmico em `/download/windows`, correção de cursores PostgreSQL `timestamptz::text` no GraphQL e hardening completo de segurança, contratos e TypeScript (`PRs #20` a `#31`).

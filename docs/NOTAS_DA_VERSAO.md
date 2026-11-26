@@ -1,8 +1,18 @@
-# SQLBackupAndFTP AutoRunner 3.5.0
+# SQLBackupAndFTP AutoRunner 3.5.1
 
 ## Canal
 
-**Stable**. A 3.5.0 sucede a 3.0.3 incorporando gestão remota completa de jobs na Central Web, auto-update silencioso autônomo e o conjunto de correções e hardening dos PRs `#20` a `#31`.
+**Stable**. A 3.5.1 sucede a 3.5.0 corrigindo a descoberta real de jobs (SQLite e `--list-jobs`), filtrando e bloqueando jobs de `Restore` em toda a stack e entregando a experiência assistida de criação/edição de jobs na Central Web (`PR #34`).
+
+## Principais melhorias da 3.5.1
+
+- **Descoberta real de jobs corrigida**: corrige a conversão `PSObject -> String` em `Get-SqlBakJobsFromSqlite`, passa a ler `JobInfo` XML/`JobType=3` e interpreta a saída estruturada de `SqlBak.Job.Cli.exe -listJobs` preservando nomes exatos (incluindo espaços ao final).
+- **Exclusão e bloqueio de `Restore`**: jobs `Restore` deixam de ser listados em **Instalar automação**, no inventário do agente, no REST/GraphQL e na Central Web; outros jobs não-backup ficam marcados como `Indisponível` com bloqueio em execução e alteração (`409 JOB_UNAVAILABLE`).
+- **Editor inteligente na Central Web**: descobre instâncias SQL Server locais, oferece **Testar conexão e listar bancos** com checklist interativo, pré-preenche conexão, opções avançadas e presets de destino a partir dos jobs de backup existentes (mantendo o agendamento desligado por padrão e herdando senhas localmente no agente sem trafegá-las em claro) e alinha o schema enviado ao `--import-job` real.
+
+---
+
+# Histórico anterior — 3.5.0
 
 ## Principais novidades da 3.5.0
 

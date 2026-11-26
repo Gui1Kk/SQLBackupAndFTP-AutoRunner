@@ -6,12 +6,12 @@
   <img alt="Windows Agent" src="https://img.shields.io/badge/Agent-Windows%20x64-0078D4">
   <img alt="Control Plane" src="https://img.shields.io/badge/Control%20Plane-Docker-2496ED">
   <img alt="Node" src="https://img.shields.io/badge/Node-24%20LTS-339933">
-  <img alt="Version" src="https://img.shields.io/badge/version-3.5.0-1F6FEB">
+  <img alt="Version" src="https://img.shields.io/badge/version-3.5.1-1F6FEB">
 </p>
 
 ## Instalar no Windows
 
-Baixe o [instalador 3.5.0 para Windows x64](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/download/v3.5.0/SQLBackupAndFTP-AutoRunner-Setup-v3.5.0.exe), acesse `/download/windows` na Central (que redireciona dinamicamente para o instalador mais recente no GitHub Releases) ou consulte os pacotes e checksums na [relação de releases](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/latest).
+Baixe o [instalador 3.5.1 para Windows x64](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/download/v3.5.1/SQLBackupAndFTP-AutoRunner-Setup-v3.5.1.exe), acesse `/download/windows` na Central (que redireciona dinamicamente para o instalador mais recente no GitHub Releases) ou consulte os pacotes e checksums na [relação de releases](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/latest).
 
 1. Execute o instalador e abra o AutoRunner.
 2. Use **Instalar automação** para selecionar os jobs existentes do SQLBackupAndFTP que devem rodar na inicialização do Windows.
@@ -22,7 +22,10 @@ Baixe o [instalador 3.5.0 para Windows x64](https://github.com/Gui1Kk/SQLBackupA
 
 ## O que há na 3.5
 
-A versão **3.5.0 (Stable)** consolida a gestão remota completa de jobs e o ciclo autônomo de atualização do agente, além de uma rodada ampla de hardening em toda a stack (PRs `#20`–`#31`):
+A versão **3.5.1 (Stable)** consolida a gestão remota completa de jobs e o ciclo autônomo de atualização do agente, corrigindo a descoberta de jobs SQLite/CLI, filtrando jobs de `Restore`, adicionando criação/edição inteligente de jobs pela Central Web e incluindo toda a rodada de hardening dos PRs `#20`–`#34`:
+
+- **Descoberta corrigida + filtro de `Restore`**: corrige a leitura SQLite (`DataSource` e `JobInfo`) e o parser da CLI `-listJobs`, exclui jobs do tipo `Restore` tanto em **Instalar automação** quanto no painel web e bloqueia execuções/alterações de jobs não-backup (`JOB_UNAVAILABLE`).
+- **Criação inteligente na Central Web**: descobre instâncias SQL Server da máquina (`getJobEnvironment`), testa conexões e lista bancos (`testJobConnection`), pré-preenche conexão, destinos e opções a partir de jobs de backup existentes herdando segredos localmente no agente (sempre com o agendamento desligado por padrão) e alinha o JSON enviado ao `--import-job` real do SQLBackupAndFTP.
 
 - **Gestão remota de jobs pela Central Web**: além de acompanhar status e disparar jobs existentes, a Central passa a permitir **criar, editar e excluir jobs** e consultar **logs nativos por job** (via snapshots read-only do `routines.db` e CLI oficial `SqlBak.Job.Cli.exe` com `--export-job`, `--import-job` e `--delete-job`), preservando a regra invariante de zero escrita direta nos bancos internos do SQLBackupAndFTP.
 - **Auto-update silencioso a cada 2–6 horas**: o aplicativo Windows e o agente verificam automaticamente o GitHub Releases na inicialização e em intervalos criptograficamente aleatórios entre **2 e 6 horas** (`RNGCryptoServiceProvider`), validam a release e os checksums de `SHA256SUMS.txt` e aplicam atualizações sem intervenção do usuário.
@@ -59,12 +62,12 @@ REST   GraphQL   WSS
 
 PostgreSQL é a fonte de verdade de comandos, inventário, auditoria e outbox. A entrega ao agente é assíncrona e tolera reconexão.
 
-## Artefatos 3.5.0
+## Artefatos 3.5.1
 
-- `SQLBackupAndFTP-AutoRunner-Setup-v3.5.0.exe` para instalação, atualização e reparo no Windows x64.
-- `SQLBackupAndFTP-AutoRunner-v3.5.0-Portable.zip` para uso portátil.
-- `SQLBackupAndFTP-AutoRunner-v3.5.0-Source.zip` com o código-fonte empacotado (incluindo `deploy/docker` e `deploy/windows` para deploy independente com Docker).
-- `SQLBackupAndFTP-AutoRunner-v3.5.0-ControlPlane.zip` com o pacote pronto de deploy do Control Plane e da Central Web.
+- `SQLBackupAndFTP-AutoRunner-Setup-v3.5.1.exe` para instalação, atualização e reparo no Windows x64.
+- `SQLBackupAndFTP-AutoRunner-v3.5.1-Portable.zip` para uso portátil.
+- `SQLBackupAndFTP-AutoRunner-v3.5.1-Source.zip` com o código-fonte empacotado (incluindo `deploy/docker` e `deploy/windows` para deploy independente com Docker).
+- `SQLBackupAndFTP-AutoRunner-v3.5.1-ControlPlane.zip` com o pacote pronto de deploy do Control Plane e da Central Web.
 - `RELEASE-MANIFEST.json`, `SHA256SUMS.txt` e arquivos `*.sha256.txt` para conferir a integridade dos binários antes de executá-los.
 
 ## Control Plane

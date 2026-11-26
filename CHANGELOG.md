@@ -1,5 +1,28 @@
 # Changelog
 
+## 3.5.1
+
+Correção da descoberta real de jobs, exclusão/bloqueio de jobs `Restore` e experiência assistida de criação/edição de jobs pela Central Web:
+
+### Windows / Instalador
+- Corrigida falha de cast `PSObject` -> `String` em `Get-SqlBakJobsFromSqlite` (`modules/AutoRunner.Core.psm1`), adicionada leitura de `JobInfo` XML e mapeamento de `RawType = 3` para `Restore`.
+- Corrigido o parser de `Get-SqlBakJobsFromCli` para interpretar linhas estruturadas `Job-Id`/`Job-Type`/`Job-Name`/`Job-Status` antes do filtro de cabeçalho, preservando espaços exatos nos nomes dos jobs e mantendo fallback de baixa confiança para saídas não estruturadas.
+- Filtrados jobs `Restore` na tela **Instalar automação** (`scripts/Manager.ps1`), mantendo o bloqueio defensivo para qualquer outro job não-backup (`IsBackup -eq $false`).
+- Adicionadas as funções `Get-LocalSqlServerInstances`, `Test-SqlBakDatabaseConnection` e `Get-SqlBakJobEnvironment` em `modules/AutoRunner.Core.psm1`, com herança local de segredos em `Save-SqlBakJobConfig`/`ConvertTo-SqlBakImportDocument`, arrays de bancos (`databases`/`excludeDatabases`), `dbTimeout` inteiro e enum `nativeBackupCompression`.
+
+### Remote Agent
+- Anunciadas as capacidades `jobEnvironment` e `jobTestConnection` em `Get-AgentCapabilities`.
+- Excluídos jobs `Restore` de `Get-RemoteAgentInventory`, marcando outros não-backup com `metadata.selectable = false` e guardando `executeJob`, `updateJob`, `deleteJob` e `getJobConfig` contra `JOB_UNAVAILABLE`.
+- Adicionados os comandos `command.getJobEnvironment` e `command.testJobConnection` com cache durável e redaction estrita de credenciais.
+
+### Control Plane (REST, GraphQL e Contratos)
+- Adicionados `getJobEnvironment` / `testJobConnection` ao protocolo e gateway WSS (`services/shared/src/agent-protocol.ts`, `services/ms-c-realtime/src/agent-gateway.ts`) e os endpoints `POST /api/v1/machines/:machineId/jobs/environment` e `/test-connection` em `services/ms-a-rest/src/routes.ts` com `contracts/openapi.yaml` e `contracts/schema.graphql` (`Job.metadata`) atualizados.
+- Adicionado `assertJobAvailable` (`409 JOB_UNAVAILABLE`), filtro `<> 'restore'` em REST/GraphQL, validação `validateTestConnectionPayload` e normalização de `databases`/`dbTimeout`/`nativeBackupCompression` em `validateJobSpec`.
+
+### Central Web
+- Filtragem de jobs `Restore` e badge `Indisponível` com ações desabilitadas para jobs não-backup.
+- Criação/edição inteligente de jobs (`apps/central-web/app.js`, `app.css`): seletor de instâncias SQL Server da máquina, botão **Testar conexão e listar bancos**, seletor interativo de bancos por checkbox, presets de destino por tipo (`folder`, `ftp`, nuvem) e pré-preenchimento a partir de jobs de backup existentes mantendo o agendamento desligado por padrão; cache-bust atualizado para `?v=central-web-4`.
+
 ## 3.5.0
 
 Release **Stable** com gestão remota de jobs do SQLBackupAndFTP pela Central, auto-update silencioso autônomo e hardening completo de segurança, escalabilidade e QA:
