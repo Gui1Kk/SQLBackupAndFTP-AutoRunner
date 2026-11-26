@@ -2,6 +2,7 @@ import { pool, tx } from './db.ts';
 import pg from 'pg';
 import { config } from './config.ts';
 import { id } from './ids.ts';
+import { log } from './logger.ts';
 import { redactObject } from './redaction.ts';
 
 export async function appendEvent(client, { organizationId = null, type, aggregateType = null, aggregateId = null, payload = {}, eventId = id() }) {
@@ -31,7 +32,14 @@ export async function listen(channel, onNotification, onDisconnect = null) {
     await client.end().catch(()=>{});
     throw error;
   }
-  const handler = (msg) => { if (msg.channel === channel) onNotification(msg.payload).catch?.(() => {}); };
+  const handler = (msg) => {
+    if (msg.channel !== channel) return;
+    Promise.resolve()
+      .then(() => onNotification(msg.payload))
+      .catch((error) => {
+        log('warn', 'pg_notification_handler_failed', { channel, error: error?.message || String(error) });
+      });
+  };
   client.on('notification', handler);
   let ending;
   const disconnected = () => {

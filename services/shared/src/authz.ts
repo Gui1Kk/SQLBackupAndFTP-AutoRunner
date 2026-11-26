@@ -6,9 +6,15 @@ import { DomainError } from './problem.ts';
 
 function headerValue(headers, name) {
   if (!headers) return null;
-  if (typeof headers.get === 'function') return headers.get(name) || headers.get(name.toLowerCase()) || null;
+  if (typeof headers.get === 'function') return headers.get(name) ?? headers.get(name.toLowerCase()) ?? null;
   const value = headers[name.toLowerCase()] ?? headers[name] ?? null;
   return Array.isArray(value) ? value[0] : value;
+}
+
+function hasHeader(headers, name) {
+  if (!headers) return false;
+  if (typeof headers.has === 'function') return headers.has(name) || headers.has(name.toLowerCase());
+  return Object.prototype.hasOwnProperty.call(headers, name.toLowerCase()) || Object.prototype.hasOwnProperty.call(headers, name);
 }
 
 function betterAuthHeaders(headers) {
@@ -16,33 +22,44 @@ function betterAuthHeaders(headers) {
   return fromNodeHeaders(headers || {});
 }
 
-const ROLE_PERMISSIONS = {
+export const ROLE_PERMISSIONS = Object.freeze({
   platform_owner: ['*'],
   support_admin: [
-    'clients:read','clients:manage','machines:read','machines:manage','agents:read','agents:enroll','agents:revoke','agents:update',
+    'clients:read','clients:manage','machines:read','machines:manage','agents:read','agents:enroll','agents:revoke','agents:update','agents:refresh',
     'jobs:read','jobs:execute','jobs:create','jobs:update','jobs:delete','executions:read','executions:cancel','diagnostics:read','diagnostics:request',
     'webhooks:read','webhooks:manage','audit:read','integrations:manage'
   ],
-  support_operator: ['clients:read','machines:read','agents:read','jobs:read','jobs:execute','executions:read','diagnostics:read','diagnostics:request'],
+  support_operator: ['clients:read','machines:read','agents:read','agents:refresh','jobs:read','jobs:execute','executions:read','diagnostics:read','diagnostics:request'],
   viewer: ['clients:read','machines:read','agents:read','jobs:read','executions:read'],
   auditor: ['clients:read','machines:read','agents:read','jobs:read','executions:read','audit:read'],
-};
+});
 
-function hasPermission(role, permission) {
+export const ALLOWED_API_KEY_PERMISSIONS = Object.freeze({
+  clients: ['read', 'manage'],
+  machines: ['read', 'manage'],
+  agents: ['read', 'enroll', 'revoke', 'update', 'refresh'],
+  jobs: ['read', 'execute', 'create', 'update', 'delete'],
+  executions: ['read', 'cancel'],
+  diagnostics: ['read', 'request'],
+  webhooks: ['read', 'manage'],
+  audit: ['read'],
+});
+
+export function hasPermission(role, permission) {
+  if (!role || typeof permission !== 'string') return false;
   const list = ROLE_PERMISSIONS[role] || [];
   return list.includes('*') || list.includes(permission);
 }
 
-async function authFromApiKey(request) {
-  const key = headerValue(request.headers, 'x-api-key');
-  if (!key) return null;
-  const verified = await auth.api.verifyApiKey({ body: { configId: 'integration', key } });
+async function authFromApiKey(key) {
+  if (typeof key !== 'string' || !key.trim()) return null;
+  const verified = await auth.api.verifyApiKey({ body: { configId: 'integration', key: key.trim() } });
   if (!verified?.valid || !verified.key) return null;
   const metadata = verified.key.metadata && typeof verified.key.metadata === 'object' ? verified.key.metadata : {};
   const mapped = verified.key.referenceId
-    ? await one('select id from ar_organizations where auth_organization_id=$1 limit 1', [verified.key.referenceId])
+    ? await one('select id, status from ar_organizations where auth_organization_id=$1 limit 1', [verified.key.referenceId])
     : null;
-  if (!mapped || (metadata.organizationId && metadata.organizationId !== mapped.id)) return null;
+  if (!mapped || mapped.status !== 'active' || (metadata.organizationId && metadata.organizationId !== mapped.id)) return null;
   const organizationId = mapped.id;
   return {
     actorType: 'integration',
@@ -55,19 +72,27 @@ async function authFromApiKey(request) {
   };
 }
 
-function apiKeyHasPermission(principal, permission) {
+export function apiKeyHasPermission(principal, permission) {
+  if (typeof permission !== 'string' || !permission.includes(':')) return false;
+  if (permission === 'integrations:manage') return false;
   const [resource, action] = permission.split(':');
-  const permissions = principal.permissions || {};
-  if (Array.isArray(permissions)) return permissions.includes('*') || permissions.includes(permission);
-  const actions = permissions[resource] || [];
-  return actions.includes('*') || actions.includes(action);
+  const permissions = principal?.permissions;
+  if (!permissions || typeof permissions !== 'object' || Array.isArray(permissions)) return false;
+  const actions = permissions[resource];
+  if (!Array.isArray(actions)) return false;
+  if (actions.includes('*') || action === '*') return false;
+  return actions.includes(action);
 }
 
 export async function getPrincipal(request) {
-  try {
-    const apiPrincipal = await authFromApiKey(request);
-    if (apiPrincipal) return apiPrincipal;
-  } catch {}
+  if (hasHeader(request.headers, 'x-api-key')) {
+    const rawKey = headerValue(request.headers, 'x-api-key');
+    try {
+      return await authFromApiKey(rawKey);
+    } catch {
+      return null;
+    }
+  }
 
   const session = await auth.api.getSession({ headers: betterAuthHeaders(request.headers) });
   if (!session?.user) return null;
@@ -80,13 +105,16 @@ export async function getPrincipal(request) {
     const authOrganizationId = session.session?.activeOrganizationId || null;
     if (authOrganizationId) {
       role = await one(
-        `select r.role,r.organization_id from ar_user_roles r join ar_organizations o on o.id=r.organization_id where r.user_id=$1 and r.active=true and o.auth_organization_id=$2 order by r.created_at asc limit 1`,
+        `select r.role,r.organization_id from ar_user_roles r join ar_organizations o on o.id=r.organization_id
+         where r.user_id=$1 and r.active=true and o.auth_organization_id=$2 and o.status='active'
+         order by r.created_at asc limit 1`,
         [session.user.id, authOrganizationId]
       );
-    }
-    if (!role) {
+    } else {
       role = await one(
-        `select role,organization_id from ar_user_roles where user_id=$1 and active=true order by created_at asc limit 1`,
+        `select r.role,r.organization_id from ar_user_roles r join ar_organizations o on o.id=r.organization_id
+         where r.user_id=$1 and r.active=true and o.status='active'
+         order by r.created_at asc limit 1`,
         [session.user.id]
       );
     }
@@ -97,7 +125,7 @@ export async function getPrincipal(request) {
     userId: session.user.id,
     email: session.user.email,
     organizationId: role?.organization_id || null,
-    role: role?.role || 'viewer',
+    role: role?.role || null,
     authMethod: 'session',
   };
 }
