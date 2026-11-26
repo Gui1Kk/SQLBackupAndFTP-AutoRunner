@@ -293,6 +293,41 @@ paths:
       tags: [Jobs]
       summary: Lista jobs ativos descobertos no SQLBackupAndFTP
       responses: {'200': {description: Jobs}}
+  /api/v1/machines/{machineId}/jobs/environment:
+    parameters:
+      - {$ref: '#/components/parameters/MachineId'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+    post:
+      tags: [Jobs, Commands]
+      summary: Descobre instâncias SQL Server, presets de destino, bancos e configurações padrão dos jobs Backup existentes
+      responses:
+        '202': {description: Comando enfileirado, content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}}
+        '200': {description: Replay idempotente, content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+  /api/v1/machines/{machineId}/jobs/test-connection:
+    parameters:
+      - {$ref: '#/components/parameters/MachineId'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+    post:
+      tags: [Jobs, Commands]
+      summary: Testa conexão com banco no agente e lista os bancos disponíveis
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                connection: {type: object, additionalProperties: true}
+                server: {type: string, maxLength: 255}
+      responses:
+        '202': {description: Comando enfileirado, content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}}
+        '200': {description: Replay idempotente, content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}}
+        '400': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
   /api/v1/machines/{machineId}/executions:
     parameters:
       - {$ref: '#/components/parameters/MachineId'}

@@ -242,7 +242,7 @@ function getMachineLoaders(ctx: any) {
 
   const jobs = createBatchLoader<any[]>(async (machineIds) => {
     const rows = await many(
-      `select * from ar_jobs where machine_id = any($1::uuid[]) and active=true order by machine_id, name`,
+      `select * from ar_jobs where machine_id = any($1::uuid[]) and active=true and lower(coalesce(job_type,'')) <> 'restore' order by machine_id, name`,
       [machineIds],
     );
     const grouped = new Map<string, any[]>();
@@ -430,7 +430,7 @@ export const resolvers = {
           (select count(*) from ar_machines m join ar_clients c on c.id=m.client_id where ($1::uuid is null or c.organization_id=$1))::int machines,
           (select count(*) from ar_agents a join ar_machines m on m.id=a.machine_id join ar_clients c on c.id=m.client_id where ${onlineAgent} and ($1::uuid is null or c.organization_id=$1))::int agents_online,
           (select count(*) from ar_agents a join ar_machines m on m.id=a.machine_id join ar_clients c on c.id=m.client_id where a.revoked_at is null and a.status not in ('revoked','blocked') and not (${onlineAgent}) and ($1::uuid is null or c.organization_id=$1))::int agents_offline,
-          (select count(*) from ar_jobs j join ar_machines m on m.id=j.machine_id join ar_clients c on c.id=m.client_id where j.active and ($1::uuid is null or c.organization_id=$1))::int jobs,
+          (select count(*) from ar_jobs j join ar_machines m on m.id=j.machine_id join ar_clients c on c.id=m.client_id where j.active and lower(coalesce(j.job_type,'')) <> 'restore' and ($1::uuid is null or c.organization_id=$1))::int jobs,
           (select count(*) from ar_executions e join ar_machines m on m.id=e.machine_id join ar_clients c on c.id=m.client_id where e.status='failed' and e.started_at>now()-interval '24 hours' and ($1::uuid is null or c.organization_id=$1))::int "failures24h",
           (select count(*) from ar_commands where status in ('queued','dispatched','accepted','running') and ($1::uuid is null or organization_id=$1))::int pending_commands`,
         [org],
@@ -466,7 +466,7 @@ export const resolvers = {
            left join lateral (
              select
                (select count(*)::int from ar_machines m where m.client_id = p.id) as machines_total,
-               (select count(*)::int from ar_jobs j join ar_machines m on m.id = j.machine_id where m.client_id = p.id and j.active) as jobs_total,
+               (select count(*)::int from ar_jobs j join ar_machines m on m.id = j.machine_id where m.client_id = p.id and j.active and lower(coalesce(j.job_type,'')) <> 'restore') as jobs_total,
                (select count(*)::int from ar_agents a join ar_machines m on m.id = a.machine_id where m.client_id = p.id and ${onlineAgent}) as agents_online
            ) stats on true
           order by p.created_at desc, p.id desc`,
@@ -481,7 +481,7 @@ export const resolvers = {
       const row = await one(
         `select c.*,
            (select count(*)::int from ar_machines m where m.client_id = c.id) as machines_total,
-           (select count(*)::int from ar_jobs j join ar_machines m on m.id = j.machine_id where m.client_id = c.id and j.active) as jobs_total,
+           (select count(*)::int from ar_jobs j join ar_machines m on m.id = j.machine_id where m.client_id = c.id and j.active and lower(coalesce(j.job_type,'')) <> 'restore') as jobs_total,
            (select count(*)::int from ar_agents a join ar_machines m on m.id = a.machine_id where m.client_id = c.id and ${onlineAgent}) as agents_online
          from ar_clients c
          where c.id = $1 and ($2::uuid is null or c.organization_id = $2)`,
