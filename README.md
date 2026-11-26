@@ -187,7 +187,7 @@ O gate nativo Windows continua em `scripts/Invoke-QA.ps1`.
 
 ## Documentação 3.x
 
-A arquitetura está descrita na [documentação de design](docs/3.0.0-RC/README.md). Consulte o [histórico de versões](CHANGELOG.md), os [roteiros de homologação Windows](docs/HOMOLOGACAO_3_5_0.md) e o [registro de releases](docs/RELEASES.md).
+A arquitetura está descrita na [documentação de design](docs/3.0.0-RC/README.md). A proposta de migração para Rust (4.0 e 4.5) está em [`docs/4.x/`](docs/4.x/README.md). Consulte o [histórico de versões](CHANGELOG.md), os [roteiros de homologação Windows](docs/HOMOLOGACAO_3_5_0.md) e o [registro de releases](docs/RELEASES.md).
 
 ## Nota sobre 2.3.5 RC
 

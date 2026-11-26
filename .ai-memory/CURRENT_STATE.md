@@ -28,3 +28,7 @@ Atualizado em 2026-11-26.
 - **MSI (`Build-MSI.ps1`)**: não gerado porque WiX Toolset v4 não estava instalado neste host.
 - **Vercel (`APPROVED_AGENT_VERSION` / `GITHUB_TOKEN` opcional)**: MCP da Vercel retornou `Unauthorized: rejected by transport`; conferir manualmente no painel da Vercel que `APPROVED_AGENT_VERSION` esteja em `3.5.1` (ou removida).
 - **Homologação em VM Windows limpa (`docs/HOMOLOGACAO_3_5_0.md` itens A–F)**: delegada ao mantenedor.
+
+## Próximo foco
+
+- Arquitetura 4.x proposta em `docs/4.x/` (issues #39 e #40). Próximo passo técnico: marco M0 do `docs/4.x/ROADMAP_4_0_A_4_5.md` (protótipos de descoberta, DPAPI e SQL Server Express sem TCP).

@@ -35,3 +35,10 @@
 
 - **Escolha:** uma branch por tarefa, PR e merge commit; apagar a branch após o merge e manter só a `main`.
 - **Motivo:** pedido explícito do usuário.
+
+## 2026-11-26 — Proposta da arquitetura 4.x (status: Proposto)
+
+- **Escolha:** 4.0 migra só agente (serviço Windows), descoberta e CLI (boot e updater) para Rust; GUI, instalador e MSI ficam para a 4.5. Um único updater e um único agendador (tarefa AutoUpdate). Protocolo continua `protocolVersion = 1`.
+- **Conectividade 4.5:** gateway persistente em vez de P2P; a exigência de o relay não ler segredos é resolvida com E2EE por campo (HPKE para a chave do agente) e comandos assinados pelo servidor.
+- **Riscos registrados:** `tiberius` não conecta sem TCP (SQL Express padrão); WebView2 não é garantido no Windows Server; proxy do serviço `SYSTEM` precisa de WinHTTP.
+- **Evidência:** `docs/4.x/`, issues #39 e #40.
