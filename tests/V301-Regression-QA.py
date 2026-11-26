@@ -66,6 +66,16 @@ for prop in ['MaxSizeMB','KeepFiles','RetentionDays']:
     add(f'Log avançado aplicado: {prop}',prop in manager and prop in core,'UI + rotação/retention')
 add('BackupType avançado chega à CLI','BackupType' in manager and "-backupType" in core and '$job.BackupType' in runner,'UI -> config -> CLI')
 
+# 3.5.2 (#38): StrictMode-safe duplicate list and an update poll timer that keeps its state while waiting.
+add('Validação de duplicidade compatível com StrictMode 2.0','($duplicates.Name)' not in core and '(@($duplicates | ForEach-Object { $_.Name })) -join' in core,'array vazio não lança PropertyNotFound')
+tick_start=manager.find('$updatePollTimer.Add_Tick({'); tick=manager[tick_start:manager.find('finally{',tick_start)+400]
+add('Timer de update só limpa o estado ao terminar','$done=$false' in tick and 'if($done){' in tick and 'IsNullOrWhiteSpace([string]$script:UpdateCheckOutput)' in tick,'return antecipado não zera UpdateCheckOutput')
+gateway=rd('services/ms-c-realtime/src/agent-gateway.ts'); realtime=rd('services/ms-c-realtime/src/server.ts')
+add('Dispatcher de comandos sobe na Vercel','export function ensureCommandDispatcher' in gateway and "process.env.VERCEL && url.pathname === '/ws/agent') void ensureCommandDispatcher()" in realtime and 'startCommandDispatcher(' not in realtime,'lazy no primeiro socket de agente')
+hb_start=gateway.find("if (msg.type === 'heartbeat') {"); hb=gateway[hb_start:gateway.find('if (isHello',hb_start)]
+add('Heartbeat redespacha comandos pendentes','dispatchPending(agent.id)' in hb,'fallback quando o NOTIFY caiu em outra instância')
+add('Socket fecha antes do maxDuration da Vercel',"socketMaxLifetimeSeconds: envInt('SOCKET_MAX_LIFETIME_SECONDS', process.env.VERCEL ? 270 : 0)" in rd('services/shared/src/config.ts') and "ws.close(1012, 'max-lifetime')" in realtime,'270 s < maxDuration 300 s')
+
 report={'tool':'V301-Regression-QA.py','passed':sum(x['passed'] for x in R),'failed':sum(not x['passed'] for x in R),'results':R}
 (ROOT/'test-results').mkdir(exist_ok=True); (ROOT/'test-results/v301-regression.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
 sys.exit(1 if report['failed'] else 0)

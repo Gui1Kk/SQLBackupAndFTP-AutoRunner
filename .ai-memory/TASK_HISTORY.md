@@ -44,3 +44,10 @@
 - **Arquivos:** `docs/4.x/` (README, ADR-005, ADR-006, ADR-007 e roadmap) e link no `README.md`.
 - **Evidências:** versões de crates lidas no crates.io em 2026-11-26; cold start do `powershell.exe` medido localmente (109–134 ms vazio, 190–312 ms com o Core); fatos externos citados com fonte em cada ADR.
 - **Não verificado:** nenhum código Rust foi escrito ou compilado; tamanho de binário, memória e tempos da 4.x são metas até o marco M0/M4.
+
+## 2026-11-26 — Issue #38, parte 1 (Claude Code)
+
+- **Entregue:** dispatcher de comandos ativo na Vercel (`ensureCommandDispatcher`, lazy no primeiro socket de agente) e redespacho a cada heartbeat; sockets fecham com `1012 max-lifetime` aos 270 s (`SOCKET_MAX_LIFETIME_SECONDS`), antes do `maxDuration` de 300 s; `Test-AutoRunnerInstallation` sem `PropertyNotFound` em StrictMode quando não há duplicatas (causa do código 1 na instalação); timer de update do Manager não perde mais o resultado nem gera spam no `manager.log`.
+- **Evidências:** repro StrictMode no PS 5.1; simulação do tick real do Manager (AST) em `main` e no fix; 5 verificações novas no `V301` (falham no `main`, passam no fix); `npm test` 14/14; `tsc` 0 erros; `Invoke-QA` 16 PASS.
+- **Não verificado:** deploy real na Vercel com agente conectado.
+- **Restante para o Antigravity:** A3, toda a seção B e C3–C5 da issue #38.

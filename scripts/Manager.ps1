@@ -1530,11 +1530,15 @@ public static class NativeUi {
     })
 
     $updatePollTimer.Add_Tick({
+        # Cleanup runs only once the check is over; returning early while waiting must keep the state.
+        $done=$false
         try{
+            if([string]::IsNullOrWhiteSpace([string]$script:UpdateCheckOutput)){$updatePollTimer.Stop();$done=$true;return}
             $ready=(Test-Path -LiteralPath $script:UpdateCheckOutput -PathType Leaf)
             $finished=($script:UpdateCheckProcess -and $script:UpdateCheckProcess.HasExited)
             if(-not $ready -and -not $finished){return}
             $updatePollTimer.Stop()
+            $done=$true
             $wasManual=[bool]$script:UpdateCheckManual
             if($wasManual){$btnUpdates.Enabled=$true;$btnUpdates.Text='Verificar atualizações'}
             if($ready){
@@ -1544,12 +1548,17 @@ public static class NativeUi {
                 [Windows.Forms.MessageBox]::Show('A verificação terminou sem produzir resultado. Consulte manager.log.','Atualizações','OK','Warning')|Out-Null
             }
         }catch{
+            $updatePollTimer.Stop()
+            $done=$true
             Write-ManagerLog ('Falha ao processar resultado de atualização: '+$_.Exception.Message) 'WARN'
             if($script:UpdateCheckManual){[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Atualizações','OK','Error')|Out-Null}
         }finally{
-            if($script:UpdateCheckOutput){Remove-Item -LiteralPath $script:UpdateCheckOutput -Force -ErrorAction SilentlyContinue}
-            if($script:UpdateCheckProcess){try{$script:UpdateCheckProcess.Dispose()}catch{}}
-            $script:UpdateCheckProcess=$null;$script:UpdateCheckOutput='';$script:UpdateCheckManual=$false
+            if($done){
+                if($script:UpdateCheckManual){$btnUpdates.Enabled=$true;$btnUpdates.Text='Verificar atualizações'}
+                if($script:UpdateCheckOutput){Remove-Item -LiteralPath $script:UpdateCheckOutput -Force -ErrorAction SilentlyContinue}
+                if($script:UpdateCheckProcess){try{$script:UpdateCheckProcess.Dispose()}catch{}}
+                $script:UpdateCheckProcess=$null;$script:UpdateCheckOutput='';$script:UpdateCheckManual=$false
+            }
         }
     })
 

@@ -89,6 +89,8 @@ export const config = Object.freeze({
   commandDefaultTtlSeconds: envInt('COMMAND_DEFAULT_TTL_SECONDS', 900),
   commandMaxRunningSeconds: envInt('COMMAND_MAX_RUNNING_SECONDS', 86400),
   heartbeatIntervalSeconds: envInt('HEARTBEAT_INTERVAL_SECONDS', 30),
+  // Vercel kills the function at maxDuration (300 s for api/realtime.ts); close first so clients reconnect cleanly.
+  socketMaxLifetimeSeconds: envInt('SOCKET_MAX_LIFETIME_SECONDS', process.env.VERCEL ? 270 : 0),
   offlineAfterSeconds: envInt('OFFLINE_AFTER_SECONDS', 90),
   maxAgentMessageBytes: envInt('MAX_AGENT_MESSAGE_BYTES', 1024 * 1024),
   maxCliOutputBytes: envInt('MAX_CLI_OUTPUT_BYTES', 64 * 1024),

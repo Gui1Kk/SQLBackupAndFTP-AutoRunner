@@ -2889,7 +2889,7 @@ function Test-AutoRunnerInstallation {
         try{$cliSecurity=Test-AutoRunnerExecutionPathSecurity -ExecutablePath ([string]$config.SqlBackupAndFTP.CliPath);Add-Check 'Diretório da CLI protegido' $cliSecurity.IsSafe ($cliSecurity.Issues -join '; ')}catch{Add-Check 'Diretório da CLI protegido' $false $_.Exception.Message}
         Add-Check 'Jobs configurados' (@($config.Jobs).Count -gt 0) (('{0} job(s)' -f @($config.Jobs).Count))
         $duplicates = @($config.Jobs | Group-Object { ([string]$_.Name).Trim().ToLowerInvariant() } | Where-Object Count -gt 1)
-        Add-Check 'Jobs sem duplicidade' ($duplicates.Count -eq 0) (($duplicates.Name) -join ', ')
+        Add-Check 'Jobs sem duplicidade' ($duplicates.Count -eq 0) ((@($duplicates | ForEach-Object { $_.Name })) -join ', ')
         $unconfirmed=[System.Collections.Generic.List[string]]::new()
         foreach($job in @($config.Jobs)){
             try{if(-not(ConvertTo-AutoRunnerBoolean -Value (Get-AutoRunnerPropertyValue -InputObject $job -Name 'ConfirmedByTechnician') -Default $false -Name 'ConfirmedByTechnician')){$unconfirmed.Add([string]$job.Name)}}catch{$unconfirmed.Add(([string]$job.Name)+': '+$_.Exception.Message)}

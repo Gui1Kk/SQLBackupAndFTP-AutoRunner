@@ -654,6 +654,8 @@ export async function acceptAgentSocket(ws: any, request: any, preAuthAgent?: an
 
       if (msg.type === 'heartbeat') {
         jsonSend(ws, envelope('heartbeat.ack', { serverTime: new Date().toISOString() }));
+        // Fallback when this instance missed the NOTIFY (another Vercel instance queued the command).
+        dispatchPending(agent.id).catch(() => {});
       }
       if (isHello && msg.payload?.version) {
         const channel = String(msg.payload.channel || agent.channel);
@@ -873,6 +875,20 @@ function superviseListen(
   };
 
   return { ready, stop };
+}
+
+let sharedDispatcher: Promise<() => Promise<void>> | null = null;
+
+// Single entry point so the dispatcher runs once per process: at boot on a
+// persistent host, or lazily on the first agent socket on Vercel, where no
+// boot hook exists.
+export function ensureCommandDispatcher(signal?: AbortSignal) {
+  sharedDispatcher ??= startCommandDispatcher(signal).catch((error) => {
+    sharedDispatcher = null;
+    log('warn', 'command_dispatcher_start_failed', { error: (error as Error).message });
+    return async () => {};
+  });
+  return sharedDispatcher;
 }
 
 export async function startCommandDispatcher(signal?: AbortSignal) {
