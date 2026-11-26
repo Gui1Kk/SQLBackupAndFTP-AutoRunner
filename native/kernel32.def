@@ -4,6 +4,7 @@ GetModuleFileNameW
 GetSystemDirectoryW
 GetEnvironmentVariableW
 GetFileAttributesW
+SetFileAttributesW
 CreateProcessW
 CloseHandle
 ExitProcess
@@ -19,4 +20,16 @@ WaitForSingleObject
 GetExitCodeProcess
 SetEnvironmentVariableW
 GetCommandLineW
+LocalAlloc
 LocalFree
+GetLastError
+GetStdHandle
+FindFirstFileW
+FindNextFileW
+FindClose
+GetCurrentProcessId
+ProcessIdToSessionId
+SetDefaultDllDirectories
+LoadLibraryExW
+GetProcAddress
+FreeLibrary

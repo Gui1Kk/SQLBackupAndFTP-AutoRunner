@@ -44,9 +44,12 @@ function Save-InstallFailureEvidence {
     param([Parameter(Mandatory = $true)][string]$ExceptionText)
     try {
         $failureRoot = Join-Path $env:ProgramData 'SQLBackupAndFTPAuto-InstallFailures'
+        if (Test-AutoRunnerPathHasReparsePoint -Path $failureRoot -StopAtPath $env:ProgramData) { return $null }
         New-Item -ItemType Directory -Path $failureRoot -Force | Out-Null
+        if (Test-AutoRunnerPathHasReparsePoint -Path $failureRoot -StopAtPath $env:ProgramData) { return $null }
         $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
         $failurePath = Join-Path $failureRoot ("InstallFailure_${stamp}.log")
+        if ((Test-Path -LiteralPath $failurePath) -and (((Get-Item -LiteralPath $failurePath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) { return $null }
         $lines = [System.Collections.Generic.List[string]]::new()
         $lines.Add('SQLBackupAndFTP AutoRunner - falha de instalação/reparo')
         $lines.Add('Data: ' + (Get-Date).ToString('s'))
@@ -61,11 +64,10 @@ function Save-InstallFailureEvidence {
         }
         [IO.File]::WriteAllLines($failurePath,$lines,(New-Object Text.UTF8Encoding($false)))
         try {
-            $icacls=Join-Path $env:SystemRoot 'System32\icacls.exe'
-            & $icacls $failureRoot '/inheritance:r' | Out-Null
-            & $icacls $failureRoot '/grant:r' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+            [void](Invoke-AutoRunnerIcacls -Arguments @($failureRoot,'/inheritance:r'))
+            [void](Invoke-AutoRunnerIcacls -Arguments @($failureRoot,'/grant:r','*S-1-5-18:(OI)(CI)F','*S-1-5-32-544:(OI)(CI)F'))
             foreach($sid in @('*S-1-1-0','*S-1-5-11','*S-1-5-32-545','*S-1-5-4')) {
-                & $icacls $failureRoot '/remove:g' $sid '/T' '/C' '/Q' | Out-Null
+                [void](Invoke-AutoRunnerIcacls -Arguments @($failureRoot,'/remove:g',$sid,'/T','/C','/Q'))
             }
         } catch {}
         return $failurePath
@@ -106,13 +108,13 @@ function Restore-Rollback {
     try { Remove-AutoRunnerIntegration -TaskName $TaskName -TaskPath $TaskPath } catch { Write-RollbackLog ('Falha ao limpar integrações atuais: ' + $_.Exception.Message) }
     try {
         if (Test-Path -LiteralPath (Join-Path $rollbackRoot 'support')) {
-            if (Test-Path -LiteralPath $SupportDir) { Remove-Item -LiteralPath $SupportDir -Recurse -Force -ErrorAction SilentlyContinue }
+            if (Test-Path -LiteralPath $SupportDir) { Remove-AutoRunnerTreeNoFollow -Path $SupportDir -IgnoreMissing }
             New-Item -ItemType Directory -Path $SupportDir -Force | Out-Null
             Copy-AutoRunnerTreeSafe -Source (Join-Path $rollbackRoot 'support') -Destination $SupportDir
             try { Protect-AutoRunnerDirectory -Path $SupportDir | Out-Null } catch { Write-RollbackLog ('Falha ao restaurar ACL: ' + $_.Exception.Message) }
         }
         elseif (-not $existingSupport -and (Test-Path -LiteralPath $SupportDir)) {
-            Remove-Item -LiteralPath $SupportDir -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-AutoRunnerTreeNoFollow -Path $SupportDir -IgnoreMissing
         }
     } catch { Write-RollbackLog ('Falha ao restaurar arquivos: ' + $_.Exception.Message) }
 
@@ -142,11 +144,14 @@ try {
         Write-InstallLog 'SHA256SUMS.txt validado; pacote sem divergências detectadas.' 'SUCCESS'
     }
     else {
-        $sourceIsInstalled = ([IO.Path]::GetFullPath($packageRoot).TrimEnd('\') -ieq [IO.Path]::GetFullPath($SupportDir).TrimEnd('\'))
-        $installedManifest = Join-Path $SupportDir 'manifest.json'
-        if($sourceIsInstalled -and (Test-Path -LiteralPath $installedManifest -PathType Leaf)){
-            $installedManifestTest=Test-AutoRunnerManifest -RootPath $SupportDir -ManifestPath $installedManifest
-            if(-not $installedManifestTest.IsValid){throw ('Fonte instalada sem checksum e com manifesto inválido: '+($installedManifestTest.Issues -join '; '))}
+        $packageFull = [IO.Path]::GetFullPath($packageRoot).TrimEnd('\')
+        $sourceIsSupport = ($packageFull -ieq [IO.Path]::GetFullPath($SupportDir).TrimEnd('\'))
+        $appRegistration = Get-AutoRunnerApplicationRegistration
+        $sourceIsRegisteredApp = ($appRegistration.IsRegistered -and -not [string]::IsNullOrWhiteSpace([string]$appRegistration.InstallDir) -and ($packageFull -ieq [IO.Path]::GetFullPath([string]$appRegistration.InstallDir).TrimEnd('\')))
+        $installedManifest = Join-Path $packageFull 'manifest.json'
+        if (($sourceIsSupport -or $sourceIsRegisteredApp) -and (Test-Path -LiteralPath $installedManifest -PathType Leaf)) {
+            $installedManifestTest = Test-AutoRunnerManifest -RootPath $packageFull -ManifestPath $installedManifest
+            if (-not $installedManifestTest.IsValid) { throw ('Fonte instalada sem checksum e com manifesto inválido: ' + ($installedManifestTest.Issues -join '; ')) }
             Write-InstallLog 'Fonte instalada validada pelo manifesto para reparo/reconfiguração.' 'SUCCESS'
         }
         elseif($DevelopmentMode){Write-InstallLog 'SHA256SUMS.txt ausente; DevelopmentMode foi informado explicitamente. Não use este modo em clientes.' 'WARN'}
@@ -172,7 +177,6 @@ try {
         'scripts\Install-SQLBackupAndFTP-Auto.ps1',
         'scripts\Uninstall-SQLBackupAndFTP-Auto.ps1',
         'scripts\Export-Diagnostics.ps1',
-        'scripts\Invoke-QA.ps1',
         'README.md',
         'CHANGELOG.md',
         'docs\GUIA_DE_USO.md',
@@ -185,12 +189,39 @@ try {
         'docs\NOTAS_DA_VERSAO.md',
         'docs\CHECKLIST_PRINTS_PDF.md'
     )
+    if (Test-Path -LiteralPath (Join-Path $packageRoot 'scripts\Invoke-QA.ps1')) { $runtimeFiles += 'scripts\Invoke-QA.ps1' }
+    if (Test-Path -LiteralPath (Join-Path $packageRoot 'scripts\Check-Updates.ps1')) { $runtimeFiles += 'scripts\Check-Updates.ps1' }
+    if (Test-Path -LiteralPath (Join-Path $packageRoot 'scripts\Update-AutoRunner.ps1')) { $runtimeFiles += 'scripts\Update-AutoRunner.ps1' }
     if (Test-Path -LiteralPath (Join-Path $packageRoot 'assets\AutoRunner.ico')) { $runtimeFiles += 'assets\AutoRunner.ico' }
     if (Test-Path -LiteralPath (Join-Path $packageRoot 'SQLBackupAndFTP-AutoRunner.exe')) { $runtimeFiles += 'SQLBackupAndFTP-AutoRunner.exe' }
     foreach ($file in $runtimeFiles) { Copy-TreeFile -RelativePath $file }
 
-    $userSettings=Get-AutoRunnerUserSettings
-    $installInfo = Get-SqlBackupAndFTPInstall -PreferredPath ([string]$userSettings.PreferredSqlBackupPath) -SavePreference
+    $request = $null
+    $requestPreferredPath = ''
+    if ($Mode -ne 'Repair') {
+        if ([string]::IsNullOrWhiteSpace($RequestFile) -or -not (Test-Path -LiteralPath $RequestFile)) {
+            throw 'Arquivo de solicitação não informado. A seleção explícita dos jobs é obrigatória.'
+        }
+        if ([string]::IsNullOrWhiteSpace($RequestSha256) -or $RequestSha256 -notmatch '^[A-Fa-f0-9]{64}$') {
+            throw 'SHA-256 da solicitação de instalação não foi informado ou é inválido.'
+        }
+        # O arquivo nasce no contexto não elevado da interface. Leia os bytes uma única
+        # vez, valide o hash recebido pela linha de comando e só então interprete o JSON.
+        # Assim uma troca do arquivo entre UAC, hashing e parsing não altera a solicitação.
+        $requestBytes = [IO.File]::ReadAllBytes($RequestFile)
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $actualRequestSha = ([BitConverter]::ToString($sha.ComputeHash($requestBytes))).Replace('-','') } finally { $sha.Dispose() }
+        if ($actualRequestSha -ine $RequestSha256) { throw 'A solicitação de instalação foi alterada depois da confirmação; operação recusada.' }
+        $requestText = (New-Object Text.UTF8Encoding($false,$true)).GetString($requestBytes).TrimStart([char]0xFEFF)
+        if ([string]::IsNullOrWhiteSpace($requestText)) { throw 'Arquivo de solicitação vazio.' }
+        try { $request = $requestText | ConvertFrom-Json } catch { throw ('Solicitação JSON inválida: ' + $_.Exception.Message) }
+        if ([string](Get-AutoRunnerPropertyValue -InputObject $request -Name 'Product' -Default '') -ne 'SQLBackupAndFTP AutoRunner') { throw 'Arquivo de solicitação não pertence ao AutoRunner.' }
+        $requestPreferredPath = [string](Get-AutoRunnerPropertyValue -InputObject $request -Name 'PreferredSqlBackupPath' -Default '')
+    }
+
+    $userSettings = Get-AutoRunnerUserSettings
+    $preferredSqlPath = if (-not [string]::IsNullOrWhiteSpace($requestPreferredPath)) { $requestPreferredPath } else { [string]$userSettings.PreferredSqlBackupPath }
+    $installInfo = Get-SqlBackupAndFTPInstall -PreferredPath $preferredSqlPath -SavePreference
     $cliSecurity=Test-AutoRunnerExecutionPathSecurity -ExecutablePath $installInfo.CliPath
     if(-not $cliSecurity.IsSafe){throw ('Instalação do SQLBackupAndFTP recusada por segurança: '+($cliSecurity.Issues -join '; '))}
     Write-InstallLog ("SQLBackupAndFTP detectado: $($installInfo.InstallDir); CLI=$($installInfo.CliVersion); Serviço=$($installInfo.ServiceName)") 'SUCCESS'
@@ -226,23 +257,6 @@ try {
         Write-InstallLog 'Configuração anterior preservada durante o reparo.' 'SUCCESS'
     }
     else {
-        if ([string]::IsNullOrWhiteSpace($RequestFile) -or -not (Test-Path -LiteralPath $RequestFile)) {
-            throw 'Arquivo de solicitação não informado. A seleção explícita dos jobs é obrigatória.'
-        }
-        if ([string]::IsNullOrWhiteSpace($RequestSha256) -or $RequestSha256 -notmatch '^[A-Fa-f0-9]{64}$') {
-            throw 'SHA-256 da solicitação de instalação não foi informado ou é inválido.'
-        }
-        # O arquivo nasce no contexto não elevado da interface. Leia os bytes uma única
-        # vez, valide o hash recebido pela linha de comando e só então interprete o JSON.
-        # Assim uma troca do arquivo entre UAC, hashing e parsing não altera a solicitação.
-        $requestBytes=[IO.File]::ReadAllBytes($RequestFile)
-        $sha=[Security.Cryptography.SHA256]::Create()
-        try{$actualRequestSha=([BitConverter]::ToString($sha.ComputeHash($requestBytes))).Replace('-','')}finally{$sha.Dispose()}
-        if($actualRequestSha -ine $RequestSha256){throw 'A solicitação de instalação foi alterada depois da confirmação; operação recusada.'}
-        $requestText=(New-Object Text.UTF8Encoding($false,$true)).GetString($requestBytes)
-        if([string]::IsNullOrWhiteSpace($requestText)){throw 'Arquivo de solicitação vazio.'}
-        try{$request=$requestText|ConvertFrom-Json}catch{throw ('Solicitação JSON inválida: '+$_.Exception.Message)}
-        if ([string](Get-AutoRunnerPropertyValue -InputObject $request -Name 'Product' -Default '') -ne 'SQLBackupAndFTP AutoRunner') { throw 'Arquivo de solicitação não pertence ao AutoRunner.' }
         $selectedJobs = @($request.Jobs)
         if ($selectedJobs.Count -eq 0) { throw 'Selecione ao menos um job.' }
 
@@ -350,7 +364,7 @@ try {
         $targetRuntimeDirectory=Join-Path $SupportDir $runtimeDirectory
         if(Test-Path -LiteralPath $targetRuntimeDirectory){
             if(Test-AutoRunnerTreeHasReparsePoint -Path $targetRuntimeDirectory){throw "Runtime existente contém reparse point: $targetRuntimeDirectory"}
-            Remove-Item -LiteralPath $targetRuntimeDirectory -Recurse -Force
+            Remove-AutoRunnerTreeNoFollow -Path $targetRuntimeDirectory -IgnoreMissing
         }
     }
     foreach ($relative in $runtimeFiles) {
@@ -378,9 +392,11 @@ try {
         'scripts\Manager.ps1',
         'scripts\Install-SQLBackupAndFTP-Auto.ps1',
         'scripts\Uninstall-SQLBackupAndFTP-Auto.ps1',
-        'scripts\Export-Diagnostics.ps1',
-        'scripts\Invoke-QA.ps1'
+        'scripts\Export-Diagnostics.ps1'
     )
+    foreach ($optRel in @('scripts\Invoke-QA.ps1','scripts\Check-Updates.ps1','scripts\Update-AutoRunner.ps1')) {
+        if (Test-Path -LiteralPath (Join-Path $SupportDir $optRel) -PathType Leaf) { $manifestFiles += $optRel }
+    }
     $installedManifestPath=Join-Path $SupportDir 'manifest.json'
     New-AutoRunnerManifest -RootPath $SupportDir -RelativePaths $manifestFiles -OutputPath $installedManifestPath | Out-Null
     $config.Security.ManifestSha256=Get-AutoRunnerFileHash -Path $installedManifestPath

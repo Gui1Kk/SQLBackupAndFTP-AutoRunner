@@ -11,6 +11,9 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSCommandPath)
 $module = Join-Path $root 'modules\AutoRunner.Core.psm1'
 Import-Module $module -Force -DisableNameChecking
+if ($Integration -and -not (Test-AutoRunnerAdministrator)) {
+    throw 'Execute Invoke-QA.ps1 -Integration como administrador.'
+}
 if ([string]::IsNullOrWhiteSpace($OutputDirectory)) { $OutputDirectory = Join-Path $root 'test-results' }
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 $reportPath = Join-Path $OutputDirectory ('QA_Windows_{0}.txt' -f (Get-Date -Format 'yyyyMMdd_HHmmss'))
@@ -513,21 +516,27 @@ public static class FakeCli {
     else { Add-Result 'PSScriptAnalyzer' 'SKIP' 'Módulo não instalado; nenhuma aprovação foi inferida.' }
 }
 finally {
-    $summary=[System.Collections.Generic.List[string]]::new()
-    $summary.Add('SQLBackupAndFTP AutoRunner - Relatório de QA Windows')
-    $summary.Add('Data: '+(Get-Date).ToString('s'))
-    $summary.Add('Versão: '+(Get-AutoRunnerVersion))
-    $summary.Add('Windows: '+[Environment]::OSVersion.VersionString)
-    $summary.Add('PowerShell: '+$PSVersionTable.PSVersion.ToString())
-    $summary.Add('Integração solicitada: '+[bool]$Integration)
-    $summary.Add('')
-    foreach($result in $results){$summary.Add(('[{0}] {1} - {2}' -f $result.Status,$result.Name,$result.Detail))}
-    $summary.Add('')
-    foreach($status in @('PASS','FAIL','SKIP')){$summary.Add("${status}: $(@($results|Where-Object{$_.Status -eq $status}).Count)")}
-    [IO.File]::WriteAllLines($reportPath,$summary,(New-Object Text.UTF8Encoding($false)))
-    Write-Host "Relatório: $reportPath"
-    if($sim -and (Test-Path -LiteralPath $sim)){try{& (Join-Path $env:SystemRoot 'System32\icacls.exe') $sim '/grant:r' '*S-1-5-32-544:(OI)(CI)F'|Out-Null}catch{};Remove-Item -LiteralPath $sim -Recurse -Force -ErrorAction SilentlyContinue}
-    if($KeepArtifacts){Write-Host "Artefatos: $work"}else{Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue}
-    if($cliRoot){Remove-AutoRunnerPrivilegedScratchDirectory -Path $cliRoot -AllowedPrefixes @('AlphaAutoRunner-QA-Cli-')}
+    try {
+        $summary=[System.Collections.Generic.List[string]]::new()
+        $summary.Add('SQLBackupAndFTP AutoRunner - Relatório de QA Windows')
+        $summary.Add('Data: '+(Get-Date).ToString('s'))
+        $summary.Add('Versão: '+(Get-AutoRunnerVersion))
+        $summary.Add('Windows: '+[Environment]::OSVersion.VersionString)
+        $summary.Add('PowerShell: '+$PSVersionTable.PSVersion.ToString())
+        $summary.Add('Integração solicitada: '+[bool]$Integration)
+        $summary.Add('')
+        foreach($result in $results){$summary.Add(('[{0}] {1} - {2}' -f $result.Status,$result.Name,$result.Detail))}
+        $summary.Add('')
+        foreach($status in @('PASS','FAIL','SKIP')){$summary.Add("${status}: $(@($results|Where-Object{$_.Status -eq $status}).Count)")}
+        [IO.File]::WriteAllLines($reportPath,$summary,(New-Object Text.UTF8Encoding($false)))
+        Write-Host "Relatório: $reportPath"
+    } catch { Write-Warning $_.Exception.Message }
+    if($sim -and (Test-Path -LiteralPath $sim)){
+        try{& (Join-Path $env:SystemRoot 'System32\icacls.exe') $sim '/grant:r' '*S-1-5-32-544:(OI)(CI)F'|Out-Null}catch{}
+        try{Remove-AutoRunnerTreeNoFollow -Path $sim -IgnoreMissing}catch{}
+    }
+    if($KeepArtifacts){Write-Host "Artefatos: $work"}
+    else{try{if($work){Remove-AutoRunnerTreeNoFollow -Path $work -IgnoreMissing}}catch{}}
+    if($cliRoot){try{Remove-AutoRunnerPrivilegedScratchDirectory -Path $cliRoot -AllowedPrefixes @('AlphaAutoRunner-QA-Cli-')}catch{}}
 }
 if(@($results|Where-Object{$_.Status -eq 'FAIL'}).Count -gt 0){exit 1}else{exit 0}

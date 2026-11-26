@@ -1,4 +1,5 @@
 BEGIN;
+SELECT pg_advisory_xact_lock(82130, 1);
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 CREATE TABLE IF NOT EXISTS ar_schema_migrations (

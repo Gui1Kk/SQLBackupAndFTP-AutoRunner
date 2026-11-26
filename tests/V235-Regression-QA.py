@@ -105,7 +105,10 @@ add("Setup PowerShell em STA", "-NoProfile -STA -NonInteractive" in setup_c, "Wi
 add("Manutenção sai da pasta instalada", "AlphaAutoRunner-Maintenance-" in setup and "installerInside" in setup and "'/deferred'" in setup, "reparo e desinstalação não se auto-bloqueiam")
 add("Manutenção inicia com diretório de trabalho externo",
     "-WorkingDirectory $env:ProgramFiles -ErrorAction Stop" in setup
-    and "CREATE_NO_WINDOW,0,temp,&si,&pi" in setup_c,
+    and (
+        "CREATE_NO_WINDOW,0,temp,&si,&pi" in setup_c
+        or ("GetSystemDirectoryW(sys," in setup_c and "CREATE_NO_WINDOW,0,sys,&si,&pi" in setup_c)
+    ),
     "o instalador diferido e seu host PowerShell não mantêm a pasta a remover como diretório de trabalho")
 add("Cópia externa revalidada", "originalHash" in setup and "deferredHash" in setup and "Test-SetupInstallerExecutable -Path $deferredSetup" in setup, "estrutura e SHA-256 conferidos")
 add("Aplicativo delega externalização ao setup elevado", "Test-AutoRunnerExecutionPathSecurity -ExecutablePath $setup" in module and "-Verb RunAs" in module and "LocalApplicationData" not in module[module.find("function Start-AutoRunnerApplicationMaintenance"):module.find("function Get-AutoRunnerLauncherPath")], "sem cópia privilegiada em pasta gravável pelo usuário")
@@ -192,7 +195,12 @@ add("Sidebars têm fallback de rolagem para DPI alto",
     "controles permanecem alcançáveis em monitores baixos ou escala alta")
 
 add("Bootstrap elevado não extrai em TEMP do usuário",
-    "GetEnvironmentVariableW(L\"ProgramFiles\"" in setup_c and "GetTempPathW" not in setup_c and ".AlphaAutoRunnerSetup-" in setup_c,
+    (
+        "GetEnvironmentVariableW(L\"ProgramFiles\"" in setup_c
+        or ("RegGetValueW" in setup_c and "L\"ProgramFilesDir\"" in setup_c)
+    )
+    and "GetTempPathW" not in setup_c
+    and ".AlphaAutoRunnerSetup-" in setup_c,
     "payload temporário fica sob Program Files com DACL privada")
 updater = read("scripts/Update-AutoRunner.ps1")
 add("Updater elevado usa uma raiz privada",

@@ -76,10 +76,15 @@ async function organizationEdit(req, remove) {
 
 async function clientEdit(req, remove) {
   const principal = await requirePrincipal(req, 'clients:manage');
+  const orgScope = await resolveOrganizationScope(principal, null);
   return tx(async (client) => {
-    const row = await find(client, 'select * from ar_clients where id=$1 for update',
-      [req.params.id], 'CLIENT_NOT_FOUND', 'Cliente não encontrado.');
-    await resolveOrganizationScope(principal, row.organization_id);
+    const row = await find(
+      client,
+      'select * from ar_clients where id=$1 and ($2::uuid is null or organization_id=$2) for update',
+      [req.params.id, orgScope],
+      'CLIENT_NOT_FOUND',
+      'Cliente não encontrado.'
+    );
     if (remove) {
       const dependents = await client.query('select 1 from ar_machines where client_id=$1 limit 1', [row.id]);
       if (dependents.rowCount) throw new DomainError('CLIENT_HAS_MACHINES', 'Exclua primeiro as máquinas deste cliente.', 409);
@@ -99,11 +104,15 @@ async function clientEdit(req, remove) {
 
 async function machineEdit(req, remove) {
   const principal = await requirePrincipal(req, 'machines:manage');
+  const orgScope = await resolveOrganizationScope(principal, null);
   return tx(async (client) => {
-    const row = await find(client,
-      'select m.*, c.organization_id from ar_machines m join ar_clients c on c.id=m.client_id where m.id=$1 for update of m',
-      [req.params.id], 'MACHINE_NOT_FOUND', 'Máquina não encontrada.');
-    await resolveOrganizationScope(principal, row.organization_id);
+    const row = await find(
+      client,
+      'select m.*, c.organization_id from ar_machines m join ar_clients c on c.id=m.client_id where m.id=$1 and ($2::uuid is null or c.organization_id=$2) for update of m',
+      [req.params.id, orgScope],
+      'MACHINE_NOT_FOUND',
+      'Máquina não encontrada.'
+    );
     if (remove) {
       const { rows: agents } = await client.query('select id from ar_agents where machine_id=$1', [row.id]);
       await client.query('delete from ar_machines where id=$1', [row.id]);
@@ -132,11 +141,16 @@ async function machineEdit(req, remove) {
 
 async function webhookEdit(req, rotate, reply) {
   const principal = await requirePrincipal(req, 'webhooks:manage');
+  const orgScope = await resolveOrganizationScope(principal, null);
   const secret = rotate ? randomToken(32) : null;
   const updated = await tx(async (client) => {
-    const row = await find(client, 'select id, organization_id from ar_webhook_endpoints where id=$1 for update',
-      [req.params.id], 'WEBHOOK_NOT_FOUND', 'Webhook não encontrado.');
-    await resolveOrganizationScope(principal, row.organization_id);
+    const row = await find(
+      client,
+      'select id, organization_id from ar_webhook_endpoints where id=$1 and ($2::uuid is null or organization_id=$2) for update',
+      [req.params.id, orgScope],
+      'WEBHOOK_NOT_FOUND',
+      'Webhook não encontrado.'
+    );
     const { rows: [result] } = await client.query(
       `update ar_webhook_endpoints set name=coalesce($2,name),secret_encrypted=coalesce($3,secret_encrypted),updated_at=now()
        where id=$1 returning id,organization_id,name,url,event_types,enabled,created_at,updated_at`,

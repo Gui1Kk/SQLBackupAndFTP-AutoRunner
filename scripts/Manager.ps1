@@ -90,21 +90,40 @@ function Start-ChildPowerShell {
     $params = @{ FilePath=$ps; ArgumentList=$line; Wait=$true; PassThru=$true }
     if ($Elevated -and -not (Test-AutoRunnerAdministrator)) { $params.Verb = 'RunAs' }
     if (-not $Visible) { $params.WindowStyle = 'Hidden' }
-    $process = Start-Process @params
-    try{$process.WaitForExit()}catch{}
-    try{$process.Refresh()}catch{}
-    $code=$null
-    try{$code=[int]$process.ExitCode}catch{}
-    if($null -eq $code){$code=1}
-    Write-ManagerLog ("Processo finalizado com código $code")
-    return $code
+    $process = $null
+    try {
+        try {
+            $process = Start-Process @params
+        }
+        catch [System.ComponentModel.Win32Exception] {
+            if ($_.Exception.NativeErrorCode -eq 1223) {
+                Write-ManagerLog 'Operação cancelada pelo usuário no prompt UAC (1223).' 'WARN'
+                return 1223
+            }
+            throw
+        }
+        try { $process.WaitForExit() } catch {}
+        try { $process.Refresh() } catch {}
+        $code = $null
+        try { $code = [int]$process.ExitCode } catch {}
+        if ($null -eq $code) { $code = 1 }
+        Write-ManagerLog ("Processo finalizado com código $code")
+        return $code
+    }
+    finally {
+        if ($process) { try { $process.Dispose() } catch {} }
+    }
 }
 
 function New-InstallRequest {
-    param($Jobs,$Execution,$Logging)
+    param($Jobs,$Execution,$Logging,[string]$PreferredSqlBackupPath = '')
+    if ([string]::IsNullOrWhiteSpace($PreferredSqlBackupPath)) {
+        try { $PreferredSqlBackupPath = [string](Get-AutoRunnerUserSettings).PreferredSqlBackupPath } catch {}
+    }
     return [pscustomobject][ordered]@{
         Product='SQLBackupAndFTP AutoRunner'
         RequestedAtUtc=[DateTime]::UtcNow.ToString('o')
+        PreferredSqlBackupPath=$PreferredSqlBackupPath
         Jobs=@($Jobs)
         Execution=$Execution
         Logging=$Logging
@@ -119,14 +138,28 @@ function Invoke-InstallerRequest {
         $requestSha=Get-AutoRunnerFileHash -Path $temp
         if([string]::IsNullOrWhiteSpace($requestSha)){throw 'Não foi possível calcular o SHA-256 da solicitação de instalação.'}
         $installer = Get-ChildScriptPath 'Install-SQLBackupAndFTP-Auto.ps1'
-        return Start-ChildPowerShell -ScriptPath $installer -Arguments @('-Mode',$Mode,'-RequestFile',$temp,'-RequestSha256',$requestSha,'-SupportDir',$SupportDir,'-TaskName',$TaskName,'-TaskPath',$TaskPath,'-Quiet') -Elevated
+        $code = Start-ChildPowerShell -ScriptPath $installer -Arguments @('-Mode',$Mode,'-RequestFile',$temp,'-RequestSha256',$requestSha,'-SupportDir',$SupportDir,'-TaskName',$TaskName,'-TaskPath',$TaskPath,'-Quiet') -Elevated
+        if ($code -eq -1) {
+            Start-Sleep -Milliseconds 350
+            $check = Test-AutoRunnerInstallation -SupportDir $SupportDir -TaskName $TaskName -TaskPath $TaskPath
+            if ($check.IsValid) { return 0 }
+            return 1
+        }
+        return $code
     }
     finally { Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue }
 }
 
 function Invoke-RepairCore {
     $installer = Get-ChildScriptPath 'Install-SQLBackupAndFTP-Auto.ps1'
-    return Start-ChildPowerShell -ScriptPath $installer -Arguments @('-Mode','Repair','-SupportDir',$SupportDir,'-TaskName',$TaskName,'-TaskPath',$TaskPath,'-Quiet') -Elevated
+    $code = Start-ChildPowerShell -ScriptPath $installer -Arguments @('-Mode','Repair','-SupportDir',$SupportDir,'-TaskName',$TaskName,'-TaskPath',$TaskPath,'-Quiet') -Elevated
+    if ($code -eq -1) {
+        Start-Sleep -Milliseconds 350
+        $check = Test-AutoRunnerInstallation -SupportDir $SupportDir -TaskName $TaskName -TaskPath $TaskPath
+        if ($check.IsValid) { return 0 }
+        return 1
+    }
+    return $code
 }
 
 function Invoke-ValidateCore {
@@ -153,7 +186,11 @@ function Invoke-UninstallCore {
     param([switch]$Keep)
     $uninstaller = Get-ChildScriptPath 'Uninstall-SQLBackupAndFTP-Auto.ps1'
     $args = @('-SupportDir',$SupportDir,'-TaskName',$TaskName,'-TaskPath',$TaskPath,'-Quiet')
-    if ($Keep) { $args += '-KeepDiagnostics' }
+    if ($Keep) {
+        $args += '-KeepDiagnostics'
+        $desktopDir = [Environment]::GetFolderPath('Desktop')
+        if (-not [string]::IsNullOrWhiteSpace($desktopDir)) { $args += @('-ArchiveDirectory', $desktopDir) }
+    }
     $code=Start-ChildPowerShell -ScriptPath $uninstaller -Arguments $args -Elevated
     # Algumas combinações PowerShell 5.1 + ShellExecute/RunAs retornam -1 mesmo
     # depois do processo elevado encerrar. Nesse caso valide o estado real em vez
@@ -218,7 +255,13 @@ function Invoke-RemoteAgentEnrollmentCore {
 function Invoke-RemoteAgentDisconnectCore {
     $agentScript=Get-RemoteAgentScriptPath
     if(-not $agentScript){throw 'Remote Agent não está disponível na instalação atual.'}
-    return Start-ChildPowerShell -ScriptPath $agentScript -Arguments @('-UninstallTask') -Elevated
+    $code = Start-ChildPowerShell -ScriptPath $agentScript -Arguments @('-UninstallTask') -Elevated
+    if ($code -eq -1) {
+        Start-Sleep -Milliseconds 350
+        if (-not (Get-RemoteAgentStatus).HasTask) { return 0 }
+        return 1
+    }
+    return $code
 }
 
 function Get-CurrentStatus {
@@ -398,7 +441,7 @@ function Show-ConsoleMenu {
 
 function Show-Gui {
     [CmdletBinding()]
-    param([switch]$SmokeTest,[switch]$TutorialSmokeTest)
+    param([switch]$SmokeTest,[switch]$TutorialSmokeTest,[string]$InitialAction='Menu')
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
     [Windows.Forms.Application]::EnableVisualStyles()
@@ -651,13 +694,19 @@ public static class NativeUi {
     $brandGrid.Dock='Fill';$brandGrid.Margin=0;$brandGrid.ColumnCount=2;$brandGrid.RowCount=1
     [void]$brandGrid.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Absolute,56)))
     [void]$brandGrid.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Percent,100)))
+    $logo=$null
     $mainLogoPath=Join-Path $rootDir 'assets\AutoRunner.png'
     if(-not(Test-Path -LiteralPath $mainLogoPath)){$mainLogoPath=Join-Path $SupportDir 'assets\AutoRunner.png'}
     if(Test-Path -LiteralPath $mainLogoPath){
+        $logoStream=$null;$tmpImg=$null
         try{
-            $logo=New-Object Windows.Forms.PictureBox;$logo.Image=[Drawing.Image]::FromFile($mainLogoPath);$logo.SizeMode='Zoom';$logo.Dock='Fill';$logo.Margin=New-Object Windows.Forms.Padding(0,7,10,15)
+            $logoBytes=[IO.File]::ReadAllBytes($mainLogoPath)
+            $logoStream=New-Object IO.MemoryStream(,$logoBytes)
+            $tmpImg=[Drawing.Image]::FromStream($logoStream)
+            $logo=New-Object Windows.Forms.PictureBox;$logo.Image=New-Object Drawing.Bitmap($tmpImg);$logo.SizeMode='Zoom';$logo.Dock='Fill';$logo.Margin=New-Object Windows.Forms.Padding(0,7,10,15)
             [void]$brandGrid.Controls.Add($logo,0,0)
         }catch{Write-ManagerLog ("Não foi possível carregar o logotipo: "+$_.Exception.Message) 'WARN'}
+        finally{if($tmpImg){$tmpImg.Dispose()};if($logoStream){$logoStream.Dispose()}}
     }
     $brandTextGrid=New-Object Windows.Forms.TableLayoutPanel
     $brandTextGrid.Dock='Fill';$brandTextGrid.Margin=0;$brandTextGrid.ColumnCount=1;$brandTextGrid.RowCount=2
@@ -1059,87 +1108,214 @@ public static class NativeUi {
         }
     }
 
+    $script:ActiveAsyncTimers=[System.Collections.Generic.List[object]]::new()
+    function Start-GuiBackgroundRunspace {
+        param(
+            [Parameter(Mandatory=$true)][scriptblock]$Work,
+            [Parameter(Mandatory=$true)][scriptblock]$OnComplete,
+            [hashtable]$Parameters=@{}
+        )
+        $psInstance=[PowerShell]::Create()
+        [void]$psInstance.AddScript({
+            param($ModPath,$InnerWork,$InnerParams)
+            Set-StrictMode -Version 2.0
+            $ErrorActionPreference='Stop'
+            Import-Module $ModPath -Force -DisableNameChecking
+            & $InnerWork @InnerParams
+        }).AddArgument($modulePath).AddArgument($Work).AddArgument($Parameters)
+        $asyncHandle=$psInstance.BeginInvoke()
+        $pollTimer=New-Object Windows.Forms.Timer
+        $pollTimer.Interval=120
+        $stateObj=[pscustomobject]@{Ps=$psInstance;Handle=$asyncHandle;Timer=$pollTimer;Callback=$OnComplete}
+        [void]$script:ActiveAsyncTimers.Add($stateObj)
+        $pollTimer.Tag=$stateObj
+        $pollTimer.Add_Tick({
+            param($sender,$e)
+            $st=$sender.Tag
+            if(-not $st -or -not $st.Handle.IsCompleted){return}
+            $sender.Stop()
+            [void]$script:ActiveAsyncTimers.Remove($st)
+            $errObj=$null;$outputVal=$null
+            try{
+                $outputVal=$st.Ps.EndInvoke($st.Handle)
+                if($st.Ps.Streams.Error.Count -gt 0){$errObj=$st.Ps.Streams.Error[0].Exception}
+            }catch{$errObj=$_.Exception}
+            finally{
+                try{$st.Ps.Dispose()}catch{}
+                try{$sender.Dispose()}catch{}
+            }
+            if(-not $form.IsDisposed){
+                & $st.Callback $outputVal $errObj
+            }
+        })
+        $pollTimer.Start()
+    }
+
+    function Start-GuiAsyncChildProcess {
+        param(
+            [Parameter(Mandatory=$true)][string]$ScriptPath,
+            [string[]]$Arguments=@(),
+            [switch]$Elevated,
+            [Parameter(Mandatory=$true)][scriptblock]$OnComplete
+        )
+        $psExe=Get-AutoRunnerWindowsPowerShellPath
+        $all=@('-NoProfile','-ExecutionPolicy','Bypass','-File',$ScriptPath)+$Arguments
+        $line=Join-AutoRunnerProcessArguments -Arguments $all
+        Write-ManagerLog ("Executando processo filho assíncrono. Script: $ScriptPath; elevado: $Elevated")
+        $params=@{FilePath=$psExe;ArgumentList=$line;WindowStyle='Hidden';PassThru=$true}
+        if($Elevated -and -not (Test-AutoRunnerAdministrator)){$params.Verb='RunAs'}
+        $proc=$null
+        try{$proc=Start-Process @params}
+        catch [System.ComponentModel.Win32Exception]{
+            if($_.Exception.NativeErrorCode -eq 1223){
+                Write-ManagerLog 'Operação cancelada pelo usuário no prompt UAC (1223).' 'WARN'
+                & $OnComplete 1223 $null
+                return
+            }
+            & $OnComplete 1 $_.Exception
+            return
+        }
+        catch{
+            & $OnComplete 1 $_.Exception
+            return
+        }
+        $pollTimer=New-Object Windows.Forms.Timer
+        $pollTimer.Interval=150
+        $stateObj=[pscustomobject]@{Process=$proc;Timer=$pollTimer;Callback=$OnComplete}
+        [void]$script:ActiveAsyncTimers.Add($stateObj)
+        $pollTimer.Tag=$stateObj
+        $pollTimer.Add_Tick({
+            param($sender,$e)
+            $st=$sender.Tag
+            if(-not $st){$sender.Stop();return}
+            $exited=$false
+            try{$exited=$st.Process.HasExited}catch{$exited=$true}
+            if(-not $exited){return}
+            $sender.Stop()
+            [void]$script:ActiveAsyncTimers.Remove($st)
+            $code=1
+            try{$st.Process.Refresh();$code=[int]$st.Process.ExitCode}catch{$code=1}
+            try{$st.Process.Dispose()}catch{}
+            try{$sender.Dispose()}catch{}
+            Write-ManagerLog ("Processo assíncrono finalizado com código $code")
+            if(-not $form.IsDisposed){
+                & $st.Callback $code $null
+            }
+        })
+        $pollTimer.Start()
+    }
+
     function Show-SqlBackupLocationDialog {
         $dialog=New-Object Windows.Forms.Form
-        $dialog.Text='Localizar SQLBackupAndFTP';$dialog.Size=[Drawing.Size]::new(820,500);$dialog.MinimumSize=[Drawing.Size]::new(720,440);$dialog.StartPosition='CenterParent';$dialog.AutoScaleMode=[Windows.Forms.AutoScaleMode]::Dpi;$dialog.AutoScroll=$true;$dialog.Font=$form.Font;if($form.Icon){$dialog.Icon=$form.Icon}
-        $info=New-Object Windows.Forms.Label;$info.Text='Selecione uma instalação validada. A pasta precisa conter SqlBak.Job.Cli.exe.';$info.Location=[Drawing.Point]::new(20,20);$info.AutoSize=$true
-        $list=New-Object Windows.Forms.ListBox;$list.Location=[Drawing.Point]::new(20,55);$list.Size=[Drawing.Size]::new(760,270);$list.Anchor='Top,Bottom,Left,Right';$list.HorizontalScrollbar=$true
-        $auto=New-Object Windows.Forms.Button;$auto.Text='Procurar automaticamente';$auto.Location=[Drawing.Point]::new(20,345);$auto.Size=[Drawing.Size]::new(200,40);$auto.Anchor='Bottom,Left'
-        $manual=New-Object Windows.Forms.Button;$manual.Text='Selecionar pasta';$manual.Location=[Drawing.Point]::new(230,345);$manual.Size=[Drawing.Size]::new(150,40);$manual.Anchor='Bottom,Left'
-        $save=New-Object Windows.Forms.Button;$save.Text='Usar selecionada';$save.Location=[Drawing.Point]::new(530,395);$save.Size=[Drawing.Size]::new(140,40);$save.Anchor='Bottom,Right'
-        $cancel=New-Object Windows.Forms.Button;$cancel.Text='Cancelar';$cancel.Location=[Drawing.Point]::new(680,395);$cancel.Size=[Drawing.Size]::new(100,40);$cancel.Anchor='Bottom,Right';$cancel.DialogResult='Cancel'
-        $dialog.Controls.AddRange(@($info,$list,$auto,$manual,$save,$cancel));$dialog.CancelButton=$cancel
-        $script:locationCandidates=@()
-        $refreshList={
-            $list.Items.Clear()
-            foreach($candidate in @($script:locationCandidates)){
-                $version=if($candidate.AppVersion){$candidate.AppVersion}else{$candidate.CliVersion}
-                [void]$list.Items.Add(("{0} | versão {1} | {2}" -f $candidate.InstallDir,$version,(@($candidate.DetectionSources)[0])))
+        try{
+            $dialog.Text='Localizar SQLBackupAndFTP';$dialog.Size=[Drawing.Size]::new(820,500);$dialog.MinimumSize=[Drawing.Size]::new(720,440);$dialog.StartPosition='CenterParent';$dialog.AutoScaleMode=[Windows.Forms.AutoScaleMode]::Dpi;$dialog.AutoScroll=$true;$dialog.Font=$form.Font;if($form.Icon){$dialog.Icon=$form.Icon}
+            $info=New-Object Windows.Forms.Label;$info.Text='Selecione uma instalação validada. A pasta precisa conter SqlBak.Job.Cli.exe.';$info.Location=[Drawing.Point]::new(20,20);$info.AutoSize=$true
+            $list=New-Object Windows.Forms.ListBox;$list.Location=[Drawing.Point]::new(20,55);$list.Size=[Drawing.Size]::new(760,270);$list.Anchor='Top,Bottom,Left,Right';$list.HorizontalScrollbar=$true
+            $auto=New-Object Windows.Forms.Button;$auto.Text='Procurar automaticamente';$auto.Location=[Drawing.Point]::new(20,345);$auto.Size=[Drawing.Size]::new(200,40);$auto.Anchor='Bottom,Left'
+            $manual=New-Object Windows.Forms.Button;$manual.Text='Selecionar pasta';$manual.Location=[Drawing.Point]::new(230,345);$manual.Size=[Drawing.Size]::new(150,40);$manual.Anchor='Bottom,Left'
+            $save=New-Object Windows.Forms.Button;$save.Text='Usar selecionada';$save.Location=[Drawing.Point]::new(530,395);$save.Size=[Drawing.Size]::new(140,40);$save.Anchor='Bottom,Right'
+            $cancel=New-Object Windows.Forms.Button;$cancel.Text='Cancelar';$cancel.Location=[Drawing.Point]::new(680,395);$cancel.Size=[Drawing.Size]::new(100,40);$cancel.Anchor='Bottom,Right';$cancel.DialogResult='Cancel'
+            $dialog.Controls.AddRange(@($info,$list,$auto,$manual,$save,$cancel));$dialog.CancelButton=$cancel
+            $script:locationCandidates=@()
+            $refreshList={
+                if($dialog.IsDisposed){return}
+                $list.Items.Clear()
+                foreach($candidate in @($script:locationCandidates)){
+                    $version=if($candidate.AppVersion){$candidate.AppVersion}else{$candidate.CliVersion}
+                    [void]$list.Items.Add(("{0} | versão {1} | {2}" -f $candidate.InstallDir,$version,(@($candidate.DetectionSources)[0])))
+                }
+                if($list.Items.Count -gt 0){$list.SelectedIndex=0}
             }
-            if($list.Items.Count -gt 0){$list.SelectedIndex=0}
+            $auto.Add_Click({
+                $auto.Enabled=$false;$manual.Enabled=$false;$save.Enabled=$false;$dialog.UseWaitCursor=$true;$auto.Text='Procurando...'
+                Start-GuiBackgroundRunspace -Work { @(Find-SqlBackupAndFTPInstallations -DeepSearch) } -OnComplete {
+                    param($res,$err)
+                    if($dialog.IsDisposed){return}
+                    try{
+                        $dialog.UseWaitCursor=$false;$auto.Enabled=$true;$manual.Enabled=$true;$save.Enabled=$true;$auto.Text='Procurar automaticamente'
+                        if($err){[Windows.Forms.MessageBox]::Show($err.Message,'Erro na busca','OK','Error')|Out-Null;return}
+                        $script:locationCandidates=@($res)
+                        &$refreshList
+                        if($script:locationCandidates.Count -eq 0){[Windows.Forms.MessageBox]::Show('Nenhuma instalação válida foi localizada. Use Selecionar pasta.','Localização','OK','Warning')|Out-Null}
+                    }catch{
+                        $dialog.UseWaitCursor=$false;$auto.Enabled=$true;$manual.Enabled=$true;$save.Enabled=$true;$auto.Text='Procurar automaticamente'
+                    }
+                }
+            })
+            $manual.Add_Click({
+                $folder=New-Object Windows.Forms.FolderBrowserDialog
+                try{
+                    $folder.Description='Selecione a pasta do SQLBackupAndFTP que contém SqlBak.Job.Cli.exe';$folder.ShowNewFolderButton=$false
+                    $settings=Get-AutoRunnerUserSettings;if($settings.PreferredSqlBackupPath -and (Test-Path -LiteralPath $settings.PreferredSqlBackupPath)){$folder.SelectedPath=$settings.PreferredSqlBackupPath}
+                    if($folder.ShowDialog($dialog) -eq 'OK'){
+                        $validated=Test-SqlBackupAndFTPDirectory -Path $folder.SelectedPath
+                        if(-not $validated){[Windows.Forms.MessageBox]::Show('A pasta não contém SqlBak.Job.Cli.exe ou não é uma instalação compatível.','Pasta inválida','OK','Error')|Out-Null;return}
+                        $candidate=Get-SqlBackupAndFTPInstall -PreferredPath $folder.SelectedPath
+                        $script:locationCandidates=@($candidate)+@($script:locationCandidates|Where-Object{$_.InstallDir -ine $candidate.InstallDir});&$refreshList
+                    }
+                }finally{$folder.Dispose()}
+            })
+            $save.Add_Click({
+                if($list.SelectedIndex -lt 0){[Windows.Forms.MessageBox]::Show('Selecione uma instalação.','Localização','OK','Warning')|Out-Null;return}
+                $selected=$script:locationCandidates[$list.SelectedIndex]
+                Set-AutoRunnerUserSettings -PreferredSqlBackupPath $selected.InstallDir -PreferredSqlBackupCliPath $selected.CliPath -PreferredSqlBackupAppPath $selected.AppPath -DetectionSource (@($selected.DetectionSources)-join '; ')
+                $dialog.DialogResult='OK';$dialog.Close()
+            })
+            try{$script:locationCandidates=@(Find-SqlBackupAndFTPInstallations)}catch{$script:locationCandidates=@()}
+            &$refreshList
+            Set-WindowOnActiveScreen -Window $dialog -PreferredWidth 820 -PreferredHeight 500 -MinimumWidth 720 -MinimumHeight 440
+            [void]$dialog.ShowDialog($form)
+        }finally{
+            if($dialog -and -not $dialog.IsDisposed){$dialog.Dispose()}
         }
-        $auto.Add_Click({
-            try{$dialog.UseWaitCursor=$true;$script:locationCandidates=@(Find-SqlBackupAndFTPInstallations -DeepSearch);$dialog.UseWaitCursor=$false;&$refreshList;if($script:locationCandidates.Count -eq 0){[Windows.Forms.MessageBox]::Show('Nenhuma instalação válida foi localizada. Use Selecionar pasta.','Localização','OK','Warning')|Out-Null}}
-            catch{$dialog.UseWaitCursor=$false;[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Erro na busca','OK','Error')|Out-Null}
-        })
-        $manual.Add_Click({
-            $folder=New-Object Windows.Forms.FolderBrowserDialog;$folder.Description='Selecione a pasta do SQLBackupAndFTP que contém SqlBak.Job.Cli.exe';$folder.ShowNewFolderButton=$false
-            $settings=Get-AutoRunnerUserSettings;if($settings.PreferredSqlBackupPath -and (Test-Path -LiteralPath $settings.PreferredSqlBackupPath)){$folder.SelectedPath=$settings.PreferredSqlBackupPath}
-            if($folder.ShowDialog($dialog) -eq 'OK'){
-                $validated=Test-SqlBackupAndFTPDirectory -Path $folder.SelectedPath
-                if(-not $validated){[Windows.Forms.MessageBox]::Show('A pasta não contém SqlBak.Job.Cli.exe ou não é uma instalação compatível.','Pasta inválida','OK','Error')|Out-Null;return}
-                $candidate=Get-SqlBackupAndFTPInstall -PreferredPath $folder.SelectedPath
-                $script:locationCandidates=@($candidate)+@($script:locationCandidates|Where-Object{$_.InstallDir -ine $candidate.InstallDir});&$refreshList
-            }
-        })
-        $save.Add_Click({
-            if($list.SelectedIndex -lt 0){[Windows.Forms.MessageBox]::Show('Selecione uma instalação.','Localização','OK','Warning')|Out-Null;return}
-            $selected=$script:locationCandidates[$list.SelectedIndex]
-            Set-AutoRunnerUserSettings -PreferredSqlBackupPath $selected.InstallDir -PreferredSqlBackupCliPath $selected.CliPath -PreferredSqlBackupAppPath $selected.AppPath -DetectionSource (@($selected.DetectionSources)-join '; ')
-            $dialog.DialogResult='OK';$dialog.Close()
-        })
-        try{$script:locationCandidates=@(Find-SqlBackupAndFTPInstallations)}catch{$script:locationCandidates=@()}
-        &$refreshList
-        Set-WindowOnActiveScreen -Window $dialog -PreferredWidth 820 -PreferredHeight 500 -MinimumWidth 720 -MinimumHeight 440
-        [void]$dialog.ShowDialog($form)
-        Refresh-StatusUi
+        if(-not $form.IsDisposed){Refresh-StatusUi}
     }
 
     function Show-ControlPlaneEnrollmentDialog {
         $dialog=New-Object Windows.Forms.Form
-        $dialog.Text='Conectar ao AutoRunner Control Plane';$dialog.StartPosition='CenterParent';$dialog.AutoScaleMode=[Windows.Forms.AutoScaleMode]::Dpi;$dialog.MinimumSize=[Drawing.Size]::new(620,380);$dialog.Size=[Drawing.Size]::new(700,430);$dialog.Font=$form.Font;if($form.Icon){$dialog.Icon=$form.Icon}
-        $layout=New-Object Windows.Forms.TableLayoutPanel;$layout.Dock='Fill';$layout.Padding=New-Object Windows.Forms.Padding(22);$layout.ColumnCount=1;$layout.RowCount=5
-        [void]$layout.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Percent,100)))
-        foreach($h in @(48,40,28,42,52)){[void]$layout.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,$h)))}
-        $intro=New-Object Windows.Forms.Label;$intro.Text='Gere um token de uso único na aba Matrículas da Central e cole-o abaixo.';$intro.Dock='Fill';$intro.ForeColor=$colorMuted;$intro.AutoEllipsis=$true
-        $centralAddress=New-Object Windows.Forms.Label;$centralAddress.Text=Get-AutoRunnerControlPlaneUrl;$centralAddress.Dock='Fill';$centralAddress.ForeColor=$colorText
-        $tokenLabel=New-Object Windows.Forms.Label;$tokenLabel.Text='Token de matrícula';$tokenLabel.Dock='Fill';$tokenLabel.TextAlign='BottomLeft'
-        $token=New-Object Windows.Forms.TextBox;$token.Dock='Fill';$token.UseSystemPasswordChar=$true;$token.Font=New-Object Drawing.Font('Consolas',10)
-        $buttons=New-Object Windows.Forms.FlowLayoutPanel;$buttons.Dock='Fill';$buttons.FlowDirection='RightToLeft';$buttons.WrapContents=$false
-        $connect=New-ModernButton 'Conectar' 'Primary' 38;$connect.Width=130;$connect.Dock='None'
-        $cancel=New-ModernButton 'Cancelar' 'Secondary' 38;$cancel.Width=110;$cancel.Dock='None';$cancel.DialogResult='Cancel'
-        [void]$buttons.Controls.Add($connect);[void]$buttons.Controls.Add($cancel)
-        @($intro,$centralAddress,$tokenLabel,$token,$buttons)|ForEach-Object{[void]$layout.Controls.Add($_,0,$layout.Controls.Count)}
-        $dialog.Controls.Add($layout);$dialog.CancelButton=$cancel
-        $connect.Add_Click({
-            try{
-                if([string]::IsNullOrWhiteSpace($token.Text)){[Windows.Forms.MessageBox]::Show('Informe o token de matrícula.','Central AutoRunner','OK','Warning')|Out-Null;return}
-                $dialog.Enabled=$false;$code=Invoke-RemoteAgentEnrollmentCore -Token $token.Text;$dialog.Enabled=$true
-                if($code -eq -1){
-                    $remote=Get-RemoteAgentStatus
-                    if($remote.IsEnrolled){$code=if($remote.NeedsRepair){25}else{0}}
-                }
-                if($code -eq 25){$dialog.DialogResult='Retry';$dialog.Close()}
-                if($code -ne 0){throw (Get-AutoRunnerEnrollmentErrorMessage $code)}
-                [Windows.Forms.MessageBox]::Show('Máquina matriculada. Confira se o agente aparece online no painel da Central.','Central AutoRunner','OK','Information')|Out-Null
-                $dialog.DialogResult='OK';$dialog.Close()
-            }catch{$dialog.Enabled=$true;[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Control Plane','OK','Error')|Out-Null}
-        })
-        Set-WindowOnActiveScreen -Window $dialog -PreferredWidth 700 -PreferredHeight 430 -MinimumWidth 620 -MinimumHeight 380
-        [void]$dialog.ShowDialog($form);Refresh-StatusUi
+        try{
+            $dialog.Text='Conectar ao AutoRunner Control Plane';$dialog.StartPosition='CenterParent';$dialog.AutoScaleMode=[Windows.Forms.AutoScaleMode]::Dpi;$dialog.MinimumSize=[Drawing.Size]::new(620,380);$dialog.Size=[Drawing.Size]::new(700,430);$dialog.Font=$form.Font;if($form.Icon){$dialog.Icon=$form.Icon}
+            $layout=New-Object Windows.Forms.TableLayoutPanel;$layout.Dock='Fill';$layout.Padding=New-Object Windows.Forms.Padding(22);$layout.ColumnCount=1;$layout.RowCount=5
+            [void]$layout.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Percent,100)))
+            foreach($h in @(48,40,28,42,52)){[void]$layout.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,$h)))}
+            $intro=New-Object Windows.Forms.Label;$intro.Text='Gere um token de uso único na aba Matrículas da Central e cole-o abaixo.';$intro.Dock='Fill';$intro.ForeColor=$colorMuted;$intro.AutoEllipsis=$true
+            $centralAddress=New-Object Windows.Forms.Label;$centralAddress.Text=Get-AutoRunnerControlPlaneUrl;$centralAddress.Dock='Fill';$centralAddress.ForeColor=$colorText
+            $tokenLabel=New-Object Windows.Forms.Label;$tokenLabel.Text='Token de matrícula';$tokenLabel.Dock='Fill';$tokenLabel.TextAlign='BottomLeft'
+            $token=New-Object Windows.Forms.TextBox;$token.Dock='Fill';$token.UseSystemPasswordChar=$true;$token.Font=New-Object Drawing.Font('Consolas',10)
+            $buttons=New-Object Windows.Forms.FlowLayoutPanel;$buttons.Dock='Fill';$buttons.FlowDirection='RightToLeft';$buttons.WrapContents=$false
+            $connect=New-ModernButton 'Conectar' 'Primary' 38;$connect.Width=130;$connect.Dock='None'
+            $cancel=New-ModernButton 'Cancelar' 'Secondary' 38;$cancel.Width=110;$cancel.Dock='None';$cancel.DialogResult='Cancel'
+            [void]$buttons.Controls.Add($connect);[void]$buttons.Controls.Add($cancel)
+            @($intro,$centralAddress,$tokenLabel,$token,$buttons)|ForEach-Object{[void]$layout.Controls.Add($_,0,$layout.Controls.Count)}
+            $dialog.Controls.Add($layout);$dialog.CancelButton=$cancel
+            $connect.Add_Click({
+                try{
+                    if([string]::IsNullOrWhiteSpace($token.Text)){[Windows.Forms.MessageBox]::Show('Informe o token de matrícula.','Central AutoRunner','OK','Warning')|Out-Null;return}
+                    $dialog.Enabled=$false
+                    $code=Invoke-RemoteAgentEnrollmentCore -Token $token.Text
+                    if($code -eq 1223){[Windows.Forms.MessageBox]::Show('Operação cancelada pelo usuário (UAC).','Central AutoRunner','OK','Information')|Out-Null;return}
+                    if($code -eq -1){
+                        Start-Sleep -Milliseconds 350
+                        $remote=Get-RemoteAgentStatus
+                        if($remote.IsEnrolled){$code=if($remote.NeedsRepair){25}else{0}}
+                    }
+                    if($code -eq 25){$dialog.DialogResult='Retry';$dialog.Close();return}
+                    if($code -ne 0){throw (Get-AutoRunnerEnrollmentErrorMessage $code)}
+                    [Windows.Forms.MessageBox]::Show('Máquina matriculada. Confira se o agente aparece online no painel da Central.','Central AutoRunner','OK','Information')|Out-Null
+                    $dialog.DialogResult='OK';$dialog.Close()
+                }catch{[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Control Plane','OK','Error')|Out-Null}
+                finally{if(-not $dialog.IsDisposed){$dialog.Enabled=$true}}
+            })
+            Set-WindowOnActiveScreen -Window $dialog -PreferredWidth 700 -PreferredHeight 430 -MinimumWidth 620 -MinimumHeight 380
+            [void]$dialog.ShowDialog($form)
+        }finally{
+            if($dialog -and -not $dialog.IsDisposed){$dialog.Dispose()}
+        }
+        if(-not $form.IsDisposed){Refresh-StatusUi}
     }
 
     function Refresh-StatusUi {
+        if($form.IsDisposed){return}
         $s=Get-CurrentStatus
         $lines=[System.Collections.Generic.List[string]]::new()
         foreach($statusError in @($s.Installed.Errors)){ $lines.Add('Aviso: ' + $statusError) }
@@ -1196,7 +1372,17 @@ public static class NativeUi {
         }
         if($s.Installed.State -and $s.Installed.State.LastRunCompletedUtc){
             $lastResult=[string]$s.Installed.State.LastResult
-            $lastCard.Dot.ForeColor=if($lastResult -match '(?i)success|sucesso|complete|conclu'){ $colorGreen }elseif($lastResult -match '(?i)fail|erro|falha'){ $colorRed }else{ $colorAmber }
+            $lastExit=Get-AutoRunnerPropertyValue -InputObject $s.Installed.State -Name 'LastExitCode'
+            $parsedExit=0
+            if($null -eq $lastExit -or [string]::IsNullOrWhiteSpace([string]$lastExit)){
+                $lastCard.Dot.ForeColor=$colorMuted
+            }elseif([int]::TryParse([string]$lastExit,[ref]$parsedExit)){
+                if($parsedExit -eq 0){$lastCard.Dot.ForeColor=$colorGreen}
+                elseif($parsedExit -eq 12){$lastCard.Dot.ForeColor=$colorAmber}
+                else{$lastCard.Dot.ForeColor=$colorRed}
+            }else{
+                $lastCard.Dot.ForeColor=$colorMuted
+            }
             $lastCard.Title.Text=if([string]::IsNullOrWhiteSpace($lastResult)){'Registrada'}else{$lastResult}
             $lastCard.Detail.Text=([string]$s.Installed.State.LastRunCompletedUtc)
         }else{
@@ -1246,16 +1432,27 @@ public static class NativeUi {
     $script:UpdateCheckManual=$false
     $updatePollTimer=New-Object Windows.Forms.Timer
     $updatePollTimer.Interval=450
+    $backgroundUpdateTimer=New-Object Windows.Forms.Timer
+    $backgroundUpdateTimer.Interval=((Get-AutoRunnerRandomUpdateIntervalSeconds) * 1000)
 
     function Start-AutoRunnerUpdateInstall([string]$Tag){
         if([string]::IsNullOrWhiteSpace($Tag)){return}
         $updater=Get-ChildScriptPath 'Update-AutoRunner.ps1'
         if(-not(Test-Path -LiteralPath $updater -PathType Leaf)){throw 'Updater integrado não encontrado. Use Reparar aplicativo.'}
         $ps=Get-AutoRunnerWindowsPowerShellPath
-        $args=@('-NoProfile','-ExecutionPolicy','Bypass','-File',$updater,'-Tag',$Tag)
+        $args=@('-NoProfile','-ExecutionPolicy','Bypass','-File',$updater,'-Tag',$Tag,'-SupportDir',$SupportDir)
         $line=Join-AutoRunnerProcessArguments -Arguments $args
-        [void](Start-Process -FilePath $ps -ArgumentList $line -Verb RunAs -PassThru)
-        $form.Close()
+        try{
+            $proc=Start-Process -FilePath $ps -ArgumentList $line -Verb RunAs -PassThru
+            if($proc){try{$proc.Dispose()}catch{}}
+            $form.Close()
+        }catch [System.ComponentModel.Win32Exception]{
+            if($_.Exception.NativeErrorCode -eq 1223){
+                Write-ManagerLog 'Atualização cancelada pelo usuário no prompt UAC (1223).' 'WARN'
+                return
+            }
+            throw
+        }
     }
 
     function Show-AutoRunnerUpdateResult($result,[bool]$Manual){
@@ -1268,8 +1465,22 @@ public static class NativeUi {
             if($Manual){[Windows.Forms.MessageBox]::Show(('Você já está na versão mais recente disponível para este canal: '+[string]$result.Current+'.'),'Atualizações','OK','Information')|Out-Null}
             return
         }
-        $settings=Get-AutoRunnerUserSettings
-        if(-not $Manual -and [string]$settings.SkippedUpdateTag -eq [string]$result.Tag){return}
+        if(-not $Manual){
+            # Em segundo plano nunca abre MessageBox na inicialização. Dispara a tarefa
+            # silenciosa registrada (zero prompts UAC) ou informa discretamente na barra lateral.
+            try{
+                $autoTask=Get-ScheduledTask -TaskName 'SQLBackupAndFTP AutoRunner AutoUpdate' -TaskPath '\Alpha Software\' -ErrorAction SilentlyContinue
+                if($autoTask){
+                    Start-ScheduledTask -TaskName 'SQLBackupAndFTP AutoRunner AutoUpdate' -TaskPath '\Alpha Software\' -ErrorAction Stop
+                    Write-ManagerLog ("Atualização silenciosa $($result.DisplayVersion) disparada via tarefa agendada.") 'INFO'
+                    return
+                }
+            }catch{
+                Write-ManagerLog ('Não foi possível disparar tarefa de atualização silenciosa: '+$_.Exception.Message) 'WARN'
+            }
+            if(-not $form.IsDisposed){$btnUpdates.Text=("Atualizar ($($result.DisplayVersion))")}
+            return
+        }
         $message="Nova versão disponível: $($result.DisplayVersion)`r`nAtual: $($result.Current)`r`n`r`nDeseja baixar e iniciar a atualização agora?`r`n`r`nSim = atualizar agora`r`nNão = lembrar depois`r`nCancelar = ignorar esta versão"
         $answer=[Windows.Forms.MessageBox]::Show($message,'Atualização do AutoRunner','YesNoCancel','Information')
         if($answer -eq 'Yes'){
@@ -1287,7 +1498,7 @@ public static class NativeUi {
             if($Manual){[Windows.Forms.MessageBox]::Show('Já existe uma verificação de atualização em andamento.','Atualizações','OK','Information')|Out-Null}
             return
         }
-        if(-not $Manual -and -not(Test-AutoRunnerShouldCheckUpdates)){return}
+        if(-not $Manual -and -not(Test-AutoRunnerShouldCheckUpdates -SupportDir $SupportDir)){return}
         $checker=Get-ChildScriptPath 'Check-Updates.ps1'
         if(-not(Test-Path -LiteralPath $checker -PathType Leaf)){
             if($Manual){[Windows.Forms.MessageBox]::Show('Componente de atualização ausente. Use Reparar aplicativo.','Atualizações','OK','Error')|Out-Null}
@@ -1295,20 +1506,28 @@ public static class NativeUi {
         }
         $output=Join-Path $env:TEMP ('SQLBackupAndFTPAuto-update-'+$PID+'-'+[Guid]::NewGuid().ToString('N')+'.json')
         $ps=Get-AutoRunnerWindowsPowerShellPath
-        $args=@('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',$checker,'-OutputPath',$output)
+        $args=@('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',$checker,'-OutputPath',$output,'-SupportDir',$SupportDir)
         if((Get-AutoRunnerReleaseChannel) -ne 'Stable'){$args+='-IncludePrerelease'}
+        if($Manual){$args+='-Force'}
         $line=Join-AutoRunnerProcessArguments -Arguments $args
         try{
             $script:UpdateCheckManual=$Manual
             $script:UpdateCheckOutput=$output
             $script:UpdateCheckProcess=Start-Process -FilePath $ps -ArgumentList $line -WindowStyle Hidden -PassThru
-            $btnUpdates.Enabled=$false;$btnUpdates.Text='Verificando...'
+            if($Manual){$btnUpdates.Enabled=$false;$btnUpdates.Text='Verificando...'}
             $updatePollTimer.Start()
         }catch{
-            $btnUpdates.Enabled=$true;$btnUpdates.Text='Verificar atualizações'
+            if($Manual){$btnUpdates.Enabled=$true;$btnUpdates.Text='Verificar atualizações'}
             if($Manual){[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Atualizações','OK','Error')|Out-Null}
         }
     }
+
+    $backgroundUpdateTimer.Add_Tick({
+        try{
+            $backgroundUpdateTimer.Interval=((Get-AutoRunnerRandomUpdateIntervalSeconds) * 1000)
+            Start-AutoRunnerUpdateCheck $false
+        }catch{Write-ManagerLog ('Falha no agendador interno de atualização: '+$_.Exception.Message) 'WARN'}
+    })
 
     $updatePollTimer.Add_Tick({
         try{
@@ -1316,11 +1535,12 @@ public static class NativeUi {
             $finished=($script:UpdateCheckProcess -and $script:UpdateCheckProcess.HasExited)
             if(-not $ready -and -not $finished){return}
             $updatePollTimer.Stop()
-            $btnUpdates.Enabled=$true;$btnUpdates.Text='Verificar atualizações'
+            $wasManual=[bool]$script:UpdateCheckManual
+            if($wasManual){$btnUpdates.Enabled=$true;$btnUpdates.Text='Verificar atualizações'}
             if($ready){
                 $result=Read-AutoRunnerJson -Path $script:UpdateCheckOutput
-                Show-AutoRunnerUpdateResult -result $result -Manual ([bool]$script:UpdateCheckManual)
-            }elseif($script:UpdateCheckManual){
+                Show-AutoRunnerUpdateResult -result $result -Manual $wasManual
+            }elseif($wasManual){
                 [Windows.Forms.MessageBox]::Show('A verificação terminou sem produzir resultado. Consulte manager.log.','Atualizações','OK','Warning')|Out-Null
             }
         }catch{
@@ -1351,342 +1571,521 @@ public static class NativeUi {
         $useAdvanced=[bool]$userSettings.UseAdvancedSettings
 
         $dialog=New-Object Windows.Forms.Form
-        $dialog.Text='Configurar SQLBackupAndFTP AutoRunner'
-        $dialog.Size=[Drawing.Size]::new(980,720)
-        $dialog.MinimumSize=[Drawing.Size]::new(760,560)
-        $dialog.StartPosition='CenterParent'
-        $dialog.AutoScaleMode=[Windows.Forms.AutoScaleMode]::Dpi
-        $dialog.AutoScroll=$true
-        $dialog.Font=$form.Font
-        $dialog.BackColor=[Drawing.Color]::FromArgb(246,248,252)
-        if ($form.Icon) { $dialog.Icon = $form.Icon }
+        try {
+            $dialog.Text='Configurar SQLBackupAndFTP AutoRunner'
+            $dialog.Size=[Drawing.Size]::new(980,720)
+            $dialog.MinimumSize=[Drawing.Size]::new(760,560)
+            $dialog.StartPosition='CenterParent'
+            $dialog.AutoScaleMode=[Windows.Forms.AutoScaleMode]::Dpi
+            $dialog.AutoScroll=$true
+            $dialog.Font=$form.Font
+            $dialog.BackColor=[Drawing.Color]::FromArgb(246,248,252)
+            if ($form.Icon) { $dialog.Icon = $form.Icon }
 
-        # O layout usa um conteúdo vertical com altura mínima. Em janelas menores
-        # o Form fornece scroll; em janelas maiores o grid ganha o espaço extra.
-        # Isso evita achatar botões/tabs em 125-200% de DPI ou ao maximizar.
-        $root=New-Object Windows.Forms.TableLayoutPanel
-        $root.Dock='Top';$root.ColumnCount=1;$root.RowCount=6;$root.Padding=New-Object Windows.Forms.Padding(16);$root.Margin=0
-        [void]$root.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Percent,100)))
-        [void]$root.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::AutoSize)))
-        [void]$root.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Percent,100)))
-        [void]$root.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::AutoSize)))
-        [void]$root.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::AutoSize)))
-        [void]$root.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,0)))
-        [void]$root.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,54)))
-        $dialog.Controls.Add($root)
+            # O layout usa um conteúdo vertical com altura mínima. Em janelas menores
+            # o Form fornece scroll; em janelas maiores o grid ganha o espaço extra.
+            # Isso evita achatar botões/tabs em 125-200% de DPI ou ao maximizar.
+            $root=New-Object Windows.Forms.TableLayoutPanel
+            $root.Dock='Top';$root.ColumnCount=1;$root.RowCount=6;$root.Padding=New-Object Windows.Forms.Padding(16);$root.Margin=0
+            [void]$root.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Percent,100)))
+            [void]$root.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::AutoSize)))
+            [void]$root.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Percent,100)))
+            [void]$root.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::AutoSize)))
+            [void]$root.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::AutoSize)))
+            [void]$root.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,0)))
+            [void]$root.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,54)))
+            $dialog.Controls.Add($root)
 
-        $info=New-Object Windows.Forms.Label
-        $warningText=if(@($discovery.Errors).Count -gt 0){'  Avisos de descoberta: '+($discovery.Errors -join ' | ')}else{''}
-        $info.Text='Marque os jobs que deseja executar automaticamente quando o Windows iniciar. Nenhuma configuração do SQLBackupAndFTP será alterada.'+$warningText
-        $info.AutoSize=$true;$info.Dock='Fill';$info.MaximumSize=[Drawing.Size]::new(0,72);$info.ForeColor=$colorMuted;$info.Margin=New-Object Windows.Forms.Padding(2,0,2,10)
-        [void]$root.Controls.Add($info,0,0)
+            $info=New-Object Windows.Forms.Label
+            $warningText=if(@($discovery.Errors).Count -gt 0){'  Avisos de descoberta: '+($discovery.Errors -join ' | ')}else{''}
+            $info.Text='Marque os jobs que deseja executar automaticamente quando o Windows iniciar. Nenhuma configuração do SQLBackupAndFTP será alterada.'+$warningText
+            $info.AutoSize=$true;$info.Dock='Fill';$info.MaximumSize=[Drawing.Size]::new(0,72);$info.ForeColor=$colorMuted;$info.Margin=New-Object Windows.Forms.Padding(2,0,2,10)
+            [void]$root.Controls.Add($info,0,0)
 
-        $grid=New-Object Windows.Forms.DataGridView
-        $grid.Dock='Fill';$grid.Margin=New-Object Windows.Forms.Padding(0,0,0,8);$grid.MinimumSize=[Drawing.Size]::new(0,220)
-        $grid.AllowUserToAddRows=$false;$grid.AllowUserToDeleteRows=$false;$grid.AllowUserToResizeRows=$false
-        $grid.AutoSizeColumnsMode='Fill';$grid.SelectionMode='FullRowSelect';$grid.RowHeadersVisible=$false;$grid.MultiSelect=$false
-        $grid.BackgroundColor=[Drawing.Color]::White;$grid.BorderStyle='FixedSingle';$grid.ColumnHeadersHeightSizeMode='AutoSize'
-        $selectColumn=New-Object Windows.Forms.DataGridViewCheckBoxColumn
-        $selectColumn.Name='Selected';$selectColumn.HeaderText='Executar';$selectColumn.FillWeight=45
-        [void]$grid.Columns.Add($selectColumn)
-        [void]$grid.Columns.Add('Name','Nome do job')
-        [void]$grid.Columns.Add('Status','Situação')
-        [void]$grid.Columns.Add('Type','Tipo')
-        [void]$grid.Columns.Add('Scheduled','Agendado')
-        [void]$grid.Columns.Add('LastRun','Última execução')
-        [void]$grid.Columns.Add('Source','Origem')
-        $backupColumn=New-Object Windows.Forms.DataGridViewComboBoxColumn
-        $backupColumn.Name='BackupType';$backupColumn.HeaderText='Tipo de backup';$backupColumn.FlatStyle='Flat'
-        foreach($backupOption in @('Default','Full','FullCopy','Diff','TranLog','TranLogCopy')){[void]$backupColumn.Items.Add($backupOption)}
-        [void]$grid.Columns.Add($backupColumn)
-        $grid.Columns['Name'].FillWeight=210;$grid.Columns['Status'].FillWeight=110;$grid.Columns['Source'].FillWeight=100;$grid.Columns['BackupType'].FillWeight=90
-        [void]$root.Controls.Add($grid,0,1)
-
-        $existingNames=@{}
-        if ($existing) { foreach($j in @($existing.Jobs)){$existingNames[[string]$j.Name]=$j} }
-
-        function Add-AutoRunnerJobGridRow {
-            param($Job,[bool]$Selected,[string]$BackupType='Default',[switch]$ConfiguredMissing)
-            $index=$grid.Rows.Add()
-            $row=$grid.Rows[$index]
-            $row.Cells['Selected'].Value=$Selected
-            $row.Cells['Name'].Value=[string]$Job.Name
-            $isKnownNonBackup=($Job.IsBackup -eq $false)
-            $status=if($ConfiguredMissing){'Configurado, não localizado'}elseif($isKnownNonBackup){'Não é job de backup'}elseif($Job.IsScheduled -eq $true){'Backup agendado'}elseif($Job.IsScheduled -eq $false){'Backup não agendado'}elseif([string]$Job.Source -eq 'CliListJobsUndocumented'){'Encontrado pela CLI'}else{'Disponível'}
-            $row.Cells['Status'].Value=$status
-            $row.Cells['Type'].Value=[string]$Job.Type
-            $row.Cells['Scheduled'].Value=$(if($null -eq $Job.IsScheduled){'Desconhecido'}elseif($Job.IsScheduled){'Sim'}else{'Não'})
-            $row.Cells['LastRun'].Value=[string]$Job.LastRunAt
-            $row.Cells['Source'].Value=[string]$Job.Source
-            $row.Cells['BackupType'].Value=if([string]::IsNullOrWhiteSpace($BackupType)){'Default'}else{$BackupType}
-            $row.Tag=$Job
-            if($isKnownNonBackup){
-                $row.Cells['Selected'].ReadOnly=$true;$row.Cells['Selected'].Value=$false;$row.DefaultCellStyle.ForeColor=[Drawing.Color]::Gray
-            }elseif($ConfiguredMissing){
-                $row.DefaultCellStyle.BackColor=[Drawing.Color]::MistyRose
-            }elseif([string]$Job.Confidence -ne 'High'){
-                $row.DefaultCellStyle.BackColor=[Drawing.Color]::FromArgb(255,250,225)
-            }
-            return $row
-        }
-
-        foreach($job in @($discovery.Jobs)) {
-            $selected=$false;$backupType='Default'
-            if($existingNames.ContainsKey([string]$job.Name)){$selected=$true;if($existingNames[[string]$job.Name].BackupType){$backupType=[string]$existingNames[[string]$job.Name].BackupType}}
-            [void](Add-AutoRunnerJobGridRow -Job $job -Selected $selected -BackupType $backupType)
-        }
-        $discoveredNameSet=@{};foreach($discoveredJob in @($discovery.Jobs)){$discoveredNameSet[[string]$discoveredJob.Name]=$true}
-        if($existing){
-            foreach($existingJob in @($existing.Jobs)){
-                $existingName=[string]$existingJob.Name
-                if([string]::IsNullOrWhiteSpace($existingName) -or $discoveredNameSet.ContainsKey($existingName)){continue}
-                $missing=[pscustomobject]@{Name=$existingName;Type='Desconhecido';IsBackup=$null;IsScheduled=$null;LastRunAt=[string]$existingJob.LastRunAt;Confidence='Low';Source='ConfiguredMissing'}
-                [void](Add-AutoRunnerJobGridRow -Job $missing -Selected $true -BackupType $(if($existingJob.BackupType){[string]$existingJob.BackupType}else{'Default'}) -ConfiguredMissing)
-            }
-        }
-
-        $simpleBar=New-Object Windows.Forms.TableLayoutPanel
-        $simpleBar.Dock='Fill';$simpleBar.AutoSize=$true;$simpleBar.ColumnCount=4;$simpleBar.RowCount=1;$simpleBar.Margin=New-Object Windows.Forms.Padding(0,0,0,8)
-        [void]$simpleBar.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::AutoSize)))
-        [void]$simpleBar.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::AutoSize)))
-        [void]$simpleBar.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Percent,100)))
-        [void]$simpleBar.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::AutoSize)))
-        $btnSelectAll=New-ModernButton 'Marcar todos' 'Secondary' 36;$btnSelectAll.Dock='None';$btnSelectAll.Width=120;$btnSelectAll.Margin=New-Object Windows.Forms.Padding(0,0,8,0)
-        $btnClearJobs=New-ModernButton 'Desmarcar todos' 'Secondary' 36;$btnClearJobs.Dock='None';$btnClearJobs.Width=130;$btnClearJobs.Margin=0
-        $simpleHint=New-Object Windows.Forms.Label;$simpleHint.Text='Modo simples: executa os jobs marcados em cada inicialização, sem retentativas automáticas e usando o tipo Default do SQLBackupAndFTP.';$simpleHint.Dock='Fill';$simpleHint.ForeColor=$colorMuted;$simpleHint.TextAlign='MiddleLeft';$simpleHint.AutoEllipsis=$true;$simpleHint.Margin=New-Object Windows.Forms.Padding(12,0,8,0)
-        [void]$simpleBar.Controls.Add($btnSelectAll,0,0);[void]$simpleBar.Controls.Add($btnClearJobs,1,0);[void]$simpleBar.Controls.Add($simpleHint,2,0)
-        [void]$root.Controls.Add($simpleBar,0,2)
-        $btnSelectAll.Add_Click({foreach($row in $grid.Rows){if(-not $row.Cells['Selected'].ReadOnly){$row.Cells['Selected'].Value=$true}}})
-        $btnClearJobs.Add_Click({foreach($row in $grid.Rows){if(-not $row.Cells['Selected'].ReadOnly){$row.Cells['Selected'].Value=$false}}})
-
-        $advancedToggle=New-Object Windows.Forms.CheckBox
-        $advancedToggle.Text='Usar configurações avançadas';$advancedToggle.AutoSize=$true;$advancedToggle.Checked=$useAdvanced;$advancedToggle.Font=New-Object Drawing.Font('Segoe UI Semibold',9.5);$advancedToggle.Margin=New-Object Windows.Forms.Padding(2,2,0,8)
-        [void]$root.Controls.Add($advancedToggle,0,3)
-
-        $advancedPanel=New-Object Windows.Forms.TableLayoutPanel
-        $advancedPanel.Dock='Fill';$advancedPanel.ColumnCount=1;$advancedPanel.RowCount=2;$advancedPanel.Margin=0;$advancedPanel.Padding=0
-        [void]$advancedPanel.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,44)))
-        [void]$advancedPanel.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Percent,100)))
-        $manualBar=New-Object Windows.Forms.TableLayoutPanel;$manualBar.Dock='Fill';$manualBar.ColumnCount=3;$manualBar.RowCount=1;$manualBar.Margin=0
-        [void]$manualBar.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Absolute,120)))
-        [void]$manualBar.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Percent,100)))
-        [void]$manualBar.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Absolute,110)))
-        $manualLabel=New-Object Windows.Forms.Label;$manualLabel.Text='Job por nome:';$manualLabel.Dock='Fill';$manualLabel.TextAlign='MiddleLeft'
-        $manualText=New-Object Windows.Forms.TextBox;$manualText.Dock='Fill';$manualText.Margin=New-Object Windows.Forms.Padding(0,6,8,6)
-        $manualAdd=New-ModernButton 'Adicionar' 'Secondary' 34;$manualAdd.Margin=New-Object Windows.Forms.Padding(0,4,0,4)
-        [void]$manualBar.Controls.Add($manualLabel,0,0);[void]$manualBar.Controls.Add($manualText,1,0);[void]$manualBar.Controls.Add($manualAdd,2,0)
-        [void]$advancedPanel.Controls.Add($manualBar,0,0)
-
-        $settingsTabs=New-Object Windows.Forms.TabControl;$settingsTabs.Dock='Fill';$settingsTabs.Margin=0
-        $settings=New-Object Windows.Forms.TabPage;$settings.Text='Execução e resiliência';$settings.AutoScroll=$true
-        $loggingGroup=New-Object Windows.Forms.TabPage;$loggingGroup.Text='Logs';$loggingGroup.AutoScroll=$true
-        [void]$settingsTabs.TabPages.Add($settings);[void]$settingsTabs.TabPages.Add($loggingGroup)
-        [void]$advancedPanel.Controls.Add($settingsTabs,0,1)
-        [void]$root.Controls.Add($advancedPanel,0,4)
-
-        $executionGrid=New-Object Windows.Forms.TableLayoutPanel
-        $executionGrid.Dock='Top';$executionGrid.AutoSize=$true;$executionGrid.ColumnCount=4;$executionGrid.RowCount=7;$executionGrid.Padding=New-Object Windows.Forms.Padding(10);$executionGrid.Margin=0
-        [void]$executionGrid.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Percent,31)))
-        [void]$executionGrid.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Percent,19)))
-        [void]$executionGrid.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Percent,31)))
-        [void]$executionGrid.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Percent,19)))
-        1..7|ForEach-Object{[void]$executionGrid.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,34)))}
-        $settings.Controls.Add($executionGrid)
-
-        function Add-AdvancedNumeric([string]$Label,[int]$Row,[int]$Pair,[int]$Min,[int]$Max,[int]$Value){
-            $baseCol=$Pair*2
-            $l=New-Object Windows.Forms.Label;$l.Text=$Label;$l.Dock='Fill';$l.TextAlign='MiddleLeft';$l.AutoEllipsis=$true
-            $n=New-Object Windows.Forms.NumericUpDown;$n.Dock='Fill';$n.Minimum=$Min;$n.Maximum=$Max;$n.Value=[Math]::Min($Max,[Math]::Max($Min,$Value));$n.Margin=New-Object Windows.Forms.Padding(4,4,10,4)
-            [void]$executionGrid.Controls.Add($l,$baseCol,$Row);[void]$executionGrid.Controls.Add($n,$baseCol+1,$Row)
-            return $n
-        }
-        $execSource=if($existing){$existing.Execution}else{$defaults.Execution}
-        $numDelay=Add-AdvancedNumeric 'Atraso após boot (min)' 0 0 0 120 ([int]$execSource.StartupDelayMinutes)
-        $numInterval=Add-AdvancedNumeric 'Intervalo mínimo por job (h)' 0 1 0 720 ([int]$execSource.MinimumIntervalHours)
-        $numRetries=Add-AdvancedNumeric 'Novas tentativas' 1 0 0 10 ([int]$execSource.RetryCount)
-        $numRetryDelay=Add-AdvancedNumeric 'Espera entre tentativas (min)' 1 1 0 60 ([int]$execSource.RetryDelayMinutes)
-        $numService=Add-AdvancedNumeric 'Espera serviço SQLBak (seg)' 2 0 0 1800 ([int]$execSource.ServiceWaitSeconds)
-        $numSqlService=Add-AdvancedNumeric 'Espera SQL Server (seg)' 2 1 0 1800 ([int]$execSource.SqlServiceWaitSeconds)
-        $numPostDelay=Add-AdvancedNumeric 'Espera entre jobs (seg)' 3 0 0 600 ([int]$execSource.PostJobDelaySeconds)
-        $numLimit=Add-AdvancedNumeric 'Limite da tarefa (h)' 3 1 1 168 ([int]$execSource.ExecutionTimeLimitHours)
-        $numRestartCount=Add-AdvancedNumeric 'Reinícios da tarefa' 4 0 1 10 ([int]$execSource.TaskRestartCount)
-        $numRestartInterval=Add-AdvancedNumeric 'Intervalo de reinício (min)' 4 1 1 1440 ([int]$execSource.TaskRestartIntervalMinutes)
-        $sqlModeLabel=New-Object Windows.Forms.Label;$sqlModeLabel.Text='Espera SQL local';$sqlModeLabel.Dock='Fill';$sqlModeLabel.TextAlign='MiddleLeft'
-        $sqlModeCombo=New-Object Windows.Forms.ComboBox;$sqlModeCombo.Dock='Fill';$sqlModeCombo.DropDownStyle='DropDownList';$sqlModeCombo.Margin=New-Object Windows.Forms.Padding(4,4,10,4)
-        foreach($m in @('None','AnyAutomaticLocal','AllAutomaticLocal')){[void]$sqlModeCombo.Items.Add($m)}
-        $sqlModeCombo.SelectedItem=[string]$execSource.SqlServiceWaitMode;if($sqlModeCombo.SelectedIndex -lt 0){$sqlModeCombo.SelectedItem='AnyAutomaticLocal'}
-        [void]$executionGrid.Controls.Add($sqlModeLabel,0,5);[void]$executionGrid.Controls.Add($sqlModeCombo,1,5)
-        $chkRetryCli=New-Object Windows.Forms.CheckBox;$chkRetryCli.Text='Repetir após erro da CLI';$chkRetryCli.Dock='Fill';$chkRetryCli.Checked=ConvertTo-AutoRunnerBoolean -Value $execSource.RetryOnCliError -Default $false
-        [void]$executionGrid.Controls.Add($chkRetryCli,2,5);$executionGrid.SetColumnSpan($chkRetryCli,2)
-        $chkStop=New-Object Windows.Forms.CheckBox;$chkStop.Text='Parar após a primeira falha';$chkStop.Dock='Fill';$chkStop.Checked=[bool]$execSource.StopOnFirstFailure
-        $chkTaskRestart=New-Object Windows.Forms.CheckBox;$chkTaskRestart.Text='Agendador reinicia a tarefa após falha';$chkTaskRestart.Dock='Fill';$chkTaskRestart.Checked=[bool]$execSource.TaskRestartOnFailure
-        [void]$executionGrid.Controls.Add($chkStop,0,6);$executionGrid.SetColumnSpan($chkStop,2);[void]$executionGrid.Controls.Add($chkTaskRestart,2,6);$executionGrid.SetColumnSpan($chkTaskRestart,2)
-
-        $logGrid=New-Object Windows.Forms.TableLayoutPanel;$logGrid.Dock='Top';$logGrid.AutoSize=$true;$logGrid.ColumnCount=6;$logGrid.RowCount=2;$logGrid.Padding=New-Object Windows.Forms.Padding(10)
-        foreach($pct in @(22,11,22,11,22,12)){[void]$logGrid.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Percent,$pct)))}
-        1..2|ForEach-Object{[void]$logGrid.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,38)))}
-        $loggingGroup.Controls.Add($logGrid)
-        $logSource=if($existing){$existing.Logging}else{$defaults.Logging}
-        function Add-LogNumeric([string]$Label,[int]$Pair,[int]$Min,[int]$Max,[int]$Value){
-            $c=$Pair*2;$l=New-Object Windows.Forms.Label;$l.Text=$Label;$l.Dock='Fill';$l.TextAlign='MiddleLeft';$l.AutoEllipsis=$true
-            $n=New-Object Windows.Forms.NumericUpDown;$n.Dock='Fill';$n.Minimum=$Min;$n.Maximum=$Max;$n.Value=[Math]::Min($Max,[Math]::Max($Min,$Value));$n.Margin=New-Object Windows.Forms.Padding(4)
-            [void]$logGrid.Controls.Add($l,$c,0);[void]$logGrid.Controls.Add($n,$c+1,0);return $n
-        }
-        $numLogMax=Add-LogNumeric 'Tamanho por log (MB)' 0 1 1024 ([int]$logSource.MaxSizeMB)
-        $numLogKeep=Add-LogNumeric 'Arquivos mantidos' 1 1 50 ([int]$logSource.KeepFiles)
-        $numLogRetention=Add-LogNumeric 'Retenção (dias)' 2 1 3650 ([int]$logSource.RetentionDays)
-        $logHint=New-Object Windows.Forms.Label;$logHint.Text='Esses valores só controlam os logs do AutoRunner; não alteram retenção ou destino dos backups.';$logHint.Dock='Fill';$logHint.ForeColor=$colorMuted;$logHint.TextAlign='MiddleLeft';$logHint.AutoEllipsis=$true
-        [void]$logGrid.Controls.Add($logHint,0,1);$logGrid.SetColumnSpan($logHint,6)
-
-        $manualAdd.Add_Click({
-            if([string]::IsNullOrWhiteSpace($manualText.Text)){return}
-            $manualName=$manualText.Text.Trim();$exists=$false
-            foreach($r in $grid.Rows){if(([string]$r.Cells['Name'].Value).Trim() -ieq $manualName){$exists=$true;break}}
-            if($exists){[Windows.Forms.MessageBox]::Show('Este job já está na lista.','Validação','OK','Warning')|Out-Null;return}
-            $manualJob=[pscustomobject]@{Name=$manualName;Type='Desconhecido';IsBackup=$null;IsScheduled=$null;LastRunAt='';Confidence='Low';Source='Manual'}
-            [void](Add-AutoRunnerJobGridRow -Job $manualJob -Selected $true -BackupType 'Default')
-            $manualText.Clear()
-        })
-
-        $buttonPanel=New-Object Windows.Forms.FlowLayoutPanel;$buttonPanel.Dock='Fill';$buttonPanel.FlowDirection='RightToLeft';$buttonPanel.WrapContents=$false;$buttonPanel.Margin=0;$buttonPanel.Padding=New-Object Windows.Forms.Padding(0,8,0,0)
-        $save=New-ModernButton 'Salvar configuração' 'Primary' 38;$save.Dock='None';$save.Width=165
-        $cancel=New-ModernButton 'Cancelar' 'Secondary' 38;$cancel.Dock='None';$cancel.Width=100;$cancel.DialogResult='Cancel'
-        [void]$buttonPanel.Controls.Add($save);[void]$buttonPanel.Controls.Add($cancel);[void]$root.Controls.Add($buttonPanel,0,5);$dialog.CancelButton=$cancel
-
-        $applyAdvancedUi={
-            $enabled=[bool]$advancedToggle.Checked
-            $dpiScale=1.0
-            try{if($dialog.DeviceDpi -gt 96){$dpiScale=[double]$dialog.DeviceDpi/96.0}}catch{}
-            $advancedPanel.Visible=$enabled
-            $root.RowStyles[4].Height=if($enabled){[int][Math]::Ceiling(300*$dpiScale)}else{0}
-            foreach($columnName in @('Type','Scheduled','LastRun','Source','BackupType')){$grid.Columns[$columnName].Visible=$enabled}
-            $baseHeight=if($enabled){760}else{590}
-            $minHeight=[int][Math]::Ceiling($baseHeight*$dpiScale)
-            $root.Height=[Math]::Max($minHeight,$dialog.ClientSize.Height-4)
-            if($enabled -and $dialog.Height -lt [int][Math]::Ceiling(760*$dpiScale)){
-                $target=[int][Math]::Ceiling(800*$dpiScale)
-                $dialog.Height=[Math]::Min($target,[Windows.Forms.Screen]::FromControl($dialog).WorkingArea.Height-24)
-            }
-        }
-        $advancedToggle.Add_CheckedChanged({& $applyAdvancedUi})
-        $dialog.Add_Resize({& $applyAdvancedUi})
-
-        $save.Add_Click({
-            try {
-                $chosen=[System.Collections.Generic.List[object]]::new()
-                $needsTechnicalConfirmation=[System.Collections.Generic.List[string]]::new()
-                foreach($row in $grid.Rows){
-                    if(-not [bool]$row.Cells['Selected'].Value){continue}
-                    $name=([string]$row.Cells['Name'].Value).Trim();if([string]::IsNullOrWhiteSpace($name)){continue}
-                    $job=$row.Tag;$confidence=if($job){[string]$job.Confidence}else{'Low'}
-                    if($row.Cells['Scheduled'].Value -ne 'Sim' -or $row.Cells['Source'].Value -eq 'Manual' -or $confidence -ne 'High'){
-                        [void]$needsTechnicalConfirmation.Add($name)
-                    }
-                    $backupType=if($advancedToggle.Checked){[string]$row.Cells['BackupType'].Value}else{'Default'}
-                    if([string]::IsNullOrWhiteSpace($backupType)){$backupType='Default'}
-                    [void]$chosen.Add([pscustomobject][ordered]@{
-                        Name=$name
-                        Type=[string]$row.Cells['Type'].Value
-                        IsScheduled=if($row.Cells['Scheduled'].Value -eq 'Sim'){$true}elseif($row.Cells['Scheduled'].Value -eq 'Não'){$false}else{$null}
-                        LastRunAt=[string]$row.Cells['LastRun'].Value
-                        Source=[string]$row.Cells['Source'].Value
-                        BackupType=$backupType
-                        ConfirmedByTechnician=$true
-                        ConfirmedAtUtc=[DateTime]::UtcNow.ToString('o')
-                        ConfirmedBy=[Security.Principal.WindowsIdentity]::GetCurrent().Name
-                        ConfirmationReason=$(if($advancedToggle.Checked){'Selecionado explicitamente com configurações avançadas'}else{'Selecionado explicitamente no modo simples'})
-                    })
+            $grid=New-Object Windows.Forms.DataGridView
+            $grid.Dock='Fill';$grid.Margin=New-Object Windows.Forms.Padding(0,0,0,8);$grid.MinimumSize=[Drawing.Size]::new(0,220)
+            $grid.AllowUserToAddRows=$false;$grid.AllowUserToDeleteRows=$false;$grid.AllowUserToResizeRows=$false
+            $grid.AutoSizeColumnsMode='Fill';$grid.SelectionMode='FullRowSelect';$grid.RowHeadersVisible=$false;$grid.MultiSelect=$false
+            $grid.BackgroundColor=[Drawing.Color]::White;$grid.BorderStyle='FixedSingle';$grid.ColumnHeadersHeightSizeMode='AutoSize'
+            $selectColumn=New-Object Windows.Forms.DataGridViewCheckBoxColumn
+            $selectColumn.Name='Selected';$selectColumn.HeaderText='Executar';$selectColumn.FillWeight=45
+            [void]$grid.Columns.Add($selectColumn)
+            [void]$grid.Columns.Add('Name','Nome do job')
+            [void]$grid.Columns.Add('Status','Situação')
+            [void]$grid.Columns.Add('Type','Tipo')
+            [void]$grid.Columns.Add('Scheduled','Agendado')
+            [void]$grid.Columns.Add('LastRun','Última execução')
+            [void]$grid.Columns.Add('Source','Origem')
+            $backupColumn=New-Object Windows.Forms.DataGridViewComboBoxColumn
+            $backupColumn.Name='BackupType';$backupColumn.HeaderText='Tipo de backup';$backupColumn.FlatStyle='Flat'
+            foreach($backupOption in @('Default','Full','FullCopy','Diff','TranLog','TranLogCopy')){[void]$backupColumn.Items.Add($backupOption)}
+            [void]$grid.Columns.Add($backupColumn)
+            $grid.Columns['Name'].FillWeight=210;$grid.Columns['Status'].FillWeight=110;$grid.Columns['Source'].FillWeight=100;$grid.Columns['BackupType'].FillWeight=90
+            $grid.Add_CurrentCellDirtyStateChanged({
+                if ($grid.IsCurrentCellDirty) {
+                    [void]$grid.CommitEdit([Windows.Forms.DataGridViewDataErrorContexts]::Commit)
                 }
-                if($chosen.Count -eq 0){[Windows.Forms.MessageBox]::Show('Selecione ao menos um job para executar no boot.','Validação','OK','Warning')|Out-Null;return}
-                if($needsTechnicalConfirmation.Count -gt 0){
-                    $names=($needsTechnicalConfirmation.ToArray() | Select-Object -First 8) -join ', '
-                    $extra=if($needsTechnicalConfirmation.Count -gt 8){" e mais $($needsTechnicalConfirmation.Count-8)"}else{''}
-                    $message="Alguns itens selecionados não puderam ser confirmados como backups agendados pela descoberta local: $names$extra.`r`n`r`nO AutoRunner apenas chamará os nomes que você marcou e não alterará os jobs no SQLBackupAndFTP. Deseja continuar?"
-                    if([Windows.Forms.MessageBox]::Show($message,'Confirmar jobs selecionados','YesNo','Warning') -ne 'Yes'){return}
-                }
+            })
+            [void]$root.Controls.Add($grid,0,1)
 
-                if($advancedToggle.Checked){
-                    if([int]$numRetries.Value -gt 0 -and $chkRetryCli.Checked){
-                        if([Windows.Forms.MessageBox]::Show('Repetir após erro da CLI pode disparar o mesmo job novamente se a primeira chamada tiver sido aceita parcialmente. Continuar?','Configuração avançada','YesNo','Warning') -ne 'Yes'){return}
-                    }
-                    if($chkTaskRestart.Checked -and [int]$numInterval.Value -eq 0){
-                        $risk='Risco de repetição: reiniciar a tarefa com intervalo mínimo 0 pode executar novamente jobs que já terminaram antes de uma falha posterior. Confirma esta combinação de risco?'
-                        if([Windows.Forms.MessageBox]::Show($risk,'Risco de repetição','YesNo','Warning') -ne 'Yes'){return}
-                    }
-                    $execution=[pscustomobject][ordered]@{
-                        StartupDelayMinutes=[int]$numDelay.Value;MinimumIntervalHours=[int]$numInterval.Value;RetryCount=[int]$numRetries.Value;RetryDelayMinutes=[int]$numRetryDelay.Value
-                        RetryOnCliError=[bool]$chkRetryCli.Checked;ServiceWaitSeconds=[int]$numService.Value;SqlServiceWaitSeconds=[int]$numSqlService.Value;SqlServiceWaitMode=[string]$sqlModeCombo.SelectedItem
-                        ExecutionTimeLimitHours=[int]$numLimit.Value;PostJobDelaySeconds=[int]$numPostDelay.Value;StopOnFirstFailure=[bool]$chkStop.Checked;TaskRestartOnFailure=[bool]$chkTaskRestart.Checked
-                        TaskRestartCount=[int]$numRestartCount.Value;TaskRestartIntervalMinutes=[int]$numRestartInterval.Value
-                    }
-                    $logging=[pscustomobject][ordered]@{MaxSizeMB=[int]$numLogMax.Value;KeepFiles=[int]$numLogKeep.Value;RetentionDays=[int]$numLogRetention.Value}
-                }else{
-                    # Modo simples: comportamento previsível, sem retries e sem
-                    # knobs técnicos. Os defaults são os mesmos validados pelo
-                    # instalador/runner e não dependem do estado da interface.
-                    $execution=$defaults.Execution | Select-Object *
-                    # No modo simples, cada boot representa uma execução nova.
-                    # O intervalo anti-repetição é um ajuste avançado e não deve
-                    # fazer uma reinicialização legítima parecer uma falha.
-                    $execution.MinimumIntervalHours=0
-                    $execution.RetryCount=0
-                    $execution.RetryOnCliError=$false
-                    $execution.TaskRestartOnFailure=$false
-                    $logging=$defaults.Logging | Select-Object *
-                }
+            $existingNames=@{}
+            if ($existing) { foreach($j in @($existing.Jobs)){$existingNames[[string]$j.Name]=$j} }
 
-                Set-AutoRunnerUserSettings -UseAdvancedSettings ([bool]$advancedToggle.Checked)
-                $request=New-InstallRequest -Jobs $chosen.ToArray() -Execution $execution -Logging $logging
-                $mode=if($installed.IsInstalled){'Reconfigure'}else{'Install'}
-                $dialog.Enabled=$false;$code=Invoke-InstallerRequest -Mode $mode -Request $request;$dialog.Enabled=$true
-                if($code -eq 0){
-                    [Windows.Forms.MessageBox]::Show('Configuração aplicada com sucesso. Use “Testar backup agora” e confirme o resultado no histórico/destino.','AutoRunner','OK','Information')|Out-Null
-                    $dialog.DialogResult='OK';$dialog.Close()
-                }else{
-                    [Windows.Forms.MessageBox]::Show("A operação falhou (código $code). Consulte install.log.",'AutoRunner','OK','Error')|Out-Null
+            function Add-AutoRunnerJobGridRow {
+                param($Job,[bool]$Selected,[string]$BackupType='Default',[switch]$ConfiguredMissing)
+                $index=$grid.Rows.Add()
+                $row=$grid.Rows[$index]
+                $row.Cells['Selected'].Value=$Selected
+                $row.Cells['Name'].Value=[string]$Job.Name
+                $isKnownNonBackup=($Job.IsBackup -eq $false)
+                $status=if($ConfiguredMissing){'Configurado, não localizado'}elseif($isKnownNonBackup){'Não é job de backup'}elseif($Job.IsScheduled -eq $true){'Backup agendado'}elseif($Job.IsScheduled -eq $false){'Backup não agendado'}elseif([string]$Job.Source -eq 'CliListJobsUndocumented'){'Encontrado pela CLI'}else{'Disponível'}
+                $row.Cells['Status'].Value=$status
+                $row.Cells['Type'].Value=[string]$Job.Type
+                $row.Cells['Scheduled'].Value=$(if($null -eq $Job.IsScheduled){'Desconhecido'}elseif($Job.IsScheduled){'Sim'}else{'Não'})
+                $row.Cells['LastRun'].Value=[string]$Job.LastRunAt
+                $row.Cells['Source'].Value=[string]$Job.Source
+                $row.Cells['BackupType'].Value=if([string]::IsNullOrWhiteSpace($BackupType)){'Default'}else{$BackupType}
+                $row.Tag=$Job
+                if($isKnownNonBackup){
+                    $row.Cells['Selected'].ReadOnly=$true;$row.Cells['Selected'].Value=$false;$row.DefaultCellStyle.ForeColor=[Drawing.Color]::Gray
+                }elseif($ConfiguredMissing){
+                    $row.DefaultCellStyle.BackColor=[Drawing.Color]::MistyRose
+                }elseif([string]$Job.Confidence -ne 'High'){
+                    $row.DefaultCellStyle.BackColor=[Drawing.Color]::FromArgb(255,250,225)
                 }
-            }catch{
-                $dialog.Enabled=$true
-                [Windows.Forms.MessageBox]::Show($_.Exception.Message,'Erro','OK','Error')|Out-Null
+                return $row
             }
-        })
 
-        Set-WindowOnActiveScreen -Window $dialog -PreferredWidth 980 -PreferredHeight $(if($useAdvanced){780}else{650}) -MinimumWidth 760 -MinimumHeight 560
-        & $applyAdvancedUi
-        [void]$dialog.ShowDialog($form)
-        Refresh-StatusUi
+            foreach($job in @($discovery.Jobs)) {
+                $selected=$false;$backupType='Default'
+                if($existingNames.ContainsKey([string]$job.Name)){$selected=$true;if($existingNames[[string]$job.Name].BackupType){$backupType=[string]$existingNames[[string]$job.Name].BackupType}}
+                [void](Add-AutoRunnerJobGridRow -Job $job -Selected $selected -BackupType $backupType)
+            }
+            $discoveredNameSet=@{};foreach($discoveredJob in @($discovery.Jobs)){$discoveredNameSet[[string]$discoveredJob.Name]=$true}
+            if($existing){
+                foreach($existingJob in @($existing.Jobs)){
+                    $existingName=[string]$existingJob.Name
+                    if([string]::IsNullOrWhiteSpace($existingName) -or $discoveredNameSet.ContainsKey($existingName)){continue}
+                    $missing=[pscustomobject]@{Name=$existingName;Type='Desconhecido';IsBackup=$null;IsScheduled=$null;LastRunAt=[string]$existingJob.LastRunAt;Confidence='Low';Source='ConfiguredMissing'}
+                    [void](Add-AutoRunnerJobGridRow -Job $missing -Selected $true -BackupType $(if($existingJob.BackupType){[string]$existingJob.BackupType}else{'Default'}) -ConfiguredMissing)
+                }
+            }
+
+            $simpleBar=New-Object Windows.Forms.TableLayoutPanel
+            $simpleBar.Dock='Fill';$simpleBar.AutoSize=$true;$simpleBar.ColumnCount=4;$simpleBar.RowCount=1;$simpleBar.Margin=New-Object Windows.Forms.Padding(0,0,0,8)
+            [void]$simpleBar.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::AutoSize)))
+            [void]$simpleBar.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::AutoSize)))
+            [void]$simpleBar.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Percent,100)))
+            [void]$simpleBar.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::AutoSize)))
+            $btnSelectAll=New-ModernButton 'Marcar todos' 'Secondary' 36;$btnSelectAll.Dock='None';$btnSelectAll.Width=120;$btnSelectAll.Margin=New-Object Windows.Forms.Padding(0,0,8,0)
+            $btnClearJobs=New-ModernButton 'Desmarcar todos' 'Secondary' 36;$btnClearJobs.Dock='None';$btnClearJobs.Width=130;$btnClearJobs.Margin=0
+            $simpleHint=New-Object Windows.Forms.Label;$simpleHint.Text='Modo simples: executa os jobs marcados em cada inicialização, sem retentativas automáticas e usando o tipo Default do SQLBackupAndFTP.';$simpleHint.Dock='Fill';$simpleHint.ForeColor=$colorMuted;$simpleHint.TextAlign='MiddleLeft';$simpleHint.AutoEllipsis=$true;$simpleHint.Margin=New-Object Windows.Forms.Padding(12,0,8,0)
+            [void]$simpleBar.Controls.Add($btnSelectAll,0,0);[void]$simpleBar.Controls.Add($btnClearJobs,1,0);[void]$simpleBar.Controls.Add($simpleHint,2,0)
+            [void]$root.Controls.Add($simpleBar,0,2)
+            $btnSelectAll.Add_Click({foreach($row in $grid.Rows){if(-not $row.Cells['Selected'].ReadOnly){$row.Cells['Selected'].Value=$true}}})
+            $btnClearJobs.Add_Click({foreach($row in $grid.Rows){if(-not $row.Cells['Selected'].ReadOnly){$row.Cells['Selected'].Value=$false}}})
+
+            $advancedToggle=New-Object Windows.Forms.CheckBox
+            $advancedToggle.Text='Usar configurações avançadas';$advancedToggle.AutoSize=$true;$advancedToggle.Checked=$useAdvanced;$advancedToggle.Font=New-Object Drawing.Font('Segoe UI Semibold',9.5);$advancedToggle.Margin=New-Object Windows.Forms.Padding(2,2,0,8)
+            [void]$root.Controls.Add($advancedToggle,0,3)
+
+            $advancedPanel=New-Object Windows.Forms.TableLayoutPanel
+            $advancedPanel.Dock='Fill';$advancedPanel.ColumnCount=1;$advancedPanel.RowCount=2;$advancedPanel.Margin=0;$advancedPanel.Padding=0
+            [void]$advancedPanel.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,44)))
+            [void]$advancedPanel.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Percent,100)))
+            $manualBar=New-Object Windows.Forms.TableLayoutPanel;$manualBar.Dock='Fill';$manualBar.ColumnCount=3;$manualBar.RowCount=1;$manualBar.Margin=0
+            [void]$manualBar.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Absolute,120)))
+            [void]$manualBar.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Percent,100)))
+            [void]$manualBar.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Absolute,110)))
+            $manualLabel=New-Object Windows.Forms.Label;$manualLabel.Text='Job por nome:';$manualLabel.Dock='Fill';$manualLabel.TextAlign='MiddleLeft'
+            $manualText=New-Object Windows.Forms.TextBox;$manualText.Dock='Fill';$manualText.Margin=New-Object Windows.Forms.Padding(0,6,8,6)
+            $manualAdd=New-ModernButton 'Adicionar' 'Secondary' 34;$manualAdd.Margin=New-Object Windows.Forms.Padding(0,4,0,4)
+            [void]$manualBar.Controls.Add($manualLabel,0,0);[void]$manualBar.Controls.Add($manualText,1,0);[void]$manualBar.Controls.Add($manualAdd,2,0)
+            [void]$advancedPanel.Controls.Add($manualBar,0,0)
+
+            $settingsTabs=New-Object Windows.Forms.TabControl;$settingsTabs.Dock='Fill';$settingsTabs.Margin=0
+            $settings=New-Object Windows.Forms.TabPage;$settings.Text='Execução e resiliência';$settings.AutoScroll=$true
+            $loggingGroup=New-Object Windows.Forms.TabPage;$loggingGroup.Text='Logs';$loggingGroup.AutoScroll=$true
+            [void]$settingsTabs.TabPages.Add($settings);[void]$settingsTabs.TabPages.Add($loggingGroup)
+            [void]$advancedPanel.Controls.Add($settingsTabs,0,1)
+            [void]$root.Controls.Add($advancedPanel,0,4)
+
+            $executionGrid=New-Object Windows.Forms.TableLayoutPanel
+            $executionGrid.Dock='Top';$executionGrid.AutoSize=$true;$executionGrid.ColumnCount=4;$executionGrid.RowCount=7;$executionGrid.Padding=New-Object Windows.Forms.Padding(10);$executionGrid.Margin=0
+            [void]$executionGrid.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Percent,31)))
+            [void]$executionGrid.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Percent,19)))
+            [void]$executionGrid.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Percent,31)))
+            [void]$executionGrid.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Percent,19)))
+            1..7|ForEach-Object{[void]$executionGrid.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,34)))}
+            $settings.Controls.Add($executionGrid)
+
+            function Add-AdvancedNumeric([string]$Label,[int]$Row,[int]$Pair,[int]$Min,[int]$Max,[int]$Value){
+                $baseCol=$Pair*2
+                $l=New-Object Windows.Forms.Label;$l.Text=$Label;$l.Dock='Fill';$l.TextAlign='MiddleLeft';$l.AutoEllipsis=$true
+                $n=New-Object Windows.Forms.NumericUpDown;$n.Dock='Fill';$n.Minimum=$Min;$n.Maximum=$Max;$n.Value=[Math]::Min($Max,[Math]::Max($Min,$Value));$n.Margin=New-Object Windows.Forms.Padding(4,4,10,4)
+                [void]$executionGrid.Controls.Add($l,$baseCol,$Row);[void]$executionGrid.Controls.Add($n,$baseCol+1,$Row)
+                return $n
+            }
+            $execSource=if($existing){$existing.Execution}else{$defaults.Execution}
+            $numDelay=Add-AdvancedNumeric 'Atraso após boot (min)' 0 0 0 120 ([int]$execSource.StartupDelayMinutes)
+            $numInterval=Add-AdvancedNumeric 'Intervalo mínimo por job (h)' 0 1 0 720 ([int]$execSource.MinimumIntervalHours)
+            $numRetries=Add-AdvancedNumeric 'Novas tentativas' 1 0 0 10 ([int]$execSource.RetryCount)
+            $numRetryDelay=Add-AdvancedNumeric 'Espera entre tentativas (min)' 1 1 0 60 ([int]$execSource.RetryDelayMinutes)
+            $numService=Add-AdvancedNumeric 'Espera serviço SQLBak (seg)' 2 0 0 1800 ([int]$execSource.ServiceWaitSeconds)
+            $numSqlService=Add-AdvancedNumeric 'Espera SQL Server (seg)' 2 1 0 1800 ([int]$execSource.SqlServiceWaitSeconds)
+            $numPostDelay=Add-AdvancedNumeric 'Espera entre jobs (seg)' 3 0 0 600 ([int]$execSource.PostJobDelaySeconds)
+            $numLimit=Add-AdvancedNumeric 'Limite da tarefa (h)' 3 1 1 168 ([int]$execSource.ExecutionTimeLimitHours)
+            $numRestartCount=Add-AdvancedNumeric 'Reinícios da tarefa' 4 0 1 10 ([int]$execSource.TaskRestartCount)
+            $numRestartInterval=Add-AdvancedNumeric 'Intervalo de reinício (min)' 4 1 1 1440 ([int]$execSource.TaskRestartIntervalMinutes)
+            $sqlModeLabel=New-Object Windows.Forms.Label;$sqlModeLabel.Text='Espera SQL local';$sqlModeLabel.Dock='Fill';$sqlModeLabel.TextAlign='MiddleLeft'
+            $sqlModeCombo=New-Object Windows.Forms.ComboBox;$sqlModeCombo.Dock='Fill';$sqlModeCombo.DropDownStyle='DropDownList';$sqlModeCombo.Margin=New-Object Windows.Forms.Padding(4,4,10,4)
+            foreach($m in @('None','AnyAutomaticLocal','AllAutomaticLocal')){[void]$sqlModeCombo.Items.Add($m)}
+            $sqlModeCombo.SelectedItem=[string]$execSource.SqlServiceWaitMode;if($sqlModeCombo.SelectedIndex -lt 0){$sqlModeCombo.SelectedItem='AnyAutomaticLocal'}
+            [void]$executionGrid.Controls.Add($sqlModeLabel,0,5);[void]$executionGrid.Controls.Add($sqlModeCombo,1,5)
+            $chkRetryCli=New-Object Windows.Forms.CheckBox;$chkRetryCli.Text='Repetir após erro da CLI';$chkRetryCli.Dock='Fill';$chkRetryCli.Checked=ConvertTo-AutoRunnerBoolean -Value $execSource.RetryOnCliError -Default $false
+            [void]$executionGrid.Controls.Add($chkRetryCli,2,5);$executionGrid.SetColumnSpan($chkRetryCli,2)
+            $chkStop=New-Object Windows.Forms.CheckBox;$chkStop.Text='Parar após a primeira falha';$chkStop.Dock='Fill';$chkStop.Checked=[bool]$execSource.StopOnFirstFailure
+            $chkTaskRestart=New-Object Windows.Forms.CheckBox;$chkTaskRestart.Text='Agendador reinicia a tarefa após falha';$chkTaskRestart.Dock='Fill';$chkTaskRestart.Checked=[bool]$execSource.TaskRestartOnFailure
+            [void]$executionGrid.Controls.Add($chkStop,0,6);$executionGrid.SetColumnSpan($chkStop,2);[void]$executionGrid.Controls.Add($chkTaskRestart,2,6);$executionGrid.SetColumnSpan($chkTaskRestart,2)
+
+            $logGrid=New-Object Windows.Forms.TableLayoutPanel;$logGrid.Dock='Top';$logGrid.AutoSize=$true;$logGrid.ColumnCount=6;$logGrid.RowCount=2;$logGrid.Padding=New-Object Windows.Forms.Padding(10)
+            foreach($pct in @(22,11,22,11,22,12)){[void]$logGrid.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Percent,$pct)))}
+            1..2|ForEach-Object{[void]$logGrid.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,38)))}
+            $loggingGroup.Controls.Add($logGrid)
+            $logSource=if($existing){$existing.Logging}else{$defaults.Logging}
+            function Add-LogNumeric([string]$Label,[int]$Pair,[int]$Min,[int]$Max,[int]$Value){
+                $c=$Pair*2;$l=New-Object Windows.Forms.Label;$l.Text=$Label;$l.Dock='Fill';$l.TextAlign='MiddleLeft';$l.AutoEllipsis=$true
+                $n=New-Object Windows.Forms.NumericUpDown;$n.Dock='Fill';$n.Minimum=$Min;$n.Maximum=$Max;$n.Value=[Math]::Min($Max,[Math]::Max($Min,$Value));$n.Margin=New-Object Windows.Forms.Padding(4)
+                [void]$logGrid.Controls.Add($l,$c,0);[void]$logGrid.Controls.Add($n,$c+1,0);return $n
+            }
+            $numLogMax=Add-LogNumeric 'Tamanho por log (MB)' 0 1 1024 ([int]$logSource.MaxSizeMB)
+            $numLogKeep=Add-LogNumeric 'Arquivos mantidos' 1 1 50 ([int]$logSource.KeepFiles)
+            $numLogRetention=Add-LogNumeric 'Retenção (dias)' 2 1 3650 ([int]$logSource.RetentionDays)
+            $logHint=New-Object Windows.Forms.Label;$logHint.Text='Esses valores só controlam os logs do AutoRunner; não alteram retenção ou destino dos backups.';$logHint.Dock='Fill';$logHint.ForeColor=$colorMuted;$logHint.TextAlign='MiddleLeft';$logHint.AutoEllipsis=$true
+            [void]$logGrid.Controls.Add($logHint,0,1);$logGrid.SetColumnSpan($logHint,6)
+
+            $manualAdd.Add_Click({
+                if([string]::IsNullOrWhiteSpace($manualText.Text)){return}
+                $manualName=$manualText.Text.Trim();$exists=$false
+                foreach($r in $grid.Rows){if(([string]$r.Cells['Name'].Value).Trim() -ieq $manualName){$exists=$true;break}}
+                if($exists){[Windows.Forms.MessageBox]::Show('Este job já está na lista.','Validação','OK','Warning')|Out-Null;return}
+                $manualJob=[pscustomobject]@{Name=$manualName;Type='Desconhecido';IsBackup=$null;IsScheduled=$null;LastRunAt='';Confidence='Low';Source='Manual'}
+                [void](Add-AutoRunnerJobGridRow -Job $manualJob -Selected $true -BackupType 'Default')
+                $manualText.Clear()
+            })
+
+            $buttonPanel=New-Object Windows.Forms.FlowLayoutPanel;$buttonPanel.Dock='Fill';$buttonPanel.FlowDirection='RightToLeft';$buttonPanel.WrapContents=$false;$buttonPanel.Margin=0;$buttonPanel.Padding=New-Object Windows.Forms.Padding(0,8,0,0)
+            $save=New-ModernButton 'Salvar configuração' 'Primary' 38;$save.Dock='None';$save.Width=165
+            $cancel=New-ModernButton 'Cancelar' 'Secondary' 38;$cancel.Dock='None';$cancel.Width=100;$cancel.DialogResult='Cancel'
+            [void]$buttonPanel.Controls.Add($save);[void]$buttonPanel.Controls.Add($cancel);[void]$root.Controls.Add($buttonPanel,0,5);$dialog.CancelButton=$cancel
+
+            $applyAdvancedUi={
+                if($dialog.IsDisposed){return}
+                $enabled=[bool]$advancedToggle.Checked
+                $dpiScale=1.0
+                try{if($dialog.DeviceDpi -gt 96){$dpiScale=[double]$dialog.DeviceDpi/96.0}}catch{}
+                $advancedPanel.Visible=$enabled
+                $root.RowStyles[4].Height=if($enabled){[int][Math]::Ceiling(300*$dpiScale)}else{0}
+                foreach($columnName in @('Type','Scheduled','LastRun','Source','BackupType')){$grid.Columns[$columnName].Visible=$enabled}
+                $baseHeight=if($enabled){760}else{590}
+                $minHeight=[int][Math]::Ceiling($baseHeight*$dpiScale)
+                $root.Height=[Math]::Max($minHeight,$dialog.ClientSize.Height-4)
+                if($enabled -and $dialog.Height -lt [int][Math]::Ceiling(760*$dpiScale)){
+                    $target=[int][Math]::Ceiling(800*$dpiScale)
+                    $dialog.Height=[Math]::Min($target,[Windows.Forms.Screen]::FromControl($dialog).WorkingArea.Height-24)
+                }
+            }
+            $advancedToggle.Add_CheckedChanged({& $applyAdvancedUi})
+            $dialog.Add_Resize({& $applyAdvancedUi})
+
+            $save.Add_Click({
+                $tempRequestPath=''
+                try {
+                    [void]$grid.EndEdit()
+                    $chosen=[System.Collections.Generic.List[object]]::new()
+                    $needsTechnicalConfirmation=[System.Collections.Generic.List[string]]::new()
+                    foreach($row in $grid.Rows){
+                        if(-not [bool]$row.Cells['Selected'].Value){continue}
+                        $name=([string]$row.Cells['Name'].Value).Trim();if([string]::IsNullOrWhiteSpace($name)){continue}
+                        $job=$row.Tag;$confidence=if($job){[string]$job.Confidence}else{'Low'}
+                        if($row.Cells['Scheduled'].Value -ne 'Sim' -or $row.Cells['Source'].Value -eq 'Manual' -or $confidence -ne 'High'){
+                            [void]$needsTechnicalConfirmation.Add($name)
+                        }
+                        $backupType=if($advancedToggle.Checked){[string]$row.Cells['BackupType'].Value}else{'Default'}
+                        if([string]::IsNullOrWhiteSpace($backupType)){$backupType='Default'}
+                        [void]$chosen.Add([pscustomobject][ordered]@{
+                            Name=$name
+                            Type=[string]$row.Cells['Type'].Value
+                            IsScheduled=if($row.Cells['Scheduled'].Value -eq 'Sim'){$true}elseif($row.Cells['Scheduled'].Value -eq 'Não'){$false}else{$null}
+                            LastRunAt=[string]$row.Cells['LastRun'].Value
+                            Source=[string]$row.Cells['Source'].Value
+                            BackupType=$backupType
+                            ConfirmedByTechnician=$true
+                            ConfirmedAtUtc=[DateTime]::UtcNow.ToString('o')
+                            ConfirmedBy=[Security.Principal.WindowsIdentity]::GetCurrent().Name
+                            ConfirmationReason=$(if($advancedToggle.Checked){'Selecionado explicitamente com configurações avançadas'}else{'Selecionado explicitamente no modo simples'})
+                        })
+                    }
+                    if($chosen.Count -eq 0){[Windows.Forms.MessageBox]::Show('Selecione ao menos um job para executar no boot.','Validação','OK','Warning')|Out-Null;return}
+                    if($needsTechnicalConfirmation.Count -gt 0){
+                        $names=($needsTechnicalConfirmation.ToArray() | Select-Object -First 8) -join ', '
+                        $extra=if($needsTechnicalConfirmation.Count -gt 8){" e mais $($needsTechnicalConfirmation.Count-8)"}else{''}
+                        $message="Alguns itens selecionados não puderam ser confirmados como backups agendados pela descoberta local: $names$extra.`r`n`r`nO AutoRunner apenas chamará os nomes que você marcou e não alterará os jobs no SQLBackupAndFTP. Deseja continuar?"
+                        if([Windows.Forms.MessageBox]::Show($message,'Confirmar jobs selecionados','YesNo','Warning') -ne 'Yes'){return}
+                    }
+
+                    if($advancedToggle.Checked){
+                        if([int]$numRetries.Value -gt 0 -and $chkRetryCli.Checked){
+                            if([Windows.Forms.MessageBox]::Show('Repetir após erro da CLI pode disparar o mesmo job novamente se a primeira chamada tiver sido aceita parcialmente. Continuar?','Configuração avançada','YesNo','Warning') -ne 'Yes'){return}
+                        }
+                        if($chkTaskRestart.Checked -and [int]$numInterval.Value -eq 0){
+                            $risk='Risco de repetição: reiniciar a tarefa com intervalo mínimo 0 pode executar novamente jobs que já terminaram antes de uma falha posterior. Confirma esta combinação de risco?'
+                            if([Windows.Forms.MessageBox]::Show($risk,'Risco de repetição','YesNo','Warning') -ne 'Yes'){return}
+                        }
+                        $execution=[pscustomobject][ordered]@{
+                            StartupDelayMinutes=[int]$numDelay.Value;MinimumIntervalHours=[int]$numInterval.Value;RetryCount=[int]$numRetries.Value;RetryDelayMinutes=[int]$numRetryDelay.Value
+                            RetryOnCliError=[bool]$chkRetryCli.Checked;ServiceWaitSeconds=[int]$numService.Value;SqlServiceWaitSeconds=[int]$numSqlService.Value;SqlServiceWaitMode=[string]$sqlModeCombo.SelectedItem
+                            ExecutionTimeLimitHours=[int]$numLimit.Value;PostJobDelaySeconds=[int]$numPostDelay.Value;StopOnFirstFailure=[bool]$chkStop.Checked;TaskRestartOnFailure=[bool]$chkTaskRestart.Checked
+                            TaskRestartCount=[int]$numRestartCount.Value;TaskRestartIntervalMinutes=[int]$numRestartInterval.Value
+                        }
+                        $logging=[pscustomobject][ordered]@{MaxSizeMB=[int]$numLogMax.Value;KeepFiles=[int]$numLogKeep.Value;RetentionDays=[int]$numLogRetention.Value}
+                    }else{
+                        # Modo simples: comportamento previsível, sem retries e sem
+                        # knobs técnicos. Os defaults são os mesmos validados pelo
+                        # instalador/runner e não dependem do estado da interface.
+                        $execution=$defaults.Execution | Select-Object *
+                        # No modo simples, cada boot representa uma execução nova.
+                        # O intervalo anti-repetição é um ajuste avançado e não deve
+                        # fazer uma reinicialização legítima parecer uma falha.
+                        $execution.MinimumIntervalHours=0
+                        $execution.RetryCount=0
+                        $execution.RetryOnCliError=$false
+                        $execution.TaskRestartOnFailure=$false
+                        $logging=$defaults.Logging | Select-Object *
+                    }
+
+                    Set-AutoRunnerUserSettings -UseAdvancedSettings ([bool]$advancedToggle.Checked)
+                    $request=New-InstallRequest -Jobs $chosen.ToArray() -Execution $execution -Logging $logging -PreferredSqlBackupPath ([string]$install.InstallDir)
+                    $mode=if($installed.IsInstalled){'Reconfigure'}else{'Install'}
+                    $tempRequestPath=Join-Path $env:TEMP ('SQLBackupAndFTPAuto-Request-' + [Guid]::NewGuid().ToString('N') + '.json')
+                    Write-AutoRunnerJsonAtomic -InputObject $request -Path $tempRequestPath -Depth 30
+                    $requestSha=Get-AutoRunnerFileHash -Path $tempRequestPath
+                    if([string]::IsNullOrWhiteSpace($requestSha)){throw 'Não foi possível calcular o SHA-256 da solicitação de instalação.'}
+                    $installer=Get-ChildScriptPath 'Install-SQLBackupAndFTP-Auto.ps1'
+                    $dialog.Enabled=$false;$dialog.UseWaitCursor=$true;$loadingBar.Visible=$true
+                    $capturedReq=$tempRequestPath
+                    Start-GuiAsyncChildProcess -ScriptPath $installer -Arguments @('-Mode',$mode,'-RequestFile',$capturedReq,'-RequestSha256',$requestSha,'-SupportDir',$SupportDir,'-TaskName',$TaskName,'-TaskPath',$TaskPath,'-Quiet') -Elevated -OnComplete {
+                        param($code,$err)
+                        try{if($capturedReq){Remove-Item -LiteralPath $capturedReq -Force -ErrorAction SilentlyContinue}}catch{}
+                        if(-not $form.IsDisposed){$loadingBar.Visible=$false}
+                        if($dialog.IsDisposed){return}
+                        $dialog.UseWaitCursor=$false;$dialog.Enabled=$true
+                        if($err){[Windows.Forms.MessageBox]::Show($err.Message,'Erro','OK','Error')|Out-Null;return}
+                        if($code -eq 1223){[Windows.Forms.MessageBox]::Show('Operação cancelada pelo usuário (UAC).','AutoRunner','OK','Information')|Out-Null;return}
+                        if($code -eq -1){
+                            Start-Sleep -Milliseconds 350
+                            if((Test-AutoRunnerInstallation -SupportDir $SupportDir -TaskName $TaskName -TaskPath $TaskPath).IsValid){$code=0}else{$code=1}
+                        }
+                        if($code -eq 0){
+                            [Windows.Forms.MessageBox]::Show('Configuração aplicada com sucesso. Use “Testar backup agora” e confirme o resultado no histórico/destino.','AutoRunner','OK','Information')|Out-Null
+                            $dialog.DialogResult='OK';$dialog.Close()
+                        }else{
+                            [Windows.Forms.MessageBox]::Show("A operação falhou (código $code). Consulte install.log.",'AutoRunner','OK','Error')|Out-Null
+                        }
+                    }
+                }catch{
+                    if($tempRequestPath){Remove-Item -LiteralPath $tempRequestPath -Force -ErrorAction SilentlyContinue}
+                    if(-not $form.IsDisposed){$loadingBar.Visible=$false}
+                    if(-not $dialog.IsDisposed){$dialog.UseWaitCursor=$false;$dialog.Enabled=$true}
+                    [Windows.Forms.MessageBox]::Show($_.Exception.Message,'Erro','OK','Error')|Out-Null
+                }
+            })
+
+            Set-WindowOnActiveScreen -Window $dialog -PreferredWidth 980 -PreferredHeight $(if($useAdvanced){780}else{650}) -MinimumWidth 760 -MinimumHeight 560
+            & $applyAdvancedUi
+            [void]$dialog.ShowDialog($form)
+        }finally{
+            if($dialog -and -not $dialog.IsDisposed){$dialog.Dispose()}
+        }
+        if(-not $form.IsDisposed){Refresh-StatusUi}
     }
 
-    $btnConfigure.Add_Click({Show-ConfigurationDialog})
-    $btnLocate.Add_Click({Show-SqlBackupLocationDialog})
-    $btnDownloadSql.Add_Click({Open-SqlBackupAndFTPDownload})
-    $btnUpdates.Add_Click({Start-AutoRunnerUpdateCheck $true})
-    $btnTest.Add_Click({try{$form.Enabled=$false;$code=Invoke-TestNow;$form.Enabled=$true;[Windows.Forms.MessageBox]::Show("Teste finalizado com código $code. Consulte o histórico do SQLBackupAndFTP e runner.log.",'Teste','OK',$(if($code -eq 0){'Information'}else{'Warning'}))|Out-Null;Refresh-StatusUi}catch{$form.Enabled=$true;[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Erro','OK','Error')|Out-Null}})
-    $btnLast.Add_Click({$s=Get-AutoRunnerInstalledState -SupportDir $SupportDir -TaskName $TaskName -TaskPath $TaskPath;if($s.State){$jobLines=@($s.State.Jobs|ForEach-Object{"$($_.Name): $($_.Result) | código $($_.ExitCode) | tentativas $($_.Attempts)"});$message="Início: $($s.State.LastRunStartedUtc)`r`nFim: $($s.State.LastRunCompletedUtc)`r`nGatilho: $($s.State.LastTrigger)`r`nResultado: $($s.State.LastResult)`r`nCódigo: $($s.State.LastExitCode)`r`n`r`n"+($jobLines -join "`r`n");[Windows.Forms.MessageBox]::Show($message,'Última execução','OK','Information')|Out-Null}})
-    $btnLogs.Add_Click({$dir=Join-Path $SupportDir 'logs';if(Test-Path -LiteralPath $dir){Start-Process explorer.exe -ArgumentList (ConvertTo-AutoRunnerProcessArgument -Value $dir)}})
-    $btnValidate.Add_Click({try{$result=Invoke-ValidateCore;$failed=@($result.Validation.Checks|Where-Object{-not $_.Ok});$detail=if($failed.Count -eq 0){'Todos os controles disponíveis foram aprovados.'}else{($failed|ForEach-Object{"$($_.Name): $($_.Detail)"}) -join "`r`n"};[Windows.Forms.MessageBox]::Show($detail,'Validação da instalação','OK',$(if($failed.Count -eq 0){'Information'}else{'Warning'}))|Out-Null;Refresh-StatusUi}catch{[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Erro','OK','Error')|Out-Null}})
-    $btnRepair.Add_Click({$answer=[Windows.Forms.MessageBox]::Show('O reparo preserva jobs e configurações e recria arquivos, ACL e tarefa. Continuar?','Reparar','YesNo','Question');if($answer -eq 'Yes'){$form.Enabled=$false;$code=Invoke-RepairCore;$form.Enabled=$true;[Windows.Forms.MessageBox]::Show("Reparo finalizado com código $code.",'Reparar','OK',$(if($code -eq 0){'Information'}else{'Error'}))|Out-Null;Refresh-StatusUi}})
-    $btnDiag.Add_Click({try{$zip=Export-AutoRunnerDiagnostics -SupportDir $SupportDir -TaskName $TaskName -TaskPath $TaskPath;[Windows.Forms.MessageBox]::Show("Diagnóstico criado em:`r`n$zip",'Diagnóstico','OK','Information')|Out-Null}catch{[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Erro','OK','Error')|Out-Null}})
-    $btnApp.Add_Click({try{$s=Get-SqlBackupAndFTPInstall -AllowNotFound -Quick;if($s -and $s.AppPath){Start-Process -FilePath $s.AppPath}else{throw 'Executável principal do SQLBackupAndFTP não localizado.'}}catch{[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Erro','OK','Error')|Out-Null}})
-    $btnOpenFolder.Add_Click({try{$s=Get-SqlBackupAndFTPInstall -AllowNotFound -Quick;if($s){Start-Process explorer.exe -ArgumentList (ConvertTo-AutoRunnerProcessArgument -Value $s.InstallDir)}}catch{[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Erro','OK','Error')|Out-Null}})
-    $btnTask.Add_Click({Start-Process taskschd.msc})
-    $btnHelp.Add_Click({try{Show-AutoRunnerTutorial -Force}catch{Write-ManagerLog $_.Exception.ToString() 'ERROR';[Windows.Forms.MessageBox]::Show(('Falha ao abrir a ajuda. Consulte o log do Manager.'+[Environment]::NewLine+[Environment]::NewLine+$_.Exception.Message),'Ajuda do AutoRunner','OK','Error')|Out-Null}})
-    $btnUninstall.Add_Click({$answer=[Windows.Forms.MessageBox]::Show('Remover somente a automação de inicialização? O aplicativo continuará instalado e os jobs do SQLBackupAndFTP serão preservados.','Remover automação','YesNo','Warning');if($answer -eq 'Yes'){$code=Invoke-UninstallCore -Keep;if($code -eq 0){[Windows.Forms.MessageBox]::Show('Automação removida. O aplicativo permanece instalado.','Remover automação','OK','Information')|Out-Null;Refresh-StatusUi}else{[Windows.Forms.MessageBox]::Show("Falha na remoção. Código $code.",'Remover automação','OK','Error')|Out-Null}}})
-    $btnConnectCentral.Add_Click({
-        $remote=Get-RemoteAgentStatus
-        if(!$remote.IsEnrolled){Show-ControlPlaneEnrollmentDialog;return}
+    $btnConfigure.Add_Click({try{$form.Enabled=$false;Show-ConfigurationDialog}catch{[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Erro','OK','Error')|Out-Null}finally{if(-not $form.IsDisposed){$form.Enabled=$true}}})
+    $btnLocate.Add_Click({try{$form.Enabled=$false;Show-SqlBackupLocationDialog}catch{[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Erro','OK','Error')|Out-Null}finally{if(-not $form.IsDisposed){$form.Enabled=$true}}})
+    $btnDownloadSql.Add_Click({try{Open-SqlBackupAndFTPDownload}catch{[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Erro','OK','Error')|Out-Null}finally{if(-not $form.IsDisposed){$form.Enabled=$true}}})
+    $btnUpdates.Add_Click({try{Start-AutoRunnerUpdateCheck $true}catch{[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Atualizações','OK','Error')|Out-Null}finally{if(-not $form.IsDisposed){$form.Enabled=$true}}})
+    $btnTest.Add_Click({
+        $startedAsync=$false
         try{
+            $runner=Join-Path $SupportDir 'scripts\Run-SQLBackupAndFTPJob.ps1'
+            if(-not(Test-Path -LiteralPath $runner)){throw 'Runner não instalado.'}
+            $form.Enabled=$false;$loadingBar.Visible=$true
+            Start-GuiAsyncChildProcess -ScriptPath $runner -Arguments @('-Trigger','Manual','-Force','-SupportDir',$SupportDir) -OnComplete {
+                param($code,$err)
+                if($form.IsDisposed){return}
+                try{
+                    $loadingBar.Visible=$false;$form.Enabled=$true
+                    if($err){[Windows.Forms.MessageBox]::Show($err.Message,'Erro','OK','Error')|Out-Null}
+                    else{[Windows.Forms.MessageBox]::Show("Teste finalizado com código $code. Consulte o histórico do SQLBackupAndFTP e runner.log.",'Teste','OK',$(if($code -eq 0){'Information'}else{'Warning'}))|Out-Null}
+                    Refresh-StatusUi
+                }finally{if(-not $form.IsDisposed){$form.Enabled=$true;$loadingBar.Visible=$false}}
+            }
+            $startedAsync=$true
+        }catch{
+            [Windows.Forms.MessageBox]::Show($_.Exception.Message,'Erro','OK','Error')|Out-Null
+        }finally{
+            if(-not $startedAsync -and -not $form.IsDisposed){$loadingBar.Visible=$false;$form.Enabled=$true}
+        }
+    })
+    $btnLast.Add_Click({try{$s=Get-AutoRunnerInstalledState -SupportDir $SupportDir -TaskName $TaskName -TaskPath $TaskPath;if($s.State){$jobLines=@($s.State.Jobs|ForEach-Object{"$($_.Name): $($_.Result) | código $($_.ExitCode) | tentativas $($_.Attempts)"});$message="Início: $($s.State.LastRunStartedUtc)`r`nFim: $($s.State.LastRunCompletedUtc)`r`nGatilho: $($s.State.LastTrigger)`r`nResultado: $($s.State.LastResult)`r`nCódigo: $($s.State.LastExitCode)`r`n`r`n"+($jobLines -join "`r`n");[Windows.Forms.MessageBox]::Show($message,'Última execução','OK','Information')|Out-Null}}catch{[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Erro','OK','Error')|Out-Null}finally{if(-not $form.IsDisposed){$form.Enabled=$true}}})
+    $btnLogs.Add_Click({try{$dir=Join-Path $SupportDir 'logs';if(Test-Path -LiteralPath $dir){Start-Process explorer.exe -ArgumentList (ConvertTo-AutoRunnerProcessArgument -Value $dir)}}catch{[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Erro','OK','Error')|Out-Null}finally{if(-not $form.IsDisposed){$form.Enabled=$true}}})
+    $btnValidate.Add_Click({try{$result=Invoke-ValidateCore;$failed=@($result.Validation.Checks|Where-Object{-not $_.Ok});$detail=if($failed.Count -eq 0){'Todos os controles disponíveis foram aprovados.'}else{($failed|ForEach-Object{"$($_.Name): $($_.Detail)"}) -join "`r`n"};[Windows.Forms.MessageBox]::Show($detail,'Validação da instalação','OK',$(if($failed.Count -eq 0){'Information'}else{'Warning'}))|Out-Null;Refresh-StatusUi}catch{[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Erro','OK','Error')|Out-Null}finally{if(-not $form.IsDisposed){$form.Enabled=$true}}})
+    $btnRepair.Add_Click({
+        $startedAsync=$false
+        try{
+            $answer=[Windows.Forms.MessageBox]::Show('O reparo preserva jobs e configurações e recria arquivos, ACL e tarefa. Continuar?','Reparar','YesNo','Question')
+            if($answer -ne 'Yes'){return}
+            $installer=Get-ChildScriptPath 'Install-SQLBackupAndFTP-Auto.ps1'
+            $form.Enabled=$false;$loadingBar.Visible=$true
+            Start-GuiAsyncChildProcess -ScriptPath $installer -Arguments @('-Mode','Repair','-SupportDir',$SupportDir,'-TaskName',$TaskName,'-TaskPath',$TaskPath,'-Quiet') -Elevated -OnComplete {
+                param($code,$err)
+                if($form.IsDisposed){return}
+                try{
+                    $loadingBar.Visible=$false;$form.Enabled=$true
+                    if($err){[Windows.Forms.MessageBox]::Show($err.Message,'Reparar','OK','Error')|Out-Null}
+                    elseif($code -eq 1223){[Windows.Forms.MessageBox]::Show('Reparo cancelado pelo usuário (UAC).','Reparar','OK','Information')|Out-Null}
+                    else{
+                        if($code -eq -1){
+                            Start-Sleep -Milliseconds 350
+                            if((Test-AutoRunnerInstallation -SupportDir $SupportDir -TaskName $TaskName -TaskPath $TaskPath).IsValid){$code=0}else{$code=1}
+                        }
+                        [Windows.Forms.MessageBox]::Show("Reparo finalizado com código $code.",'Reparar','OK',$(if($code -eq 0){'Information'}else{'Error'}))|Out-Null
+                    }
+                    Refresh-StatusUi
+                }finally{if(-not $form.IsDisposed){$form.Enabled=$true;$loadingBar.Visible=$false}}
+            }
+            $startedAsync=$true
+        }catch{
+            [Windows.Forms.MessageBox]::Show($_.Exception.Message,'Reparar','OK','Error')|Out-Null
+        }finally{
+            if(-not $startedAsync -and -not $form.IsDisposed){$loadingBar.Visible=$false;$form.Enabled=$true}
+        }
+    })
+    $btnDiag.Add_Click({
+        $startedAsync=$false
+        try{
+            $form.Enabled=$false;$loadingBar.Visible=$true
+            Start-GuiBackgroundRunspace -Parameters @{Sup=$SupportDir;TName=$TaskName;TPath=$TaskPath} -Work {
+                param($Sup,$TName,$TPath)
+                Export-AutoRunnerDiagnostics -SupportDir $Sup -TaskName $TName -TaskPath $TPath
+            } -OnComplete {
+                param($res,$err)
+                if($form.IsDisposed){return}
+                try{
+                    $loadingBar.Visible=$false;$form.Enabled=$true
+                    if($err){[Windows.Forms.MessageBox]::Show($err.Message,'Erro','OK','Error')|Out-Null}
+                    else{
+                        $zip=@($res | Where-Object { $_ }) | Select-Object -Last 1
+                        [Windows.Forms.MessageBox]::Show("Diagnóstico criado em:`r`n$zip",'Diagnóstico','OK','Information')|Out-Null
+                    }
+                }finally{if(-not $form.IsDisposed){$form.Enabled=$true;$loadingBar.Visible=$false}}
+            }
+            $startedAsync=$true
+        }catch{
+            [Windows.Forms.MessageBox]::Show($_.Exception.Message,'Erro','OK','Error')|Out-Null
+        }finally{
+            if(-not $startedAsync -and -not $form.IsDisposed){$loadingBar.Visible=$false;$form.Enabled=$true}
+        }
+    })
+    $btnApp.Add_Click({try{$s=Get-SqlBackupAndFTPInstall -AllowNotFound -Quick;if($s -and $s.AppPath){Start-Process -FilePath $s.AppPath}else{throw 'Executável principal do SQLBackupAndFTP não localizado.'}}catch{[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Erro','OK','Error')|Out-Null}finally{if(-not $form.IsDisposed){$form.Enabled=$true}}})
+    $btnOpenFolder.Add_Click({try{$s=Get-SqlBackupAndFTPInstall -AllowNotFound -Quick;if($s){Start-Process explorer.exe -ArgumentList (ConvertTo-AutoRunnerProcessArgument -Value $s.InstallDir)}}catch{[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Erro','OK','Error')|Out-Null}finally{if(-not $form.IsDisposed){$form.Enabled=$true}}})
+    $btnTask.Add_Click({try{Start-Process taskschd.msc}catch{[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Erro','OK','Error')|Out-Null}finally{if(-not $form.IsDisposed){$form.Enabled=$true}}})
+    $btnHelp.Add_Click({try{$form.Enabled=$false;Show-AutoRunnerTutorial -Force}catch{Write-ManagerLog $_.Exception.ToString() 'ERROR';[Windows.Forms.MessageBox]::Show(('Falha ao abrir a ajuda. Consulte o log do Manager.'+[Environment]::NewLine+[Environment]::NewLine+$_.Exception.Message),'Ajuda do AutoRunner','OK','Error')|Out-Null}finally{if(-not $form.IsDisposed){$form.Enabled=$true}}})
+    $btnUninstall.Add_Click({
+        $startedAsync=$false
+        try{
+            $answer=[Windows.Forms.MessageBox]::Show('Remover somente a automação de inicialização? O aplicativo continuará instalado e os jobs do SQLBackupAndFTP serão preservados.','Remover automação','YesNo','Warning')
+            if($answer -ne 'Yes'){return}
+            $uninstaller=Get-ChildScriptPath 'Uninstall-SQLBackupAndFTP-Auto.ps1'
+            $uArgs=@('-SupportDir',$SupportDir,'-TaskName',$TaskName,'-TaskPath',$TaskPath,'-Quiet','-KeepDiagnostics')
+            $desktopDir=[Environment]::GetFolderPath('Desktop')
+            if(-not [string]::IsNullOrWhiteSpace($desktopDir)){$uArgs+=@('-ArchiveDirectory',$desktopDir)}
+            $form.Enabled=$false;$loadingBar.Visible=$true
+            Start-GuiAsyncChildProcess -ScriptPath $uninstaller -Arguments $uArgs -Elevated -OnComplete {
+                param($code,$err)
+                if($form.IsDisposed){return}
+                try{
+                    $loadingBar.Visible=$false;$form.Enabled=$true
+                    if($err){[Windows.Forms.MessageBox]::Show($err.Message,'Remover automação','OK','Error')|Out-Null;return}
+                    if($code -eq 1223){[Windows.Forms.MessageBox]::Show('Remoção cancelada pelo usuário (UAC).','Remover automação','OK','Information')|Out-Null;return}
+                    if($code -eq -1){
+                        Start-Sleep -Milliseconds 350
+                        $remaining=Get-AutoRunnerInstalledState -SupportDir $SupportDir -TaskName $TaskName -TaskPath $TaskPath
+                        if(-not $remaining.HasConfiguration -and -not $remaining.HasTask){$code=0}else{$code=1}
+                    }
+                    if($code -eq 0){[Windows.Forms.MessageBox]::Show('Automação removida. O aplicativo permanece instalado.','Remover automação','OK','Information')|Out-Null;Refresh-StatusUi}
+                    else{[Windows.Forms.MessageBox]::Show("Falha na remoção. Código $code.",'Remover automação','OK','Error')|Out-Null}
+                }finally{if(-not $form.IsDisposed){$form.Enabled=$true;$loadingBar.Visible=$false}}
+            }
+            $startedAsync=$true
+        }catch{
+            [Windows.Forms.MessageBox]::Show($_.Exception.Message,'Remover automação','OK','Error')|Out-Null
+        }finally{
+            if(-not $startedAsync -and -not $form.IsDisposed){$loadingBar.Visible=$false;$form.Enabled=$true}
+        }
+    })
+    $btnConnectCentral.Add_Click({
+        try{
+            $remote=Get-RemoteAgentStatus
+            if(!$remote.IsEnrolled){$form.Enabled=$false;Show-ControlPlaneEnrollmentDialog;return}
+            $form.Enabled=$false
             $code=Start-ChildPowerShell -ScriptPath (Get-RemoteAgentScriptPath) -Arguments @('-InstallTask') -Elevated
+            if($code -eq 1223){[Windows.Forms.MessageBox]::Show('Operação cancelada pelo usuário (UAC).','Central AutoRunner','OK','Information')|Out-Null;return}
+            if($code -eq -1){Start-Sleep -Milliseconds 350}
             if($code -ne 0 -and ($code -ne -1 -or (Get-RemoteAgentStatus).NeedsRepair)){
                 throw (Get-AutoRunnerEnrollmentErrorMessage $code)
             }
             [Windows.Forms.MessageBox]::Show('Tarefa do agente reparada. Confira o status da máquina na Central.','Central AutoRunner','OK','Information')|Out-Null
         }catch{[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Central AutoRunner','OK','Error')|Out-Null}
-        Refresh-StatusUi
+        finally{if(-not $form.IsDisposed){$form.Enabled=$true;Refresh-StatusUi}}
     })
-    $btnDisconnectCentral.Add_Click({try{if([Windows.Forms.MessageBox]::Show('Desconectar este AutoRunner do Control Plane? A automação local de backups não será removida.','Control Plane','YesNo','Warning') -eq 'Yes'){$code=Invoke-RemoteAgentDisconnectCore;if($code -ne 0){throw "Desconexão terminou com código $code."};Refresh-StatusUi;[Windows.Forms.MessageBox]::Show('Remote Agent removido desta máquina.','Control Plane','OK','Information')|Out-Null}}catch{[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Control Plane','OK','Error')|Out-Null}})
-    $btnRepairApp.Add_Click({try{[void](Start-AutoRunnerApplicationMaintenance -Action Repair);$form.Close()}catch{[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Reparar aplicativo','OK','Error')|Out-Null}})
-    $btnUninstallApp.Add_Click({try{if([Windows.Forms.MessageBox]::Show('Desinstalar o aplicativo e remover a automação? Os jobs do SQLBackupAndFTP não serão apagados.','Desinstalar aplicativo','YesNo','Warning') -eq 'Yes'){[void](Start-AutoRunnerApplicationMaintenance -Action Uninstall);$form.Close()}}catch{[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Desinstalar aplicativo','OK','Error')|Out-Null}})
+    $btnDisconnectCentral.Add_Click({
+        try{
+            if([Windows.Forms.MessageBox]::Show('Desconectar este AutoRunner do Control Plane? A automação local de backups não será removida.','Control Plane','YesNo','Warning') -eq 'Yes'){
+                $form.Enabled=$false
+                $code=Invoke-RemoteAgentDisconnectCore
+                if($code -eq 1223){[Windows.Forms.MessageBox]::Show('Operação cancelada pelo usuário (UAC).','Control Plane','OK','Information')|Out-Null;return}
+                if($code -ne 0){throw "Desconexão terminou com código $code."}
+                Refresh-StatusUi
+                [Windows.Forms.MessageBox]::Show('Remote Agent removido desta máquina.','Control Plane','OK','Information')|Out-Null
+            }
+        }catch{[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Control Plane','OK','Error')|Out-Null}
+        finally{if(-not $form.IsDisposed){$form.Enabled=$true}}
+    })
+    $btnRepairApp.Add_Click({
+        try{
+            $form.Enabled=$false
+            $proc=Start-AutoRunnerApplicationMaintenance -Action Repair
+            if($proc){try{$proc.Dispose()}catch{}}
+            $form.Close()
+        }catch [System.ComponentModel.Win32Exception]{
+            if($_.Exception.NativeErrorCode -ne 1223){[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Reparar aplicativo','OK','Error')|Out-Null}
+        }catch{[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Reparar aplicativo','OK','Error')|Out-Null}
+        finally{if(-not $form.IsDisposed){$form.Enabled=$true}}
+    })
+    $btnUninstallApp.Add_Click({
+        try{
+            if([Windows.Forms.MessageBox]::Show('Desinstalar o aplicativo e remover a automação? Os jobs do SQLBackupAndFTP não serão apagados.','Desinstalar aplicativo','YesNo','Warning') -eq 'Yes'){
+                $form.Enabled=$false
+                $proc=Start-AutoRunnerApplicationMaintenance -Action Uninstall
+                if($proc){try{$proc.Dispose()}catch{}}
+                $form.Close()
+            }
+        }catch [System.ComponentModel.Win32Exception]{
+            if($_.Exception.NativeErrorCode -ne 1223){[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Desinstalar aplicativo','OK','Error')|Out-Null}
+        }catch{[Windows.Forms.MessageBox]::Show($_.Exception.Message,'Desinstalar aplicativo','OK','Error')|Out-Null}
+        finally{if(-not $form.IsDisposed){$form.Enabled=$true}}
+    })
     $btnClose.Add_Click({$form.Close()})
     if ($SmokeTest) {
         # Smoke test não interativo: constrói a interface real, atualiza o status,
@@ -1764,8 +2163,15 @@ public static class NativeUi {
         try{
             Refresh-StatusUi
             Start-AutoRunnerUpdateCheck $false
-            $settings=Get-AutoRunnerUserSettings
-            if(-not $settings.TutorialDoNotShowAgain -or $settings.TutorialVersion -ne (Get-AutoRunnerVersion)){$startupTutorialTimer.Start()}
+            $backgroundUpdateTimer.Start()
+            if($InitialAction -eq 'Help'){
+                Show-AutoRunnerTutorial -Force
+            }elseif($InitialAction -eq 'Locate'){
+                Show-SqlBackupLocationDialog
+            }else{
+                $settings=Get-AutoRunnerUserSettings
+                if(-not $settings.TutorialDoNotShowAgain -or $settings.TutorialVersion -ne (Get-AutoRunnerVersion)){$startupTutorialTimer.Start()}
+            }
         }catch{
             Write-ManagerLog $_.Exception.ToString() 'ERROR'
             [Windows.Forms.MessageBox]::Show(('Falha ao atualizar o estado inicial. A interface permanecerá disponível.'+[Environment]::NewLine+[Environment]::NewLine+$_.Exception.Message+[Environment]::NewLine+[Environment]::NewLine+'Log: '+$managerLog),'SQLBackupAndFTP AutoRunner','OK','Error')|Out-Null
@@ -1790,8 +2196,17 @@ public static class NativeUi {
         try{$startupStatusTimer.Stop();$startupStatusTimer.Dispose()}catch{}
         try{$startupTutorialTimer.Stop();$startupTutorialTimer.Dispose()}catch{}
         try{$updatePollTimer.Stop();$updatePollTimer.Dispose()}catch{}
+        try{$backgroundUpdateTimer.Stop();$backgroundUpdateTimer.Dispose()}catch{}
+        foreach($st in @($script:ActiveAsyncTimers)){
+            try{if($st.Timer){$st.Timer.Stop();$st.Timer.Dispose()}}catch{}
+            try{if($st.Ps){$st.Ps.Stop();$st.Ps.Dispose()}}catch{}
+            try{if($st.Process){$st.Process.Dispose()}}catch{}
+        }
+        $script:ActiveAsyncTimers.Clear()
         try{if($script:UpdateCheckProcess -and -not $script:UpdateCheckProcess.HasExited){$script:UpdateCheckProcess.Kill()}}catch{}
         if($script:UpdateCheckOutput){Remove-Item -LiteralPath $script:UpdateCheckOutput -Force -ErrorAction SilentlyContinue}
+        try{if($logo -and $logo.Image){$logo.Image.Dispose()}}catch{}
+        try{if($form.Icon){$form.Icon.Dispose()}}catch{}
         Write-ManagerLog 'Janela principal encerrada.'
     })
     # Application.Run cria o loop de mensagens principal da aplicação. ShowDialog
@@ -1810,15 +2225,22 @@ try {
         'Uninstall' { exit (Invoke-UninstallCore -Keep) }
         'GuiSmoke' { Show-Gui -SmokeTest; Write-Output 'GUI_SMOKE_PASS'; exit 0 }
         'TutorialSmoke' { Show-Gui -TutorialSmokeTest; Write-Output 'TUTORIAL_SMOKE_PASS'; exit 0 }
-        'Help' { Show-Gui; exit 0 }
-        'Locate' { Show-Gui; exit 0 }
+        'Help' { Show-Gui -InitialAction 'Help'; exit 0 }
+        'Locate' { Show-Gui -InitialAction 'Locate'; exit 0 }
     }
     if ($Console) { Show-ConsoleMenu }
-    else { try { Show-Gui } catch { Write-ManagerLog $_.Exception.ToString() 'ERROR'; try { Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.MessageBox]::Show(('Não foi possível abrir a interface. Consulte o log do Manager.'+[Environment]::NewLine+[Environment]::NewLine+$_.Exception.Message),'SQLBackupAndFTP AutoRunner','OK','Error')|Out-Null } catch {}; exit 1 } }
+    else { try { Show-Gui -InitialAction 'Menu' } catch { Write-ManagerLog $_.Exception.ToString() 'ERROR'; try { Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.MessageBox]::Show(('Não foi possível abrir a interface. Consulte o log do Manager.'+[Environment]::NewLine+[Environment]::NewLine+$_.Exception.Message),'SQLBackupAndFTP AutoRunner','OK','Error')|Out-Null } catch {}; exit 1 } }
     exit 0
 }
 catch {
     Write-ManagerLog $_.Exception.ToString() 'ERROR'
     Write-Host $_.Exception.Message -ForegroundColor Red
     exit 1
+}
+finally {
+    if ($script:ManagerMutex) {
+        try { $script:ManagerMutex.ReleaseMutex() } catch {}
+        try { $script:ManagerMutex.Dispose() } catch {}
+        $script:ManagerMutex = $null
+    }
 }

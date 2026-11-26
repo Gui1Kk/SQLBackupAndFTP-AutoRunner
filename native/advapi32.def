@@ -1,3 +1,4 @@
 LIBRARY ADVAPI32.dll
 EXPORTS
 ConvertStringSecurityDescriptorToSecurityDescriptorW
+RegGetValueW

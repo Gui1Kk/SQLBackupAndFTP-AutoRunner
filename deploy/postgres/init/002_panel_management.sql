@@ -14,9 +14,9 @@ BEGIN
   SET code = substring(name FROM '^[0-9]{4}-[0-9]{4}'), updated_at = now()
   WHERE code IS NULL AND name ~ '^[0-9]{4}-[0-9]{4}_';
 
-  ALTER TABLE ar_clients DROP CONSTRAINT ar_clients_organization_id_fkey,
+  ALTER TABLE ar_clients DROP CONSTRAINT IF EXISTS ar_clients_organization_id_fkey,
     ADD CONSTRAINT ar_clients_organization_id_fkey FOREIGN KEY (organization_id) REFERENCES ar_organizations(id) ON DELETE RESTRICT;
-  ALTER TABLE ar_machines DROP CONSTRAINT ar_machines_client_id_fkey,
+  ALTER TABLE ar_machines DROP CONSTRAINT IF EXISTS ar_machines_client_id_fkey,
     ADD CONSTRAINT ar_machines_client_id_fkey FOREIGN KEY (client_id) REFERENCES ar_clients(id) ON DELETE RESTRICT;
 
   INSERT INTO ar_schema_migrations(version) VALUES ('002_panel_management');

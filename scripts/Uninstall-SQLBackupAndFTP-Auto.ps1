@@ -27,9 +27,29 @@ if ($KeepDiagnostics -and -not [string]::IsNullOrWhiteSpace($ArchiveDirectory) -
     throw 'Recusa de remoção: o diretório do arquivo de diagnóstico não pode ficar dentro da pasta que será excluída.'
 }
 $configPath = Join-Path $SupportDir 'config.json'
-$config = Read-AutoRunnerJson -Path $configPath -AllowMissing
-if ($null -eq $config -or [string](Get-AutoRunnerPropertyValue -InputObject $config -Name 'Product') -ne 'SQLBackupAndFTP AutoRunner') {
+$config = $null
+$configCorrupt = $false
+try { $config = Read-AutoRunnerJson -Path $configPath -AllowMissing }
+catch { $config = $null; $configCorrupt = $true }
+$hasValidConfigIdentity = ($null -ne $config -and [string](Get-AutoRunnerPropertyValue -InputObject $config -Name 'Product') -eq 'SQLBackupAndFTP AutoRunner')
+if ($null -ne $config -and -not $hasValidConfigIdentity) {
     throw 'Recusa de remoção: a pasta não contém uma instalação identificável do AutoRunner.'
+}
+if (-not $hasValidConfigIdentity) {
+    $orphanedTask = $null
+    try { $orphanedTask = Get-ScheduledTask -TaskName $TaskName -TaskPath $TaskPath -ErrorAction Stop } catch {}
+    $hasManifestIdentity = $false
+    $manifestPath = Join-Path $SupportDir 'manifest.json'
+    if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
+        try {
+            $manifestObj = Read-AutoRunnerJson -Path $manifestPath
+            $hasManifestIdentity = ([string](Get-AutoRunnerPropertyValue -InputObject $manifestObj -Name 'Product') -eq 'SQLBackupAndFTP AutoRunner')
+        } catch {}
+    }
+    $hasRunnerFile = Test-Path -LiteralPath (Join-Path $SupportDir 'scripts\Run-SQLBackupAndFTPJob.ps1') -PathType Leaf
+    if (-not $orphanedTask -and -not $hasManifestIdentity -and -not ($configCorrupt -and $hasRunnerFile) -and -not $hasRunnerFile) {
+        throw 'Recusa de remoção: a pasta não contém uma instalação identificável do AutoRunner.'
+    }
 }
 
 if (-not $Deferred -and (Test-AutoRunnerPathIsWithin -ChildPath $PSCommandPath -ParentPath $SupportDir)) {
@@ -102,7 +122,7 @@ try {
     }
 
     if (Test-Path -LiteralPath $SupportDir) {
-        Remove-Item -LiteralPath $SupportDir -Recurse -Force
+        Remove-AutoRunnerTreeNoFollow -Path $SupportDir -IgnoreMissing
     }
     if (Test-Path -LiteralPath $SupportDir) { throw 'A pasta técnica não pôde ser removida.' }
     if (-not $Quiet) {

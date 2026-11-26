@@ -51,8 +51,12 @@ services:
       retries: 20
       start_period: 10s
     networks: [control]
+    init: true
+    security_opt:
+      - no-new-privileges:true
 
   domain-migrate:
+    image: autorunner-control-plane:3.0.3
     build:
       context: ../..
       dockerfile: deploy/docker/Dockerfile.control-plane
@@ -72,6 +76,7 @@ services:
       - no-new-privileges:true
 
   auth-migrate:
+    image: autorunner-control-plane:3.0.3
     build:
       context: ../..
       dockerfile: deploy/docker/Dockerfile.control-plane
@@ -79,7 +84,8 @@ services:
     environment:
       <<: *app-env
       ALLOW_PUBLIC_SIGNUP: "true"
-    command: ["npm","run","migrate:auth"]
+      HOME: /tmp
+    command: ["./node_modules/.bin/auth","migrate","--config","services/ms-a-rest/src/auth.ts","--yes"]
     depends_on:
       domain-migrate:
         condition: service_completed_successfully
@@ -93,15 +99,17 @@ services:
       - no-new-privileges:true
 
   bootstrap-admin:
+    image: autorunner-control-plane:3.0.3
     build:
       context: ../..
       dockerfile: deploy/docker/Dockerfile.control-plane
+    profiles: ["bootstrap"]
     restart: "no"
     environment:
       <<: *app-env
       ALLOW_PUBLIC_SIGNUP: "true"
-      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:?BOOTSTRAP_ADMIN_EMAIL obrigatória}
-      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:?BOOTSTRAP_ADMIN_PASSWORD obrigatória}
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
       BOOTSTRAP_ADMIN_NAME: ${BOOTSTRAP_ADMIN_NAME:-Administrador}
       BOOTSTRAP_ORGANIZATION_NAME: ${BOOTSTRAP_ORGANIZATION_NAME:-Alpha Software}
     command: ["node","deploy/scripts/bootstrap-admin.ts"]
@@ -118,6 +126,7 @@ services:
       - no-new-privileges:true
 
   ms-a:
+    image: autorunner-control-plane:3.0.3
     build:
       context: ../..
       dockerfile: deploy/docker/Dockerfile.control-plane
@@ -127,7 +136,7 @@ services:
       SERVICE_NAME: ms-a-rest
     command: ["node","services/ms-a-rest/src/server.ts"]
     depends_on:
-      bootstrap-admin:
+      auth-migrate:
         condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8081/health/ready').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
@@ -144,6 +153,7 @@ services:
       - no-new-privileges:true
 
   ms-b:
+    image: autorunner-control-plane:3.0.3
     build:
       context: ../..
       dockerfile: deploy/docker/Dockerfile.control-plane
@@ -170,6 +180,7 @@ services:
       - no-new-privileges:true
 
   ms-c:
+    image: autorunner-control-plane:3.0.3
     build:
       context: ../..
       dockerfile: deploy/docker/Dockerfile.control-plane
@@ -223,6 +234,14 @@ services:
       timeout: 4s
       retries: 12
     networks: [control]
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    cap_drop: ["ALL"]
+    cap_add: ["NET_BIND_SERVICE"]
+    security_opt:
+      - no-new-privileges:true
 
 networks:
   control:

@@ -1,4 +1,4 @@
-# AutoRunner Remote Agent 3.0.1
+# AutoRunner Remote Agent 3.0.3
 
 Agente outbound-only que conecta o AutoRunner instalado ao Control Plane por WSS. Não abre porta de entrada no cliente.
 
@@ -9,10 +9,22 @@ No painel [Central AutoRunner](https://alpha-autorunner.vercel.app), abra
 Windows, abra **Conectar à Central** e cole o token. Os endereços HTTPS e WSS
 fazem parte do aplicativo.
 
+### Método recomendado (`-EnrollmentRequestPath` + `-EnrollmentRequestSha256`)
+
+Prefira gravar a solicitação de matrícula em um arquivo JSON temporário protegido por ACL e passar seu caminho junto ao hash SHA-256 esperado (evitando expor o token na linha de comando):
+
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\AutoRunner.RemoteAgent.ps1 -Enroll -Token arenr_...
+powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\AutoRunner.RemoteAgent.ps1 -EnrollmentRequestPath C:\caminho\seguro\enroll-request.json -EnrollmentRequestSha256 <SHA256>
 ```
 
-O enrollment grava a identidade em HKLM, protege o segredo via DPAPI LocalMachine e instala uma tarefa SYSTEM no boot. O agente anuncia inventário, mantém heartbeat e executa somente comandos tipados e autorizados pelo Control Plane.
+> **Nota de segurança sobre `-Token`**: o parâmetro `-Token arenr_...` permanece apenas por compatibilidade e está **obsoleto**, pois argumentos de linha de comando ficam visíveis em listagens de processos (como `Win32_Process.CommandLine`, Gerenciador de Tarefas e logs de auditoria do sistema). Use `-EnrollmentRequestPath` com `-EnrollmentRequestSha256` sempre que possível.
 
-Na 3.0.1, `jobRun`, refresh de inventário, diagnóstico resumido e cancelamento cooperativo são suportados. Criação/edição/exclusão de job e auto-update remoto permanecem capability-gated/desabilitados até existir mecanismo suportado e homologado.
+O enrollment grava a identidade em HKLM com ACL restrita a `SYSTEM` e `Administrators`, protege o segredo via DPAPI `LocalMachine`, remove o `EnrollmentRequestId` transitório após concluir e instala uma tarefa `SYSTEM` no boot. O agente anuncia inventário, mantém heartbeat, gerencia fila idempotente de entregas e executa somente comandos tipados e autorizados pelo Control Plane.
+
+## Capacidades na 3.0.3
+
+- `jobList` / `inventoryRefresh`: descoberta assíncrona de instalações e jobs do SQLBackupAndFTP com validação de segurança do caminho executável.
+- `jobRun` / `jobRunBackupType`: execução direta via `SqlBak.Job.Cli.exe` com validação contra jobs descobertos, guarda de concorrência e respeito ao mutex `Global\SQLBackupAndFTPAutoRunner-*`.
+- `diagnostics`: coleta isolada em diretório dedicado com ACL restrita e limpeza automática após envio do resumo.
+- `commandCancel`: encerramento limpo da árvore de processos do job ativo sem órfãos.
+- `agentUpdate`: verificação autônoma de novas releases estáveis no GitHub Releases (com ETag, fallback por redirect de `releases/latest` e intervalo criptograficamente aleatório de 2h a 6h via `RNGCryptoServiceProvider`), além de suporte ao comando `command.updateAgent` com validação estrita da tag semver no GitHub Releases (recusando URLs arbitrárias) e atualização desacoplada via tarefa transitória `SYSTEM` quando ocioso. Criação/edição/exclusão de jobs permanecem desabilitados (`jobCreate`/`jobUpdate`/`jobDelete` = `false`).

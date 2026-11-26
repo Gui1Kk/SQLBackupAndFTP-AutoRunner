@@ -2,11 +2,14 @@ import pg from 'pg';
 import { config } from './config.ts';
 
 const { Pool } = pg;
+const defaultMax = process.env.VERCEL ? '3' : '20';
+const parsedMax = Number.parseInt(process.env.DB_POOL_MAX || defaultMax, 10);
 export const pool = new Pool({
   connectionString: config.databaseUrl,
-  max: Number.parseInt(process.env.DB_POOL_MAX || '20', 10),
+  max: Number.isFinite(parsedMax) && parsedMax > 0 ? parsedMax : 20,
   idleTimeoutMillis: 30_000,
   connectionTimeoutMillis: 5_000,
+  allowExitOnIdle: Boolean(process.env.VERCEL),
   application_name: process.env.SERVICE_NAME || 'autorunner-control-plane',
 });
 

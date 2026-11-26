@@ -1,3 +1,4 @@
+import net from 'node:net';
 import { pool, one, many, tx } from '../../shared/src/db.ts';
 import { id, normalizeSlug } from '../../shared/src/ids.ts';
 import { payloadHash, randomToken, hashAgentSecret, sha256, hmacSha256, timingSafeHexEqual, encryptSecret } from '../../shared/src/crypto.ts';
@@ -7,6 +8,22 @@ import { appendEvent } from '../../shared/src/events.ts';
 import { writeAudit } from '../../shared/src/audit.ts';
 import { redactObject, redactText } from '../../shared/src/redaction.ts';
 import { COMMAND_TYPES } from '../../shared/src/agent-protocol.ts';
+import { resolveOrganizationScope } from '../../shared/src/authz.ts';
+
+function validIp(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return net.isIP(trimmed) ? trimmed : null;
+}
+
+async function recordRejectedEnrollmentAudit({ tokenId = null, installId, sourceIp, detail }) {
+  try {
+    await pool.query(
+      `insert into ar_agent_enrollment_audit(token_id,install_id,source_ip,result,detail) values($1,$2,$3,'rejected',$4)`,
+      [tokenId, installId, validIp(sourceIp), detail]
+    );
+  } catch {}
+}
 
 const SECRET_KEY_RE = /password|passwd|pwd|secret|token|authorization|api[-_]?key|connectionstring|credential|privatekey|accesskey|accountkey|applicationkey/i;
 const FLAG_KEY_RE = /^(?:has|keep|clear)[A-Z_]|(?:Enabled|Configured|Set)$/i;
@@ -59,17 +76,6 @@ function sanitizeCommandResult(value, depth = 0) {
   return out;
 }
 
-export async function activeAgentForMachine(machineId) {
-  return one(
-    `select a.*,c.organization_id from ar_agents a
-     join ar_machines m on m.id=a.machine_id
-     join ar_clients c on c.id=m.client_id
-     where a.machine_id=$1 and a.status<>'revoked'
-     order by (a.status='online') desc, a.created_at desc limit 1`,
-    [machineId],
-  );
-}
-
 export function validateJobSpec(rawSpec, { requireName = true, fallbackName = null } = {}) {
   if (!isPlainObject(rawSpec)) throw new DomainError('INVALID_JOB_SPEC', 'Especificação do job deve ser um objeto JSON.', 400);
   const name = String((rawSpec.name ?? fallbackName) || '').trim();
@@ -98,21 +104,41 @@ export function validateJobSpec(rawSpec, { requireName = true, fallbackName = nu
 }
 
 export async function organizationById(id) { return one(`select * from ar_organizations where id=$1`, [id]); }
-export async function clientById(id) {
-  return one(`select c.*,o.name organization_name from ar_clients c join ar_organizations o on o.id=c.organization_id where c.id=$1`, [id]);
+export async function clientById(id, organizationScope = null) {
+  return one(
+    `select c.*,o.name organization_name,o.status organization_status from ar_clients c
+     join ar_organizations o on o.id=c.organization_id
+     where c.id=$1 and ($2::uuid is null or c.organization_id=$2)`,
+    [id, organizationScope]
+  );
 }
-export async function machineById(id) {
-  return one(`select m.*,c.organization_id,c.name client_name,a.id agent_id,a.status agent_status,a.version agent_version,a.channel agent_channel,a.last_seen_at,a.capabilities,
-    s.present sqlbackup_present,s.app_version sqlbackup_version,s.cli_version sqlbackup_cli_version,s.install_path sqlbackup_install_path
-    from ar_machines m join ar_clients c on c.id=m.client_id
-    left join lateral (select * from ar_agents aa where aa.machine_id=m.id order by aa.created_at desc limit 1) a on true
-    left join ar_sqlbackup_installations s on s.machine_id=m.id where m.id=$1`, [id]);
+export async function machineById(id, organizationScope = null) {
+  return one(
+    `select m.*,c.organization_id,c.name client_name,c.status client_status,o.status organization_status,
+     a.id agent_id,a.status agent_status,a.version agent_version,a.channel agent_channel,a.revoked_at agent_revoked_at,a.last_seen_at,a.capabilities,
+     s.present sqlbackup_present,s.app_version sqlbackup_version,s.cli_version sqlbackup_cli_version,s.install_path sqlbackup_install_path
+     from ar_machines m join ar_clients c on c.id=m.client_id join ar_organizations o on o.id=c.organization_id
+     left join lateral (select * from ar_agents aa where aa.machine_id=m.id order by aa.created_at desc limit 1) a on true
+     left join ar_sqlbackup_installations s on s.machine_id=m.id
+     where m.id=$1 and ($2::uuid is null or c.organization_id=$2)`,
+    [id, organizationScope]
+  );
 }
-export async function agentById(id) {
-  return one(`select a.*,m.client_id,c.organization_id,m.display_name,m.hostname from ar_agents a join ar_machines m on m.id=a.machine_id join ar_clients c on c.id=m.client_id where a.id=$1`, [id]);
+export async function agentById(id, organizationScope = null) {
+  return one(
+    `select a.*,m.client_id,c.organization_id,c.status client_status,o.status organization_status,m.display_name,m.hostname
+     from ar_agents a join ar_machines m on m.id=a.machine_id join ar_clients c on c.id=m.client_id join ar_organizations o on o.id=c.organization_id
+     where a.id=$1 and ($2::uuid is null or c.organization_id=$2)`,
+    [id, organizationScope]
+  );
 }
-export async function jobById(id) {
-  return one(`select j.*,m.display_name machine_name,m.client_id,c.organization_id from ar_jobs j join ar_machines m on m.id=j.machine_id join ar_clients c on c.id=m.client_id where j.id=$1 and j.active=true`, [id]);
+export async function jobById(id, organizationScope = null) {
+  return one(
+    `select j.*,m.display_name machine_name,m.client_id,c.organization_id,c.status client_status,o.status organization_status
+     from ar_jobs j join ar_machines m on m.id=j.machine_id join ar_clients c on c.id=m.client_id join ar_organizations o on o.id=c.organization_id
+     where j.id=$1 and j.active=true and ($2::uuid is null or c.organization_id=$2)`,
+    [id, organizationScope]
+  );
 }
 export function capability(agent, name) {
   const caps = agent?.capabilities || {};
@@ -133,11 +159,17 @@ export async function createOrganization({ name, slug, authOrganizationId = null
 }
 
 export async function createClient({ organizationId, code = null, name, metadata = {}, principal, request }) {
+  const trimmedName = String(name || '').trim();
+  if (trimmedName.length < 2) throw new DomainError('INVALID_NAME', 'Informe um nome válido para o cliente.', 400);
+  const trimmedCode = code === null || code === undefined ? null : String(code).trim() || null;
+  const org = await organizationById(organizationId);
+  if (!org) throw new DomainError('ORGANIZATION_NOT_FOUND', 'Organização não encontrada.', 404);
+  if (org.status !== 'active') throw new DomainError('TENANT_INACTIVE', 'Organização inativa.', 409);
   return tx(async (client) => {
-    const result = await client.query(`insert into ar_clients(organization_id,code,name,metadata) values($1,$2,$3,$4::jsonb) returning *`, [organizationId, code || null, name, JSON.stringify(redactObject(metadata))]);
+    const result = await client.query(`insert into ar_clients(organization_id,code,name,metadata) values($1,$2,$3,$4::jsonb) returning *`, [organizationId, trimmedCode, trimmedName, JSON.stringify(redactObject(metadata))]);
     const row=result.rows[0];
-    await writeAudit(client,{organizationId,principal,action:'client.create',resourceType:'client',resourceId:row.id,request,summary:{name,code}});
-    await appendEvent(client,{organizationId,type:'client.created',aggregateType:'client',aggregateId:row.id,payload:{clientId:row.id,name}});
+    await writeAudit(client,{organizationId,principal,action:'client.create',resourceType:'client',resourceId:row.id,request,summary:{name:trimmedName,code:trimmedCode}});
+    await appendEvent(client,{organizationId,type:'client.created',aggregateType:'client',aggregateId:row.id,payload:{clientId:row.id,name:trimmedName}});
     return row;
   });
 }
@@ -145,25 +177,45 @@ export async function createClient({ organizationId, code = null, name, metadata
 export async function createMachine({ clientId, siteId = null, stableKey, displayName, hostname = null, metadata = {}, principal, request }) {
   const clientRow = await clientById(clientId);
   if (!clientRow) throw new DomainError('CLIENT_NOT_FOUND','Cliente não encontrado.',404);
+  if (principal) {
+    await resolveOrganizationScope(principal, clientRow.organization_id);
+  }
+  if (clientRow.organization_status !== 'active' || clientRow.status !== 'active') {
+    throw new DomainError('TENANT_INACTIVE', 'Organização ou cliente inativo.', 409);
+  }
+  const cleanStableKey = String(stableKey || '').trim();
+  const cleanDisplayName = String(displayName || '').trim();
+  if (!cleanStableKey || !cleanDisplayName) {
+    throw new DomainError('MACHINE_IDENTITY_REQUIRED', 'stableKey e displayName são obrigatórios.', 400);
+  }
+  if (siteId) {
+    const site = await one('select id from ar_sites where id=$1 and client_id=$2', [siteId, clientId]);
+    if (!site) throw new DomainError('SITE_NOT_FOUND', 'Site não encontrado para este cliente.', 404);
+  }
+  const cleanHostname = hostname === null || hostname === undefined ? null : String(hostname).trim() || null;
   return tx(async (client) => {
     const result=await client.query(`insert into ar_machines(client_id,site_id,stable_key,display_name,hostname,metadata) values($1,$2,$3,$4,$5,$6::jsonb)
-      on conflict(client_id,stable_key) do update set display_name=excluded.display_name,hostname=coalesce(excluded.hostname,ar_machines.hostname),updated_at=now() returning *`,
-      [clientId,siteId,stableKey,displayName,hostname,JSON.stringify(redactObject(metadata))]);
+      on conflict(client_id,stable_key) do update set display_name=excluded.display_name,hostname=coalesce(excluded.hostname,ar_machines.hostname),site_id=coalesce(excluded.site_id,ar_machines.site_id),updated_at=now() returning *`,
+      [clientId,siteId || null,cleanStableKey,cleanDisplayName,cleanHostname,JSON.stringify(redactObject(metadata || {}))]);
     const row=result.rows[0];
-    await writeAudit(client,{organizationId:clientRow.organization_id,principal,action:'machine.upsert',resourceType:'machine',resourceId:row.id,request,summary:{displayName,stableKey}});
+    await writeAudit(client,{organizationId:clientRow.organization_id,principal,action:'machine.upsert',resourceType:'machine',resourceId:row.id,request,summary:{displayName:cleanDisplayName,stableKey:cleanStableKey}});
     await appendEvent(client,{organizationId:clientRow.organization_id,type:'machine.changed',aggregateType:'machine',aggregateId:row.id,payload:{machineId:row.id}});
     return row;
   });
 }
 
 export async function createEnrollment({ organizationId, clientId, siteId = null, label = null, ttlSeconds = 900, principal, request }) {
+  if (siteId) {
+    const site = await one('select id from ar_sites where id=$1 and client_id=$2', [siteId, clientId]);
+    if (!site) throw new DomainError('SITE_NOT_FOUND', 'Site não encontrado para este cliente.', 404);
+  }
   const ttl = Math.max(60, Math.min(Number(ttlSeconds)||900, 86400));
   const token = `arenr_${randomToken(36)}`;
   const tokenHash = sha256(token);
   const row = await tx(async (client) => {
     const result = await client.query(`insert into ar_enrollment_tokens(organization_id,client_id,site_id,token_hash,label,expires_at,created_by_type,created_by_id)
       values($1,$2,$3,$4,$5,now()+make_interval(secs=>$6::int),$7,$8) returning id,organization_id,client_id,site_id,label,expires_at,created_at`,
-      [organizationId,clientId,siteId,tokenHash,label,String(ttl),principal.actorType,principal.actorId]);
+      [organizationId,clientId,siteId || null,tokenHash,label ?? null,String(ttl),principal.actorType,principal.actorId]);
     const value=result.rows[0];
     await writeAudit(client,{organizationId,principal,action:'agent.enrollment.create',resourceType:'enrollment',resourceId:value.id,request,summary:{clientId,label,ttlSeconds:ttl}});
     return value;
@@ -179,16 +231,23 @@ function enrollmentResponse(agent, secret, enrollment) {
 
 export async function enrollAgent({ token, installId, requestId, machine, agentVersion, channel='RC', protocolVersion=1, capabilities={}, sourceIp=null }) {
   const tokenHash=sha256(token);
+  const cleanIp=validIp(sourceIp);
   const agentSecret=requestId
     ? hmacSha256(JSON.stringify(['enrollment-retry-v1',token,installId,requestId]),config.agentSecretPepper)
     : randomToken(48);
   return tx(async (client) => {
-    const tokenResult=await client.query(`select t.*,c.name client_name,o.name organization_name from ar_enrollment_tokens t
+    const tokenResult=await client.query(`select t.*, (t.used_at is not null and t.used_at > now() - interval '2 minutes') as within_replay_window,
+      c.name client_name, c.status client_status, o.name organization_name, o.status organization_status
+      from ar_enrollment_tokens t
       join ar_clients c on c.id=t.client_id join ar_organizations o on o.id=t.organization_id
       where t.token_hash=$1 for update of t`,[tokenHash]);
     const enrollment=tokenResult.rows[0];
     const expired=!enrollment || new Date(enrollment.expires_at).getTime() < Date.now();
-    if(!expired && enrollment.used_at && requestId && enrollment.used_by_agent_id){
+    if(enrollment && !expired && (enrollment.organization_status !== 'active' || enrollment.client_status !== 'active')) {
+      await recordRejectedEnrollmentAudit({ tokenId: enrollment.id, installId, sourceIp: cleanIp, detail: 'org_or_client_inactive' });
+      throw new DomainError('TENANT_INACTIVE', 'Organização ou cliente inativo para matrícula.', 403);
+    }
+    if(!expired && enrollment.used_at && enrollment.within_replay_window && requestId && enrollment.used_by_agent_id){
       const previous=(await client.query(
         'select id,machine_id,protocol_version,secret_hash from ar_agents where id=$1 and install_id=$2 and revoked_at is null and status<>\'blocked\'',
         [enrollment.used_by_agent_id,installId],
@@ -196,7 +255,7 @@ export async function enrollAgent({ token, installId, requestId, machine, agentV
       if(previous && timingSafeHexEqual(previous.secret_hash,hashAgentSecret(agentSecret)))return enrollmentResponse(previous,agentSecret,enrollment);
     }
     if(expired || enrollment.used_at) {
-      await client.query(`insert into ar_agent_enrollment_audit(install_id,source_ip,result,detail) values($1,$2,'rejected','token_invalid_or_expired')`,[installId,sourceIp]);
+      await recordRejectedEnrollmentAudit({ tokenId: enrollment?.id || null, installId, sourceIp: cleanIp, detail: 'token_invalid_or_expired' });
       throw new DomainError('ENROLLMENT_TOKEN_INVALID','Token de enrollment inválido, expirado ou já utilizado.',401);
     }
     const stableKey=String(machine?.stableKey || installId || '').trim();
@@ -214,13 +273,16 @@ export async function enrollAgent({ token, installId, requestId, machine, agentV
         [machineRow.id,displayName,machine?.hostname||machineRow.hostname,machine?.osName||machineRow.os_name,machine?.osVersion||machineRow.os_version,machine?.architecture||machineRow.architecture]);
     }
     const existing=await client.query(`select * from ar_agents where install_id=$1 and revoked_at is null for update`,[installId]);
-    if(existing.rowCount) throw new DomainError('INSTALL_ALREADY_ENROLLED','Esta instalação já possui identidade ativa.',409);
+    if(existing.rowCount) {
+      await recordRejectedEnrollmentAudit({ tokenId: enrollment.id, installId, sourceIp: cleanIp, detail: 'install_already_enrolled' });
+      throw new DomainError('INSTALL_ALREADY_ENROLLED','Esta instalação já possui identidade ativa.',409);
+    }
     const ar=await client.query(`insert into ar_agents(machine_id,install_id,secret_hash,version,channel,protocol_version,status,capabilities,last_ip)
-      values($1,$2,$3,$4,$5,$6,'offline',$7::jsonb,$8) returning *`,[machineRow.id,installId,hashAgentSecret(agentSecret),agentVersion||'unknown',channel,protocolVersion,JSON.stringify(capabilities||{}),sourceIp]);
+      values($1,$2,$3,$4,$5,$6,'offline',$7::jsonb,$8) returning *`,[machineRow.id,installId,hashAgentSecret(agentSecret),agentVersion||'unknown',channel,protocolVersion,JSON.stringify(capabilities||{}),cleanIp]);
     const agent=ar.rows[0];
     await client.query(`update ar_enrollment_tokens set used_at=now(),used_by_agent_id=$2 where id=$1`,[enrollment.id,agent.id]);
     await client.query(`insert into ar_agent_version_history(agent_id,version,channel) values($1,$2,$3)`,[agent.id,agent.version,agent.channel]);
-    await client.query(`insert into ar_agent_enrollment_audit(token_id,agent_id,install_id,source_ip,result) values($1,$2,$3,$4,'accepted')`,[enrollment.id,agent.id,installId,sourceIp]);
+    await client.query(`insert into ar_agent_enrollment_audit(token_id,agent_id,install_id,source_ip,result) values($1,$2,$3,$4,'accepted')`,[enrollment.id,agent.id,installId,cleanIp]);
     await appendEvent(client,{organizationId:enrollment.organization_id,type:'agent.enrolled',aggregateType:'agent',aggregateId:agent.id,payload:{agentId:agent.id,machineId:machineRow.id,version:agent.version}});
     return enrollmentResponse(agent,agentSecret,enrollment);
   });
@@ -228,19 +290,39 @@ export async function enrollAgent({ token, installId, requestId, machine, agentV
 
 export async function createCommand({ agent, jobId=null, type, payload={}, idempotencyKey, ttlSeconds=config.commandDefaultTtlSeconds, principal, request }) {
   if (!COMMAND_TYPES.has(type)) throw new DomainError('UNSUPPORTED_COMMAND_TYPE', `Tipo de comando não suportado: ${type}`, 400);
-  if (!idempotencyKey || String(idempotencyKey).length < 8) throw new DomainError('IDEMPOTENCY_KEY_REQUIRED','Idempotency-Key obrigatório (mínimo 8 caracteres).',400);
-  const hash=payloadHash({type,jobId,payload});
+  const normalizedKey = String(idempotencyKey || '').trim();
+  if (normalizedKey.length < 8 || normalizedKey.length > 200) {
+    throw new DomainError('IDEMPOTENCY_KEY_REQUIRED','Idempotency-Key obrigatório (8 a 200 caracteres).',400);
+  }
+  if (!agent || agent.revoked_at || ['revoked', 'blocked'].includes(agent.status)) {
+    throw new DomainError('AGENT_INACTIVE', 'Agente revogado ou bloqueado.', 409);
+  }
+  if ((agent.organization_status && agent.organization_status !== 'active') || (agent.client_status && agent.client_status !== 'active')) {
+    throw new DomainError('TENANT_INACTIVE', 'Organização ou cliente inativo.', 409);
+  }
+  const safePayload=redactObject(payload);
+  const hash=payloadHash({agentId:agent.id,machineId:agent.machine_id,type,jobId,payload:safePayload});
+  // Job specs carry credentials the agent needs: store them sealed (decrypted only at dispatch), hash the redacted form.
   const storedPayload=sealCommandPayload(payload);
   const ttl=Math.max(30,Math.min(Number(ttlSeconds)||config.commandDefaultTtlSeconds,86400));
   return tx(async(client)=>{
-    const existing=await client.query(`select * from ar_commands where organization_id=$1 and actor_type=$2 and actor_id=$3 and idempotency_key=$4`,[agent.organization_id,principal.actorType,principal.actorId,idempotencyKey]);
-    if(existing.rowCount){
+    const cr=await client.query(
+      `insert into ar_commands(organization_id,agent_id,machine_id,job_id,type,payload,payload_hash,idempotency_key,actor_type,actor_id,expires_at)
+       values($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,now()+make_interval(secs=>$11::int))
+       on conflict (organization_id,actor_type,actor_id,idempotency_key) do nothing
+       returning *`,
+      [agent.organization_id,agent.id,agent.machine_id,jobId,type,JSON.stringify(storedPayload),hash,normalizedKey,principal.actorType,principal.actorId,String(ttl)]
+    );
+    if(!cr.rowCount){
+      const existing=await client.query(
+        `select * from ar_commands where organization_id=$1 and actor_type=$2 and actor_id=$3 and idempotency_key=$4`,
+        [agent.organization_id,principal.actorType,principal.actorId,normalizedKey]
+      );
       const row=existing.rows[0];
+      if(!row) throw new DomainError('IDEMPOTENCY_CONFLICT','Falha ao resolver chave de idempotência.',409);
       if(row.payload_hash!==hash) throw new DomainError('IDEMPOTENCY_CONFLICT','A mesma Idempotency-Key já foi usada com payload diferente.',409);
       return { row, existing:true };
     }
-    const cr=await client.query(`insert into ar_commands(organization_id,agent_id,machine_id,job_id,type,payload,payload_hash,idempotency_key,actor_type,actor_id,expires_at)
-      values($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,now()+make_interval(secs=>$11::int)) returning *`,[agent.organization_id,agent.id,agent.machine_id,jobId,type,JSON.stringify(storedPayload),hash,idempotencyKey,principal.actorType,principal.actorId,String(ttl)]);
     const row=cr.rows[0];
     await writeAudit(client,{organizationId:agent.organization_id,principal,action:`command.${type}.request`,resourceType:'command',resourceId:row.id,request,summary:{machineId:agent.machine_id,agentId:agent.id,jobId,type}});
     await appendEvent(client,{organizationId:agent.organization_id,type:'command.queued',aggregateType:'command',aggregateId:row.id,payload:{commandId:row.id,agentId:agent.id,machineId:agent.machine_id,type}});
