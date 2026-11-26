@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import struct
 import tempfile
 import zipfile
@@ -70,7 +71,34 @@ SOURCE_EXCLUDED_NAMES = {
     "setup-base.exe",
     "SQLBackupAndFTP-AutoRunner-MsiBridge.exe",
 }
-SOURCE_EXCLUDED_SUFFIXES = {".lib", ".obj", ".pdb", ".pyc", ".log", ".tmp", ".bak"}
+SOURCE_EXCLUDED_DIRS = {
+    "__pycache__",
+    "test-results",
+    "qa-output",
+    "dist",
+    "backups",
+    "node_modules",
+    ".next",
+    ".vercel",
+    ".turbo",
+    "coverage",
+}
+SOURCE_EXCLUDED_SUFFIXES = {
+    ".lib",
+    ".obj",
+    ".pdb",
+    ".pyc",
+    ".log",
+    ".tmp",
+    ".bak",
+    ".dump",
+    ".pfx",
+    ".p12",
+    ".pem",
+    ".key",
+    ".jks",
+    ".keystore",
+}
 
 
 def read_version(root: Path) -> str:
@@ -115,12 +143,39 @@ def validate_relative(name: str) -> str:
     for part in path.parts:
         if part.endswith((".", " ")) or any(ch in WINDOWS_INVALID for ch in part):
             raise ValueError(f"Nome incompatível com Windows: {name!r}")
-        if WINDOWS_RESERVED.fullmatch(part.rsplit(".", 1)[0]):
+        if WINDOWS_RESERVED.fullmatch(part.split(".", 1)[0]):
             raise ValueError(f"Nome de dispositivo Windows recusado: {name!r}")
     return path.as_posix()
 
 
-def ensure_unique(entries: list[tuple[str, Path]]) -> list[tuple[str, Path]]:
+def is_reparse_point(path: Path) -> bool:
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    return bool(getattr(st, "st_file_attributes", 0) & reparse_flag)
+
+
+def assert_no_reparse_point(path: Path, stop_at: Path) -> None:
+    current = Path(os.path.abspath(path))
+    stop = Path(os.path.abspath(stop_at))
+    while True:
+        if is_reparse_point(current):
+            raise ValueError(f"Reparse point ou link simbólico recusado: {current}")
+        if current == stop or current.parent == current:
+            break
+        current = current.parent
+
+
+def is_excluded_env_file(name: str) -> bool:
+    lower = name.casefold()
+    return lower == ".env" or (lower.startswith(".env.") and lower != ".env.example")
+
+
+def ensure_unique(entries: list[tuple[str, Path]], root: Path) -> list[tuple[str, Path]]:
     seen: set[str] = set()
     result: list[tuple[str, Path]] = []
     for rel, source in sorted(entries, key=lambda item: item[0].casefold()):
@@ -129,8 +184,7 @@ def ensure_unique(entries: list[tuple[str, Path]]) -> list[tuple[str, Path]]:
         if key in seen:
             raise ValueError(f"Caminho duplicado por caixa: {rel}")
         seen.add(key)
-        if source.is_symlink():
-            raise ValueError(f"Link simbólico recusado: {source}")
+        assert_no_reparse_point(source, root)
         if not source.is_file():
             raise FileNotFoundError(source)
         result.append((rel, source))
@@ -138,35 +192,66 @@ def ensure_unique(entries: list[tuple[str, Path]]) -> list[tuple[str, Path]]:
 
 
 def collect_runtime(root: Path) -> list[tuple[str, Path]]:
+    assert_no_reparse_point(root, root)
     entries: list[tuple[str, Path]] = []
     for rel in (*RUNTIME_ROOT_FILES, *RUNTIME_FILES):
         entries.append((rel, root / rel))
-    for source in sorted((root / "docs").glob("*.md"), key=lambda path: path.name.casefold()):
-        if source.is_file() and not source.is_symlink():
+    docs_dir = root / "docs"
+    assert_no_reparse_point(docs_dir, root)
+    for source in sorted(docs_dir.glob("*.md"), key=lambda path: path.name.casefold()):
+        if is_reparse_point(source):
+            raise ValueError(f"Link simbólico ou reparse point recusado: {source}")
+        if source.is_file():
             entries.append((source.relative_to(root).as_posix(), source))
-    return ensure_unique(entries)
+    return ensure_unique(entries, root)
 
 
 def collect_source(root: Path) -> list[tuple[str, Path]]:
+    assert_no_reparse_point(root, root)
     entries: list[tuple[str, Path]] = []
     for rel in SOURCE_ROOT_FILES:
         path = root / rel
+        if is_reparse_point(path):
+            raise ValueError(f"Link simbólico ou reparse point recusado: {path}")
         if path.is_file():
             entries.append((rel, path))
     for directory in SOURCE_DIRS:
         base = root / directory
         if not base.is_dir():
             raise FileNotFoundError(f"Diretório-fonte obrigatório ausente: {base}")
-        for source in sorted(base.rglob("*"), key=lambda path: path.as_posix().casefold()):
-            if not source.is_file() or source.is_symlink():
-                continue
-            rel = source.relative_to(root).as_posix()
-            if source.name in SOURCE_EXCLUDED_NAMES or source.suffix.casefold() in SOURCE_EXCLUDED_SUFFIXES:
-                continue
-            if any(part in {"__pycache__", "test-results", "qa-output", "dist"} for part in source.parts):
-                continue
-            entries.append((rel, source))
-    return ensure_unique(entries)
+        assert_no_reparse_point(base, root)
+        for dirpath, dirnames, filenames in os.walk(base, topdown=True, followlinks=False):
+            dirpath_p = Path(dirpath)
+            if is_reparse_point(dirpath_p):
+                raise ValueError(f"Reparse point ou link simbólico recusado: {dirpath_p}")
+            kept_dirs: list[str] = []
+            for dname in sorted(dirnames, key=str.casefold):
+                dpath = dirpath_p / dname
+                if is_reparse_point(dpath):
+                    raise ValueError(f"Reparse point ou link simbólico recusado: {dpath}")
+                if dname.casefold() in SOURCE_EXCLUDED_DIRS:
+                    continue
+                kept_dirs.append(dname)
+            dirnames[:] = kept_dirs
+            for fname in sorted(filenames, key=str.casefold):
+                source = dirpath_p / fname
+                rel_path = source.relative_to(root)
+                rel_parts = rel_path.parts
+                rel = rel_path.as_posix()
+                if source.name in SOURCE_EXCLUDED_NAMES or source.suffix.casefold() in SOURCE_EXCLUDED_SUFFIXES:
+                    continue
+                if is_excluded_env_file(source.name):
+                    continue
+                if any(part.casefold() in SOURCE_EXCLUDED_DIRS for part in rel_parts):
+                    continue
+                if rel.casefold().startswith("deploy/backups/"):
+                    continue
+                if is_reparse_point(source):
+                    raise ValueError(f"Reparse point ou link simbólico recusado: {source}")
+                if not source.is_file():
+                    continue
+                entries.append((rel, source))
+    return ensure_unique(entries, root)
 
 
 def write_checksum_inventory(stage: Path, file_name: str) -> dict[str, str]:
@@ -283,6 +368,7 @@ def build(root: Path, output: Path) -> dict[str, object]:
     setup_base = root / "native" / "setup-base.exe"
     launcher = root / "SQLBackupAndFTP-AutoRunner.exe"
     for required in (setup_base, launcher):
+        assert_no_reparse_point(required, root)
         if not required.is_file() or required.read_bytes()[:2] != b"MZ":
             raise FileNotFoundError(f"Binário nativo ausente ou inválido: {required}")
     output.mkdir(parents=True, exist_ok=True)
@@ -309,8 +395,12 @@ def build(root: Path, output: Path) -> dict[str, object]:
         setup = output / f"SQLBackupAndFTP-AutoRunner-Setup-v{label}.exe"
         setup_tmp = setup.with_suffix(setup.suffix + ".tmp")
         with setup_tmp.open("wb") as stream:
-            stream.write(setup_base.read_bytes())
+            base_bytes = setup_base.read_bytes()
             payload = payload_zip.read_bytes()
+            overlay_pad = b"\x00" * ((-(len(base_bytes) + len(payload))) % 8)
+            stream.write(base_bytes)
+            if overlay_pad:
+                stream.write(overlay_pad)
             stream.write(payload)
             stream.write(MAGIC)
             stream.write(struct.pack("<Q", len(payload)))

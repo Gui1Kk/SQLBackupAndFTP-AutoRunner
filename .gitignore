@@ -370,32 +370,6 @@ appsettings.Development.local.json
 !SECURITY.md
 !SUPPORT.md
 
-# Documentation and contracts
-!docs/**
-!contracts/**
-!**/*.md
-!**/*.yaml
-!**/*.yml
-!**/*.graphql
-
-# Source code
-!**/*.ps1
-!**/*.psm1
-!**/*.psd1
-!**/*.py
-!**/*.c
-!**/*.h
-!**/*.cs
-!**/*.ts
-!**/*.tsx
-!**/*.js
-!**/*.jsx
-!**/*.mjs
-!**/*.cjs
-!**/*.json
-!**/*.html
-!**/*.css
-
 # ------------------------------------------------------------
 # AutoRunner source paths that resemble generated output
 # ------------------------------------------------------------
