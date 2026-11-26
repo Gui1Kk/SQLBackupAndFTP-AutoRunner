@@ -1,11 +1,101 @@
 import { pool, one, many, tx } from '../../shared/src/db.ts';
 import { id, normalizeSlug } from '../../shared/src/ids.ts';
-import { payloadHash, randomToken, hashAgentSecret, sha256, hmacSha256, timingSafeHexEqual } from '../../shared/src/crypto.ts';
+import { payloadHash, randomToken, hashAgentSecret, sha256, hmacSha256, timingSafeHexEqual, encryptSecret } from '../../shared/src/crypto.ts';
 import { config } from '../../shared/src/config.ts';
 import { DomainError } from '../../shared/src/problem.ts';
 import { appendEvent } from '../../shared/src/events.ts';
 import { writeAudit } from '../../shared/src/audit.ts';
-import { redactObject } from '../../shared/src/redaction.ts';
+import { redactObject, redactText } from '../../shared/src/redaction.ts';
+import { COMMAND_TYPES } from '../../shared/src/agent-protocol.ts';
+
+const SECRET_KEY_RE = /password|passwd|pwd|secret|token|authorization|api[-_]?key|connectionstring|credential|privatekey|accesskey|accountkey|applicationkey/i;
+const FLAG_KEY_RE = /^(?:has|keep|clear)[A-Z_]|(?:Enabled|Configured|Set)$/i;
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function sealCommandPayload(value, depth = 0) {
+  if (depth > 12) return '[DEPTH_LIMIT]';
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'string') return redactText(value);
+  if (typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.slice(0, 500).map((item) => sealCommandPayload(item, depth + 1));
+  const out = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (FLAG_KEY_RE.test(key) && typeof item === 'boolean') {
+      out[key] = item;
+    } else if (SECRET_KEY_RE.test(key)) {
+      if (typeof item === 'string' && item.length > 0 && item !== '***REDACTED***' && item !== '[REDACTED]') {
+        out[key] = { __arSealedSecret: encryptSecret(item) };
+      } else if (typeof item === 'boolean') {
+        out[key] = item;
+      } else {
+        out[key] = item ? '***REDACTED***' : '';
+      }
+    } else {
+      out[key] = sealCommandPayload(item, depth + 1);
+    }
+  }
+  return out;
+}
+
+function sanitizeCommandResult(value, depth = 0) {
+  if (depth > 12) return '[DEPTH_LIMIT]';
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'string') return redactText(value);
+  if (typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.slice(0, 500).map((item) => sanitizeCommandResult(item, depth + 1));
+  const out = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (FLAG_KEY_RE.test(key) && typeof item === 'boolean') {
+      out[key] = item;
+    } else if (SECRET_KEY_RE.test(key)) {
+      out[key] = typeof item === 'boolean' ? item : '***REDACTED***';
+    } else {
+      out[key] = sanitizeCommandResult(item, depth + 1);
+    }
+  }
+  return out;
+}
+
+export async function activeAgentForMachine(machineId) {
+  return one(
+    `select a.*,c.organization_id from ar_agents a
+     join ar_machines m on m.id=a.machine_id
+     join ar_clients c on c.id=m.client_id
+     where a.machine_id=$1 and a.status<>'revoked'
+     order by (a.status='online') desc, a.created_at desc limit 1`,
+    [machineId],
+  );
+}
+
+export function validateJobSpec(rawSpec, { requireName = true, fallbackName = null } = {}) {
+  if (!isPlainObject(rawSpec)) throw new DomainError('INVALID_JOB_SPEC', 'Especificação do job deve ser um objeto JSON.', 400);
+  const name = String((rawSpec.name ?? fallbackName) || '').trim();
+  if (requireName && (!name || name.length > 200)) {
+    throw new DomainError('INVALID_JOB_SPEC', 'Informe o nome do job (1 a 200 caracteres).', 400);
+  }
+  if (rawSpec.name !== undefined && (!name || name.length > 200)) {
+    throw new DomainError('INVALID_JOB_SPEC', 'Nome do job inválido (1 a 200 caracteres).', 400);
+  }
+  for (const objField of ['connection', 'backup', 'schedule', 'compression', 'folderBackup', 'email', 'systemCredentials']) {
+    if (rawSpec[objField] !== undefined && rawSpec[objField] !== null && !isPlainObject(rawSpec[objField])) {
+      throw new DomainError('INVALID_JOB_SPEC', `Campo ${objField} inválido.`, 400);
+    }
+  }
+  for (const arrField of ['destinations', 'scripts', 'notifications', 'triggers']) {
+    if (rawSpec[arrField] !== undefined && rawSpec[arrField] !== null) {
+      if (!Array.isArray(rawSpec[arrField]) || rawSpec[arrField].length > 25) {
+        throw new DomainError('INVALID_JOB_SPEC', `Campo ${arrField} inválido ou excede o limite.`, 400);
+      }
+      if (rawSpec[arrField].some((item) => !isPlainObject(item))) {
+        throw new DomainError('INVALID_JOB_SPEC', `Itens de ${arrField} devem ser objetos.`, 400);
+      }
+    }
+  }
+  return { ...rawSpec, ...(name ? { name } : {}) };
+}
 
 export async function organizationById(id) { return one(`select * from ar_organizations where id=$1`, [id]); }
 export async function clientById(id) {
@@ -137,9 +227,10 @@ export async function enrollAgent({ token, installId, requestId, machine, agentV
 }
 
 export async function createCommand({ agent, jobId=null, type, payload={}, idempotencyKey, ttlSeconds=config.commandDefaultTtlSeconds, principal, request }) {
+  if (!COMMAND_TYPES.has(type)) throw new DomainError('UNSUPPORTED_COMMAND_TYPE', `Tipo de comando não suportado: ${type}`, 400);
   if (!idempotencyKey || String(idempotencyKey).length < 8) throw new DomainError('IDEMPOTENCY_KEY_REQUIRED','Idempotency-Key obrigatório (mínimo 8 caracteres).',400);
-  const safePayload=redactObject(payload);
-  const hash=payloadHash({type,jobId,payload:safePayload});
+  const hash=payloadHash({type,jobId,payload});
+  const storedPayload=sealCommandPayload(payload);
   const ttl=Math.max(30,Math.min(Number(ttlSeconds)||config.commandDefaultTtlSeconds,86400));
   return tx(async(client)=>{
     const existing=await client.query(`select * from ar_commands where organization_id=$1 and actor_type=$2 and actor_id=$3 and idempotency_key=$4`,[agent.organization_id,principal.actorType,principal.actorId,idempotencyKey]);
@@ -149,7 +240,7 @@ export async function createCommand({ agent, jobId=null, type, payload={}, idemp
       return { row, existing:true };
     }
     const cr=await client.query(`insert into ar_commands(organization_id,agent_id,machine_id,job_id,type,payload,payload_hash,idempotency_key,actor_type,actor_id,expires_at)
-      values($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,now()+make_interval(secs=>$11::int)) returning *`,[agent.organization_id,agent.id,agent.machine_id,jobId,type,JSON.stringify(safePayload),hash,idempotencyKey,principal.actorType,principal.actorId,String(ttl)]);
+      values($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,now()+make_interval(secs=>$11::int)) returning *`,[agent.organization_id,agent.id,agent.machine_id,jobId,type,JSON.stringify(storedPayload),hash,idempotencyKey,principal.actorType,principal.actorId,String(ttl)]);
     const row=cr.rows[0];
     await writeAudit(client,{organizationId:agent.organization_id,principal,action:`command.${type}.request`,resourceType:'command',resourceId:row.id,request,summary:{machineId:agent.machine_id,agentId:agent.id,jobId,type}});
     await appendEvent(client,{organizationId:agent.organization_id,type:'command.queued',aggregateType:'command',aggregateId:row.id,payload:{commandId:row.id,agentId:agent.id,machineId:agent.machine_id,type}});
@@ -158,7 +249,7 @@ export async function createCommand({ agent, jobId=null, type, payload={}, idemp
 }
 
 export function commandView(row) {
-  return { commandId:row.id,status:row.status,type:row.type,createdAt:row.created_at,expiresAt:row.expires_at,dispatchedAt:row.dispatched_at,acceptedAt:row.accepted_at,startedAt:row.started_at,completedAt:row.completed_at,result:row.result,errorCode:row.error_code,errorSummary:row.error_summary };
+  return { commandId:row.id,status:row.status,type:row.type,createdAt:row.created_at,expiresAt:row.expires_at,dispatchedAt:row.dispatched_at,acceptedAt:row.accepted_at,startedAt:row.started_at,completedAt:row.completed_at,result:sanitizeCommandResult(row.result),errorCode:row.error_code,errorSummary:row.error_summary };
 }
 
 export async function listClients(orgId=null) {

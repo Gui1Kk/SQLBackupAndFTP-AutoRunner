@@ -62,7 +62,7 @@ async function load(){
     pageInfo{hasNextPage endCursor}
   }`;
   const machineFields=`{
-    edges{node{id clientId organizationId displayName hostname osName osVersion architecture agent{id status version channel capabilities lastSeenAt} sqlBackup{present appVersion cliVersion installPath serviceStatus} jobs{id name isScheduled scheduleState lastNativeRunAt source confidence} lastExecution{id status startedAt summary exitCode}}}
+    edges{node{id clientId organizationId displayName hostname osName osVersion architecture agent{id status version channel capabilities lastSeenAt} sqlBackup{present appVersion cliVersion installPath serviceStatus} jobs{id nativeJobId name jobType isScheduled scheduleState lastNativeRunAt source confidence} lastExecution{id status startedAt summary exitCode}}}
     pageInfo{hasNextPage endCursor}
   }`;
   const query=`query Dashboard{
@@ -174,6 +174,7 @@ function renderClients(){
 const machineStatus=machine=>machine.agent?.status||'unlinked';
 const machineOrg=machine=>orgName(machine.organizationId||state.clients.find(client=>client.id===machine.clientId)?.organizationId);
 const canRunMachineJob=machine=>machine.agent?.status==='online'&&machine.agent.capabilities?.jobRun===true;
+const canManageMachineJob=(machine,cap)=>machine.agent?.status==='online'&&machine.agent.capabilities?.[cap]===true;
 const machineColumns=[
   {key:'organizationId',label:'Organização',value:machineOrg},
   {key:'clientId',label:'Cliente',value:machine=>clientName(machine.clientId)},
@@ -212,21 +213,83 @@ function populateSelectors(){
 }
 function updateEnrollmentClients(){const org=$('#enrollOrg').value;$('#enrollClient').innerHTML=state.clients.filter((c)=>!org||c.organizationId===org).map((c)=>`<option value="${c.id}">${esc(c.name)}${c.code?` (${esc(c.code)})`:''}</option>`).join('');}
 
+let modalAbort=null;
+function resetModalAbort(){
+  if(modalAbort){try{modalAbort.abort();}catch{}}
+  modalAbort=new AbortController();
+  return modalAbort.signal;
+}
+function formatBytes(bytes){
+  if(bytes===null||bytes===undefined||Number.isNaN(Number(bytes)))return '—';
+  const units=['B','KB','MB','GB','TB'];
+  let val=Number(bytes),idx=0;
+  while(val>=1024&&idx<units.length-1){val/=1024;idx++;}
+  return `${val.toFixed(idx===0?0:1)} ${units[idx]}`;
+}
+async function waitForCommand(commandId,{timeoutMs=60000,signal}={}){
+  const started=Date.now();
+  while(true){
+    if(signal?.aborted)throw new Error('Operação cancelada pelo fechamento da janela.');
+    const cmd=await json(`/api/v1/commands/${encodeURIComponent(commandId)}`,{method:'GET',signal});
+    if(cmd.status==='succeeded')return cmd;
+    if(['failed','rejected','expired','cancelled'].includes(cmd.status)){
+      throw new Error(cmd.errorSummary||cmd.errorCode||`Comando falhou (${cmd.status}).`);
+    }
+    if(Date.now()-started>timeoutMs)throw new Error('Tempo limite aguardando resposta do agente.');
+    await new Promise((resolve)=>{
+      const timer=setTimeout(done,800);
+      const onEvt=(e)=>{if(e.detail?.commandId===commandId)done();};
+      const onAbort=()=>done();
+      function done(){
+        clearTimeout(timer);
+        window.removeEventListener('ar:command-event',onEvt);
+        signal?.removeEventListener('abort',onAbort);
+        resolve();
+      }
+      window.addEventListener('ar:command-event',onEvt);
+      signal?.addEventListener('abort',onAbort,{once:true});
+    });
+  }
+}
+
 async function openMachine(id){
   const m=state.machines.find((x)=>x.id===id);if(!m)return;
+  resetModalAbort();
+  $('#modalCard').classList.add('wide');
   const context=[machineOrg(m),clientName(m.clientId)].filter(Boolean).map(esc).join(' · ');
   const environment=[m.hostname,m.agent?.version&&`Agente ${m.agent.version}`,[m.osName,m.osVersion].filter(Boolean).join(' ')].filter(Boolean).map(esc).join(' · ');
-  const jobs=m.jobs.map(j=>`<div class="job"><div><strong>${esc(j.name)}</strong><div class="muted">${j.isScheduled?'Agendado':'Manual/indeterminado'} · ${esc(j.source||'')}</div></div>
-    <div><select id="type-${j.id}" aria-label="Tipo de backup para ${esc(j.name)}"><option>Default</option><option>Full</option><option>FullCopy</option><option>Diff</option><option>TranLog</option><option>TranLogCopy</option></select>
-    <button class="primary small run-job" data-job="${j.id}" ${canRunMachineJob(m)?'':'disabled'}>Executar</button></div></div>`).join('');
+  const canCreate=canManageMachineJob(m,'jobCreate');
+  const canUpdate=canManageMachineJob(m,'jobUpdate');
+  const canDelete=canManageMachineJob(m,'jobDelete');
+  const jobs=m.jobs.map(j=>`<div class="job">
+    <div class="job-main">
+      <div class="job-title-row">
+        <strong>${esc(j.name)}</strong>
+        <span class="job-badge">${esc(j.jobType||'Backup')}</span>
+        <span class="job-badge">${j.isScheduled?'Agendado':'Manual'}</span>
+      </div>
+      <div class="muted">${j.lastNativeRunAt?`Última execução: ${esc(formatDate(j.lastNativeRunAt))}`:'Sem execução nativa registrada'} · ${esc(j.source||'')}</div>
+    </div>
+    <div class="job-actions">
+      <select id="type-${esc(j.id)}" aria-label="Tipo de backup para ${esc(j.name)}"><option>Default</option><option>Full</option><option>FullCopy</option><option>Diff</option><option>TranLog</option><option>TranLogCopy</option></select>
+      <button type="button" class="primary small run-job" data-job="${esc(j.id)}" ${canRunMachineJob(m)?'':'disabled'}>Executar</button>
+      <button type="button" class="ghost small logs-job" data-logs-job="${esc(j.id)}">Logs</button>
+      <button type="button" class="ghost small edit-job" data-edit-job="${esc(j.id)}" ${canUpdate?'':'disabled'}>Editar</button>
+      <button type="button" class="ghost small danger-text delete-job" data-delete-job="${esc(j.id)}" ${canDelete?'':'disabled'}>Excluir</button>
+    </div>
+  </div>`).join('');
   $('#modalBody').innerHTML=`<h2>${esc(m.displayName)}</h2><p class="muted">${context}</p><p class="muted">${environment}</p>
     <div class="cards" data-machine-details="${esc(m.id)}"><div class="panel metric"><small>Agente</small><b id="machineAgentStatus" class="metric-small">${status(machineStatus(m))}</b></div>
     <div class="panel metric"><small>Último contato</small><b id="machineLastSeen" class="metric-small">${esc(formatDate(m.agent?.lastSeenAt))}</b></div>
     <div class="panel metric"><small>SQLBackupAndFTP</small><b class="metric-small">${m.sqlBackup?.present?esc(m.sqlBackup.appVersion||'Detectado'):'Ausente'}</b></div></div>
-    <div class="panel-title"><h3>Jobs</h3><button id="refreshMachine" class="ghost small" ${m.agent?.capabilities?.inventoryRefresh?'':'disabled'}>Atualizar inventário</button></div>
+    <div class="panel-title"><h3>Jobs</h3><div class="inline-actions"><button type="button" id="newMachineJob" class="primary small" ${canCreate?'':'disabled'}>+ Novo Job</button><button type="button" id="refreshMachine" class="ghost small" ${m.agent?.capabilities?.inventoryRefresh?'':'disabled'}>Atualizar inventário</button></div></div>
     <div class="job-list">${jobs||'<div class="empty">Nenhum job inventariado.</div>'}</div>`;
   $('#modal').classList.remove('hidden');
   $$('.run-job').forEach(b=>b.onclick=()=>runJob(b.dataset.job,$(`#type-${b.dataset.job}`).value));
+  $$('.logs-job').forEach(b=>b.onclick=()=>openJobLogs(m.id,b.dataset.logsJob));
+  $$('.edit-job').forEach(b=>b.onclick=()=>openJobEditor(m.id,b.dataset.editJob));
+  $$('.delete-job').forEach(b=>b.onclick=()=>confirmDeleteJob(m.id,b.dataset.deleteJob));
+  $('#newMachineJob').onclick=()=>openJobEditor(m.id,null);
   $('#refreshMachine').onclick=()=>{
     const agent=state.machines.find(machine=>machine.id===id)?.agent;
     if(agent?.capabilities?.inventoryRefresh)command(`/api/v1/agents/${agent.id}/inventory-refresh`,{})
@@ -237,14 +300,561 @@ function refreshOpenMachinePresence(){
   const details=$('#modal:not(.hidden) [data-machine-details]');
   if(!details)return;
   const machine=state.machines.find(item=>item.id===details.dataset.machineDetails);
-  if(!machine){$('#modal').classList.add('hidden');return;}
+  if(!machine){closeModal();return;}
   $('#machineAgentStatus').innerHTML=status(machineStatus(machine));
   $('#machineLastSeen').textContent=formatDate(machine.agent?.lastSeenAt);
   $('#refreshMachine').disabled=!machine.agent?.capabilities?.inventoryRefresh;
+  const newBtn=$('#newMachineJob');
+  if(newBtn)newBtn.disabled=!canManageMachineJob(machine,'jobCreate');
   $$('.run-job').forEach(button=>{button.disabled=!canRunMachineJob(machine)||!machine.jobs.some(job=>job.id===button.dataset.job);});
+  $$('.edit-job').forEach(button=>{button.disabled=!canManageMachineJob(machine,'jobUpdate')||!machine.jobs.some(job=>job.id===button.dataset.editJob);});
+  $$('.delete-job').forEach(button=>{button.disabled=!canManageMachineJob(machine,'jobDelete')||!machine.jobs.some(job=>job.id===button.dataset.deleteJob);});
 }
-async function command(url,payload){return json(url,{method:'POST',headers:{'Idempotency-Key':crypto.randomUUID()},body:JSON.stringify(payload)});}
-async function runJob(id,backupType){try{const r=await command(`/api/v1/jobs/${id}/executions`,{backupType});toast(`Comando ${r.commandId} enfileirado.`);$('#modal').classList.add('hidden');}catch(e){toast(e.message,6000);}}
+async function command(url,payload,method='POST'){
+  return json(url,{method,headers:{'Idempotency-Key':crypto.randomUUID()},body:payload===undefined?undefined:JSON.stringify(payload)});
+}
+async function runJob(id,backupType){try{const r=await command(`/api/v1/jobs/${id}/executions`,{backupType});toast(`Comando ${r.commandId} enfileirado.`);closeModal();}catch(e){toast(e.message,6000);}}
+
+function confirmDeleteJob(machineId,jobId){
+  const machine=state.machines.find(x=>x.id===machineId);
+  const job=machine?.jobs.find(j=>j.id===jobId);
+  if(!machine||!job)return;
+  const signal=resetModalAbort();
+  $('#modalCard').classList.remove('wide');
+  $('#modalBody').innerHTML=`<div class="modal-nav"><button type="button" id="backToMachine" class="ghost small">← Voltar</button></div>
+    <h2>Excluir job</h2>
+    <p>Deseja excluir o job <strong>${esc(job.name)}</strong> do SQLBackupAndFTP nesta máquina? Esta ação utiliza a CLI oficial (<code>--delete-job</code>) e não pode ser desfeita.</p>
+    <div id="deleteJobStatus" class="muted spaced-top"></div>
+    <div class="inline-actions spaced-top">
+      <button type="button" id="confirmDeleteJobBtn" class="danger">Excluir job</button>
+      <button type="button" id="cancelDeleteJobBtn" class="ghost">Cancelar</button>
+    </div>`;
+  $('#backToMachine').onclick=()=>openMachine(machineId);
+  $('#cancelDeleteJobBtn').onclick=()=>openMachine(machineId);
+  $('#confirmDeleteJobBtn').onclick=async()=>{
+    const btn=$('#confirmDeleteJobBtn');
+    const cancelBtn=$('#cancelDeleteJobBtn');
+    btn.disabled=true;cancelBtn.disabled=true;
+    $('#deleteJobStatus').textContent='Enviando exclusão para o agente...';
+    try{
+      const queued=await command(`/api/v1/jobs/${encodeURIComponent(jobId)}`,undefined,'DELETE');
+      $('#deleteJobStatus').textContent='Aguardando confirmação do agente...';
+      await waitForCommand(queued.commandId,{signal});
+      toast('Job excluído no SQLBackupAndFTP.');
+      await load();
+      openMachine(machineId);
+    }catch(error){
+      if(!signal.aborted){
+        $('#deleteJobStatus').innerHTML=`<span class="error">${esc(error.message)}</span>`;
+        btn.disabled=false;cancelBtn.disabled=false;
+      }
+    }
+  };
+}
+
+async function openJobLogs(machineId,jobId){
+  const machine=state.machines.find(x=>x.id===machineId);
+  const job=machine?.jobs.find(j=>j.id===jobId);
+  if(!machine||!job)return;
+  const signal=resetModalAbort();
+  $('#modalCard').classList.add('wide');
+  const canFetchNative=canManageMachineJob(machine,'jobLogs');
+  $('#modalBody').innerHTML=`<div class="modal-nav">
+      <button type="button" id="backToMachine" class="ghost small">← Voltar para ${esc(machine.displayName)}</button>
+      <button type="button" id="refreshJobLogs" class="primary small" ${canFetchNative?'':'disabled'}>Atualizar logs nativos</button>
+    </div>
+    <h2>Logs do job: ${esc(job.name)}</h2>
+    <p class="muted">${esc(job.jobType||'Backup')} · ${job.isScheduled?'Agendado':'Manual'}</p>
+    <div id="nativeLogsSection" class="spaced-top"><div class="loading-box">Carregando histórico...</div></div>
+    <div id="remoteLogsSection" class="spaced-top"></div>`;
+  $('#backToMachine').onclick=()=>openMachine(machineId);
+
+  let nativeRuns=[];
+  let runStatusFilter='all';
+  let severityFilter='all';
+
+  function renderNativeRuns(){
+    const box=$('#nativeLogsSection');
+    if(!box)return;
+    const filtered=nativeRuns.filter(r=>runStatusFilter==='all'||(runStatusFilter==='success'&&r.isSuccess===true)||(runStatusFilter==='failed'&&r.isSuccess===false));
+    const toolbar=`<div class="panel-title"><h3>Histórico nativo (SQLBackupAndFTP)</h3></div>
+      <div class="log-toolbar">
+        <div class="inline-actions">
+          <label>Status da execução<select id="logRunFilter"><option value="all" ${runStatusFilter==='all'?'selected':''}>Todos</option><option value="success" ${runStatusFilter==='success'?'selected':''}>Sucesso</option><option value="failed" ${runStatusFilter==='failed'?'selected':''}>Falha</option></select></label>
+          <label>Severidade dos passos<select id="logSevFilter"><option value="all" ${severityFilter==='all'?'selected':''}>Todas</option><option value="Error" ${severityFilter==='Error'?'selected':''}>Erro</option><option value="Warning" ${severityFilter==='Warning'?'selected':''}>Aviso</option><option value="Info" ${severityFilter==='Info'?'selected':''}>Info</option><option value="Detail" ${severityFilter==='Detail'?'selected':''}>Detalhe</option></select></label>
+        </div>
+        <span class="muted">${number.format(filtered.length)} execução(ões) exibida(s)</span>
+      </div>`;
+    if(!filtered.length){
+      box.innerHTML=toolbar+`<div class="empty">${nativeRuns.length?'Nenhuma execução corresponde ao filtro.':'Nenhum log nativo retornado para este job.'}</div>`;
+    }else{
+      const cards=filtered.map((run,idx)=>{
+        const ok=run.isSuccess===true;
+        const statusKey=run.isSuccess===null?'unknown':(ok?'succeeded':'failed');
+        const logs=(run.logs||[]).filter(l=>severityFilter==='all'||l.severity===severityFilter);
+        const logRows=logs.map(l=>{
+          const params=Object.entries(l.params||{}).map(([k,v])=>`${k}=${v}`).join(' · ');
+          const sevClass=`sev-${esc(l.severity||'Info')}`;
+          return `<div class="log-line"><span class="log-line-time">${esc(formatDate(l.createdDate))}</span><span class="sev-badge ${sevClass}">${esc(l.severity||'Info')}</span><div class="log-line-msg"><strong>${esc(l.actionType||'')}</strong>${params?` — <span class="muted">${esc(params)}</span>`:''}</div></div>`;
+        }).join('');
+        const objResRows=(run.objectResults||[]).map(o=>`<tr><td>${esc(o.fullObjectName||o.objectName)}</td><td>${status(o.isSuccess?'succeeded':'failed')}</td><td>${esc(o.detailInfo||'—')}</td></tr>`);
+        const objRows=(run.objects||[]).map(o=>`<tr><td>${esc(o.objectName)}</td><td>${esc(o.folder||'—')}</td><td>${esc(formatBytes(o.archiveSize??o.size))}</td><td>${status(o.isSuccess?'succeeded':'failed')}</td></tr>`);
+        return `<details class="log-run" ${idx===0?'open':''}>
+          <summary>
+            <div class="inline-actions"><strong>Execução #${esc(run.id)}</strong><span class="job-badge">${esc(run.backupType||run.backupTypeCode||'Backup')}</span>${status(statusKey)}</div>
+            <div class="muted">${esc(formatDate(run.startTime))} → ${esc(formatDate(run.endTime))} · Tamanho: ${esc(formatBytes(run.size))} / Arquivo: ${esc(formatBytes(run.archiveSize))}</div>
+          </summary>
+          <div class="log-run-body">
+            ${objResRows.length?`<div><h4>Bancos / Objetos</h4>${table(['Objeto','Status','Detalhes'],objResRows,{compact:true})}</div>`:''}
+            ${objRows.length?`<div><h4>Arquivos enviados</h4>${table(['Arquivo','Pasta','Tamanho','Status'],objRows,{compact:true})}</div>`:''}
+            <div><h4>Passos do log (${logs.length})</h4><div class="log-lines">${logRows||'<div class="empty">Nenhum passo corresponde ao filtro de severidade.</div>'}</div></div>
+          </div>
+        </details>`;
+      }).join('');
+      box.innerHTML=toolbar+cards;
+    }
+    const rf=$('#logRunFilter'),sf=$('#logSevFilter');
+    if(rf)rf.onchange=()=>{runStatusFilter=rf.value;renderNativeRuns();};
+    if(sf)sf.onchange=()=>{severityFilter=sf.value;renderNativeRuns();};
+  }
+
+  async function loadAllLogs(fetchNative){
+    const remotePromise=json(`/api/v1/jobs/${encodeURIComponent(jobId)}/logs`,{method:'GET',signal}).catch(e=>({error:e.message,items:[]}));
+    const remoteData=await remotePromise;
+    if(signal.aborted)return;
+    const remoteRows=(remoteData.items||[]).map(e=>`<tr><td>${esc(formatDate(e.started_at))}</td><td>${esc(e.backup_type||'—')}</td><td>${status(e.status)}</td><td>${esc(e.exit_code??'—')}</td><td>${esc(e.duration_seconds??'—')}s</td><td>${esc(e.summary||'—')}</td></tr>`);
+    $('#remoteLogsSection').innerHTML=`<div class="panel-title"><h3>Execuções remotas (Control Plane)</h3></div>`+table(['Início','Tipo','Status','Saída','Duração','Resumo'],remoteRows,{compact:true,empty:remoteData.error||'Nenhuma execução remota registrada para este job.'});
+
+    if(!fetchNative){return;}
+    const btn=$('#refreshJobLogs');
+    if(btn)btn.disabled=true;
+    $('#nativeLogsSection').innerHTML='<div class="loading-box">Consultando logs nativos (routines.db read-only) no agente...</div>';
+    try{
+      const queued=await command(`/api/v1/jobs/${encodeURIComponent(jobId)}/logs-fetch`,{limitRuns:15,limitLogEntriesPerRun:100});
+      const completed=await waitForCommand(queued.commandId,{signal});
+      if(signal.aborted)return;
+      const nl=completed.result?.nativeLogs;
+      nativeRuns=Array.isArray(nl?.runs)?nl.runs:[];
+      renderNativeRuns();
+    }catch(error){
+      if(!signal.aborted){
+        $('#nativeLogsSection').innerHTML=`<div class="panel-title"><h3>Histórico nativo (SQLBackupAndFTP)</h3></div><div class="error">${esc(error.message)}</div>`;
+      }
+    }finally{
+      if(btn&&!signal.aborted)btn.disabled=!canManageMachineJob(machine,'jobLogs');
+    }
+  }
+
+  $('#refreshJobLogs').onclick=()=>loadAllLogs(true);
+  if(canFetchNative){
+    await loadAllLogs(true);
+  }else{
+    $('#nativeLogsSection').innerHTML='<div class="panel-title"><h3>Histórico nativo (SQLBackupAndFTP)</h3></div><div class="empty">Agente offline ou sem capacidade jobLogs para consultar logs locais no momento.</div>';
+    await loadAllLogs(false);
+  }
+}
+
+function defaultJobTemplate(){
+  const now=new Date();
+  now.setHours(23,0,0,0);
+  return {
+    version:1,jobType:'backup',name:'',localStorageMethod:'BackupAllAndSend',outputFileNameFormat:'DateAndTime',
+    backupToSubFolders:false,publishWebLog:false,
+    connection:{$t:'local-sql',server:'.\\SQLEXPRESS',timeout:30,encrypt:false,trustServerCertificate:true,name:'',userName:'',password:'',integratedSecurity:true},
+    backup:{$t:'mssql',enableCheckSum:false,verifyAfterBackup:false,copyOnly:false,brokenChainBehavior:'Ignore',nativeBackupCompression:false,ignoreOfflineDatabases:true,allNonSystemDatabases:true,databases:'',excludeDatabases:'',dbTimeout:'00:10:00'},
+    destinations:[{$t:'folder',name:'',path:'C:\\Backups',ord:1,userName:'',password:''}],
+    schedule:{enabled:false,startAt:now.toISOString().slice(0,19),runMissedBackup:true,weekdays:['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'],full:{enabled:true,scheduleType:'Direct',intervalMinutes:1440},differential:{enabled:false,scheduleType:'Direct',intervalMinutes:0},transactionLog:{enabled:false,scheduleType:'Direct',intervalMinutes:0},incremental:{enabled:false,scheduleType:'Direct',intervalMinutes:0}},
+    compression:{compressionEnabled:true,level:'Normal',method:'MZip',engine:'EInternal',priority:'Normal',encryptionMethod:'Compatible',encryptionEnabled:false},
+    folderBackup:{enabled:false,folders:[],includeMasks:[],excludeMasks:[],backupTypes:[1,2,3,5]},
+    scripts:[
+      {phase:'before',scriptType:'CommandLine',text:'',stopOnFailed:true,timeout:'00:15:00'},
+      {phase:'before',scriptType:'Sql',text:'',stopOnFailed:true,timeout:'00:15:00'},
+      {phase:'after',scriptType:'CommandLine',text:'',stopOnFailed:true,timeout:'00:15:00'},
+      {phase:'after',scriptType:'Sql',text:'',stopOnFailed:true,timeout:'00:15:00'}
+    ]
+  };
+}
+
+async function openJobEditor(machineId,jobId=null){
+  const machine=state.machines.find(x=>x.id===machineId);
+  if(!machine)return;
+  const isEdit=Boolean(jobId);
+  const job=isEdit?machine.jobs.find(j=>j.id===jobId):null;
+  if(isEdit&&!job)return;
+  const signal=resetModalAbort();
+  $('#modalCard').classList.add('wide');
+  $('#modalBody').innerHTML=`<div class="modal-nav"><button type="button" id="backToMachine" class="ghost small">← Voltar para ${esc(machine.displayName)}</button></div>
+    <h2>${isEdit?`Editar job: ${esc(job.name)}`:'Novo job de backup'}</h2>
+    <div id="jobEditorHost"><div class="loading-box">${isEdit?'Carregando configuração atual do job no agente...':'Preparando formulário...'}</div></div>`;
+  $('#backToMachine').onclick=()=>openMachine(machineId);
+
+  let cfg=defaultJobTemplate();
+  if(isEdit){
+    try{
+      const queued=await command(`/api/v1/jobs/${encodeURIComponent(jobId)}/config-fetch`,{});
+      const completed=await waitForCommand(queued.commandId,{signal});
+      if(signal.aborted)return;
+      if(completed.result?.config)cfg={...cfg,...completed.result.config};
+    }catch(error){
+      if(!signal.aborted)$('#jobEditorHost').innerHTML=`<div class="error">${esc(error.message)}</div>`;
+      return;
+    }
+  }
+
+  const dests=Array.isArray(cfg.destinations)&&cfg.destinations.length?cfg.destinations.map((d,i)=>({...d,ord:d.ord||i+1})):[];
+  const scripts=Array.isArray(cfg.scripts)?cfg.scripts:defaultJobTemplate().scripts;
+  const findScript=(phase,type)=>scripts.find(s=>s.phase===phase&&s.scriptType===type)||{phase,scriptType:type,text:'',stopOnFailed:true,timeout:'00:15:00'};
+  const conn=cfg.connection||{};
+  const bkp=cfg.backup||{};
+  const sched=cfg.schedule||{};
+  const comp=cfg.compression||{};
+  const fb=cfg.folderBackup||{};
+  let activeTab='geral';
+
+  const weekdaysMeta=[['Sunday','Dom'],['Monday','Seg'],['Tuesday','Ter'],['Wednesday','Qua'],['Thursday','Qui'],['Friday','Sex'],['Saturday','Sáb']];
+  const destLabels={folder:'Pasta Local / Rede',ftp:'FTP / SFTP / FTPS','amazon-s3':'Amazon S3','s3-compatible':'S3 Compatível','google-drive':'Google Drive',onedrive:'OneDrive',dropbox:'Dropbox','azure-blob':'Azure Blob Storage'};
+
+  function renderDestFields(d,idx){
+    const t=d.$t||'folder';
+    const hint=(flag,label='Credencial configurada no agente — deixe em branco para manter')=>flag?`<span class="secret-hint">${esc(label)}</span>`:'';
+    const ph=(flag)=>flag?'Deixe em branco para manter':'';
+    let fields='';
+    if(t==='folder'){
+      fields=`<label>Caminho da pasta<input data-dest-idx="${idx}" data-dest-key="path" value="${esc(d.path||d.name||'')}" placeholder="C:\\Backups" required></label>
+        <div class="form-grid"><label>Usuário de rede (opcional)<input data-dest-idx="${idx}" data-dest-key="userName" value="${esc(d.userName||'')}"></label>
+        <label>Senha de rede (opcional)<input type="password" data-dest-idx="${idx}" data-dest-key="password" value="" placeholder="${ph(d.hasPassword)}">${hint(d.hasPassword)}</label></div>`;
+    }else if(t==='ftp'){
+      fields=`<div class="form-grid three">
+          <label>Host<input data-dest-idx="${idx}" data-dest-key="hostName" value="${esc(d.hostName||'')}" placeholder="ftp.exemplo.com" required></label>
+          <label>Porta<input type="number" data-dest-idx="${idx}" data-dest-key="port" value="${esc(d.port??21)}"></label>
+          <label>Protocolo<select data-dest-idx="${idx}" data-dest-key="protocol">${['Ftp','Sftp','Ftps'].map(p=>`<option value="${p}" ${d.protocol===p?'selected':''}>${p}</option>`).join('')}</select></label>
+        </div>
+        <label>Pasta remota<input data-dest-idx="${idx}" data-dest-key="path" value="${esc(d.path||'/')}"></label>
+        <div class="form-grid"><label>Usuário<input data-dest-idx="${idx}" data-dest-key="userName" value="${esc(d.userName||'')}"></label>
+        <label>Senha<input type="password" data-dest-idx="${idx}" data-dest-key="password" value="" placeholder="${ph(d.hasPassword)}">${hint(d.hasPassword)}</label></div>`;
+    }else if(t==='amazon-s3'||t==='s3-compatible'){
+      fields=`<div class="form-grid">
+          <label>Bucket<input data-dest-idx="${idx}" data-dest-key="bucketName" value="${esc(d.bucketName||'')}" required></label>
+          ${t==='amazon-s3'
+            ?`<label>Região<input data-dest-idx="${idx}" data-dest-key="region" value="${esc(d.region||'us-east-1')}"></label>`
+            :`<label>Endpoint S3<input data-dest-idx="${idx}" data-dest-key="endPoint" value="${esc(d.endPoint||'')}" placeholder="https://s3.exemplo.com"></label>`}
+        </div>
+        <label>Prefixo / Pasta<input data-dest-idx="${idx}" data-dest-key="path" value="${esc(d.path||'')}"></label>
+        <div class="form-grid">
+          <label>Access Key<input data-dest-idx="${idx}" data-dest-key="accessKey" value="" placeholder="${ph(d.hasAccessKey)}">${hint(d.hasAccessKey,'Access Key configurada')}</label>
+          <label>Secret Key<input type="password" data-dest-idx="${idx}" data-dest-key="secretKey" value="" placeholder="${ph(d.hasSecretKey)}">${hint(d.hasSecretKey,'Secret Key configurada')}</label>
+        </div>`;
+    }else if(t==='azure-blob'){
+      fields=`<div class="form-grid">
+          <label>Container<input data-dest-idx="${idx}" data-dest-key="containerName" value="${esc(d.containerName||'')}" required></label>
+          <label>Account Name<input data-dest-idx="${idx}" data-dest-key="accountName" value="${esc(d.accountName||'')}"></label>
+        </div>
+        <div class="form-grid">
+          <label>Pasta<input data-dest-idx="${idx}" data-dest-key="path" value="${esc(d.path||'')}"></label>
+          <label>Account Key<input type="password" data-dest-idx="${idx}" data-dest-key="accountKey" value="" placeholder="${ph(d.hasAccountKey)}">${hint(d.hasAccountKey,'Account Key configurada')}</label>
+        </div>`;
+    }else{
+      fields=`<div class="form-grid">
+          <label>Nome / Conta<input data-dest-idx="${idx}" data-dest-key="name" value="${esc(d.name||'')}"></label>
+          <label>Pasta remota<input data-dest-idx="${idx}" data-dest-key="path" value="${esc(d.path||'/')}"></label>
+        </div>`;
+    }
+    return `<div class="dest-card" data-dest-card="${idx}">
+      <div class="dest-head">
+        <strong>Destino #${idx+1}</strong>
+        <div class="inline-actions">
+          <select data-dest-type="${idx}" aria-label="Tipo do destino ${idx+1}">${Object.entries(destLabels).map(([k,lbl])=>`<option value="${k}" ${t===k?'selected':''}>${esc(lbl)}</option>`).join('')}</select>
+          <button type="button" class="small ghost danger-text" data-remove-dest="${idx}">Remover</button>
+        </div>
+      </div>
+      ${fields}
+    </div>`;
+  }
+
+  function renderDestList(){
+    const listEl=$('#destList');
+    if(!listEl)return;
+    listEl.innerHTML=dests.length?dests.map((d,i)=>renderDestFields(d,i)).join(''):'<div class="empty">Nenhum destino adicionado. Clique em "+ Adicionar destino".</div>';
+    listEl.querySelectorAll('[data-dest-type]').forEach(sel=>{
+      sel.onchange=()=>{
+        const idx=Number(sel.dataset.destType);
+        dests[idx]={...dests[idx],$t:sel.value,ord:idx+1};
+        renderDestList();
+      };
+    });
+    listEl.querySelectorAll('[data-dest-key]').forEach(inp=>{
+      inp.oninput=()=>{
+        const idx=Number(inp.dataset.destIdx);
+        const k=inp.dataset.destKey;
+        dests[idx][k]=inp.type==='number'?(Number(inp.value)||0):inp.value;
+        if(k==='path'&&dests[idx].$t==='folder'&&!dests[idx].name)dests[idx].name=inp.value;
+      };
+    });
+    listEl.querySelectorAll('[data-remove-dest]').forEach(btn=>{
+      btn.onclick=()=>{dests.splice(Number(btn.dataset.removeDest),1);renderDestList();};
+    });
+  }
+
+  const tabs=[
+    ['geral','Geral'],
+    ['conexao','Conexão com Banco'],
+    ['bancos','Bancos de Dados'],
+    ['destinos','Destinos'],
+    ['agenda','Agendamento'],
+    ['avancado','Compressão, Pastas & Scripts'],
+  ];
+  const sBeforeCmd=findScript('before','CommandLine'),sBeforeSql=findScript('before','Sql');
+  const sAfterCmd=findScript('after','CommandLine'),sAfterSql=findScript('after','Sql');
+  const connTypes=[['local-sql','SQL Server (Local)'],['remote-sql','SQL Server (Remoto)'],['mysql','MySQL'],['postgresql','PostgreSQL'],['local-postgresql','PostgreSQL (Local)'],['azure-sql','Azure SQL'],['amazon-rds','Amazon RDS']];
+  const startAtVal=String(sched.startAt||'').slice(0,16)||new Date().toISOString().slice(0,16);
+  const selectedDays=new Set(Array.isArray(sched.weekdays)?sched.weekdays:['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday']);
+
+  $('#jobEditorHost').innerHTML=`
+    <div class="section-tabs" role="tablist">${tabs.map(([id,lbl])=>`<button type="button" role="tab" class="tab-btn ${id===activeTab?'active':''}" data-tab="${id}">${esc(lbl)}</button>`).join('')}</div>
+    <form id="jobEditorForm">
+      <div class="tab-panel" data-panel="geral">
+        <label>Nome do Job<input name="name" value="${esc(cfg.name||'')}" maxlength="200" required ${isEdit?'readonly':''}></label>
+        ${isEdit?'<p class="muted">Na edição, o nome permanece fixo para atualizar o mesmo job com segurança via --import-job.</p>':''}
+        <div class="form-grid">
+          <label>Armazenamento local<select name="localStorageMethod">${['BackupAllAndSend','BackupOneByOneAndSend','LeaveLocalCopy'].map(v=>`<option value="${v}" ${cfg.localStorageMethod===v?'selected':''}>${v}</option>`).join('')}</select></label>
+          <label>Formato do nome de arquivo<select name="outputFileNameFormat">${['DateAndTime','DateOnly','Fixed'].map(v=>`<option value="${v}" ${cfg.outputFileNameFormat===v?'selected':''}>${v}</option>`).join('')}</select></label>
+        </div>
+        <div class="form-grid">
+          <label class="check-row"><input type="checkbox" class="check-inline" name="backupToSubFolders" ${cfg.backupToSubFolders?'checked':''}> Criar subpasta por banco de dados</label>
+          <label class="check-row"><input type="checkbox" class="check-inline" name="publishWebLog" ${cfg.publishWebLog?'checked':''}> Publicar Web Log</label>
+        </div>
+      </div>
+
+      <div class="tab-panel hidden" data-panel="conexao">
+        <div class="form-grid">
+          <label>Tipo de SGBD<select id="connTypeSelect" name="connType">${connTypes.map(([v,lbl])=>`<option value="${v}" ${(conn.$t||'local-sql')===v?'selected':''}>${esc(lbl)}</option>`).join('')}</select></label>
+          <label>Servidor / Instância<input name="connServer" value="${esc(conn.server||'.\\SQLEXPRESS')}" placeholder=".\\SQLEXPRESS" required></label>
+        </div>
+        <div class="form-grid three">
+          <label>Porta (MySQL/PostgreSQL)<input type="number" name="connPort" value="${esc(conn.port??'')}" placeholder="3306 / 5432"></label>
+          <label>Timeout conexão (seg)<input type="number" name="connTimeout" value="${esc(conn.timeout??30)}" min="5" max="3600"></label>
+          <label class="check-row"><input type="checkbox" class="check-inline" name="integratedSecurity" ${conn.integratedSecurity!==false?'checked':''}> Autenticação integrada (Windows)</label>
+        </div>
+        <div class="form-grid">
+          <label>Usuário<input name="connUserName" value="${esc(conn.userName||'')}"></label>
+          <label>Senha<input type="password" name="connPassword" value="" placeholder="${conn.hasPassword?'Deixe em branco para manter a senha atual':''}">${conn.hasPassword?'<span class="secret-hint">Senha configurada no agente — deixe em branco para manter</span>':''}</label>
+        </div>
+        <div class="form-grid">
+          <label class="check-row"><input type="checkbox" class="check-inline" name="connEncrypt" ${conn.encrypt?'checked':''}> Criptografar conexão (Encrypt)</label>
+          <label class="check-row"><input type="checkbox" class="check-inline" name="connTrustCert" ${conn.trustServerCertificate!==false?'checked':''}> Confiar no certificado do servidor</label>
+        </div>
+      </div>
+
+      <div class="tab-panel hidden" data-panel="bancos">
+        <label class="check-row"><input type="checkbox" class="check-inline" name="allNonSystemDatabases" ${bkp.allNonSystemDatabases!==false?'checked':''}> Todos os bancos não-sistema</label>
+        <div class="form-grid">
+          <label>Bancos incluídos (separados por vírgula ou linha)<textarea name="databases" placeholder="db_cliente1, db_cliente2">${esc(bkp.databases||'')}</textarea></label>
+          <label>Bancos excluídos (separados por vírgula ou linha)<textarea name="excludeDatabases" placeholder="temp_db">${esc(bkp.excludeDatabases||'')}</textarea></label>
+        </div>
+        <div class="form-grid three">
+          <label class="check-row"><input type="checkbox" class="check-inline" name="enableCheckSum" ${bkp.enableCheckSum?'checked':''}> CHECKSUM</label>
+          <label class="check-row"><input type="checkbox" class="check-inline" name="verifyAfterBackup" ${bkp.verifyAfterBackup?'checked':''}> Verificar após backup</label>
+          <label class="check-row"><input type="checkbox" class="check-inline" name="copyOnly" ${bkp.copyOnly?'checked':''}> Copy-Only</label>
+          <label class="check-row"><input type="checkbox" class="check-inline" name="nativeBackupCompression" ${bkp.nativeBackupCompression?'checked':''}> Compressão nativa SQL</label>
+          <label class="check-row"><input type="checkbox" class="check-inline" name="ignoreOfflineDatabases" ${bkp.ignoreOfflineDatabases!==false?'checked':''}> Ignorar bancos offline</label>
+          <label>Timeout DB<input name="dbTimeout" value="${esc(bkp.dbTimeout||'00:10:00')}"></label>
+        </div>
+      </div>
+
+      <div class="tab-panel hidden" data-panel="destinos">
+        <div class="panel-title"><h3>Destinos configurados</h3><button type="button" id="addDestBtn" class="ghost small">+ Adicionar destino</button></div>
+        <div id="destList" class="job-list"></div>
+      </div>
+
+      <div class="tab-panel hidden" data-panel="agenda">
+        <div class="form-grid">
+          <label class="check-row"><input type="checkbox" class="check-inline" name="schedEnabled" ${sched.enabled?'checked':''}> Agendamento ativo</label>
+          <label class="check-row"><input type="checkbox" class="check-inline" name="runMissedBackup" ${sched.runMissedBackup!==false?'checked':''}> Executar backup perdido ao iniciar</label>
+        </div>
+        <label>Data / Hora inicial<input type="datetime-local" name="schedStartAt" value="${esc(startAtVal)}"></label>
+        <div>
+          <label>Dias da semana</label>
+          <div class="weekday-grid">${weekdaysMeta.map(([day,lbl])=>`<label class="weekday-chip"><input type="checkbox" class="check-inline" name="weekday" value="${day}" ${selectedDays.has(day)?'checked':''}> ${lbl}</label>`).join('')}</div>
+        </div>
+        <div class="form-grid three">
+          <div class="sub-panel">
+            <label class="check-row"><input type="checkbox" class="check-inline" name="fullEnabled" ${sched.full?.enabled!==false?'checked':''}> Backup Full</label>
+            <label>Intervalo (min)<input type="number" name="fullInterval" value="${esc(sched.full?.intervalMinutes??1440)}" min="0"></label>
+          </div>
+          <div class="sub-panel">
+            <label class="check-row"><input type="checkbox" class="check-inline" name="diffEnabled" ${sched.differential?.enabled?'checked':''}> Diferencial</label>
+            <label>Intervalo (min)<input type="number" name="diffInterval" value="${esc(sched.differential?.intervalMinutes??0)}" min="0"></label>
+          </div>
+          <div class="sub-panel">
+            <label class="check-row"><input type="checkbox" class="check-inline" name="logEnabled" ${sched.transactionLog?.enabled?'checked':''}> Log de Transação</label>
+            <label>Intervalo (min)<input type="number" name="logInterval" value="${esc(sched.transactionLog?.intervalMinutes??0)}" min="0"></label>
+          </div>
+        </div>
+      </div>
+
+      <div class="tab-panel hidden" data-panel="avancado">
+        <div class="sub-panel">
+          <h3>Compressão e Criptografia</h3>
+          <div class="form-grid three">
+            <label class="check-row"><input type="checkbox" class="check-inline" name="compEnabled" ${comp.compressionEnabled!==false?'checked':''}> Comprimir arquivos</label>
+            <label>Método<select name="compMethod">${['MZip','M7Zip'].map(v=>`<option value="${v}" ${comp.method===v?'selected':''}>${v==='MZip'?'ZIP':'7-Zip'}</option>`).join('')}</select></label>
+            <label>Nível<select name="compLevel">${['Optimal','Normal','Fastest','NoCompression'].map(v=>`<option value="${v}" ${comp.level===v?'selected':''}>${v}</option>`).join('')}</select></label>
+          </div>
+          <div class="form-grid three">
+            <label class="check-row"><input type="checkbox" class="check-inline" name="encEnabled" ${comp.encryptionEnabled?'checked':''}> Criptografar arquivo</label>
+            <label>Criptografia<select name="encMethod">${['Compatible','Aes128','Aes256'].map(v=>`<option value="${v}" ${comp.encryptionMethod===v?'selected':''}>${v}</option>`).join('')}</select></label>
+            <label>Senha do arquivo<input type="password" name="archivePassword" value="" placeholder="${(bkp.hasArchivePassword||comp.hasEncryptionPassword)?'Deixe em branco para manter':''}">${(bkp.hasArchivePassword||comp.hasEncryptionPassword)?'<span class="secret-hint">Senha configurada no agente</span>':''}</label>
+          </div>
+        </div>
+        <div class="sub-panel">
+          <h3>Backup de Pastas Extras</h3>
+          <label class="check-row"><input type="checkbox" class="check-inline" name="fbEnabled" ${fb.enabled?'checked':''}> Incluir pastas extras no backup</label>
+          <label>Pastas (uma por linha)<textarea name="fbFolders" placeholder="C:\\Dados\\Anexos">${esc((fb.folders||[]).join('\n'))}</textarea></label>
+          <div class="form-grid">
+            <label>Máscaras incluídas<input name="fbInclude" value="${esc((fb.includeMasks||[]).join(', '))}" placeholder="*.pdf, *.xml"></label>
+            <label>Máscaras excluídas<input name="fbExclude" value="${esc((fb.excludeMasks||[]).join(', '))}" placeholder="*.tmp"></label>
+          </div>
+        </div>
+        <div class="sub-panel">
+          <h3>Scripts Pré e Pós-Backup</h3>
+          <div class="form-grid">
+            <label>Antes (Linha de Comando)<textarea name="beforeCmd">${esc(sBeforeCmd.text||'')}</textarea></label>
+            <label>Antes (SQL)<textarea name="beforeSql">${esc(sBeforeSql.text||'')}</textarea></label>
+            <label>Depois (Linha de Comando)<textarea name="afterCmd">${esc(sAfterCmd.text||'')}</textarea></label>
+            <label>Depois (SQL)<textarea name="afterSql">${esc(sAfterSql.text||'')}</textarea></label>
+          </div>
+        </div>
+      </div>
+
+      <div id="jobEditorStatus" class="muted"></div>
+      <div class="inline-actions">
+        <button type="submit" id="saveJobBtn" class="primary">${isEdit?'Salvar alterações':'Criar job'}</button>
+        <button type="button" id="cancelJobBtn" class="ghost">Cancelar</button>
+      </div>
+    </form>`;
+
+  renderDestList();
+  $('#addDestBtn').onclick=()=>{dests.push({$t:'folder',name:'',path:'',ord:dests.length+1,userName:'',password:''});renderDestList();};
+  $('#cancelJobBtn').onclick=()=>openMachine(machineId);
+  $$('#jobEditorHost [data-tab]').forEach(btn=>{
+    btn.onclick=()=>{
+      activeTab=btn.dataset.tab;
+      $$('#jobEditorHost [data-tab]').forEach(b=>b.classList.toggle('active',b.dataset.tab===activeTab));
+      $$('#jobEditorHost [data-panel]').forEach(p=>p.classList.toggle('hidden',p.dataset.panel!==activeTab));
+    };
+  });
+
+  $('#jobEditorForm').onsubmit=async(event)=>{
+    event.preventDefault();
+    const form=event.currentTarget;
+    const fd=new FormData(form);
+    const saveBtn=$('#saveJobBtn');
+    const cancelBtn=$('#cancelJobBtn');
+    saveBtn.disabled=true;cancelBtn.disabled=true;
+    const normList=(v)=>String(v||'').split(/[\r\n,]+/).map(x=>x.trim()).filter(Boolean);
+    const connType=String(fd.get('connType')||'local-sql');
+    const backupDisc=connType==='mysql'?'mysql':connType.includes('postgresql')?'postgresql':'mssql';
+    const nextConn={
+      $t:connType,
+      server:String(fd.get('connServer')||'').trim(),
+      timeout:Number(fd.get('connTimeout'))||30,
+      encrypt:Boolean(fd.get('connEncrypt')),
+      trustServerCertificate:Boolean(fd.get('connTrustCert')),
+      integratedSecurity:Boolean(fd.get('integratedSecurity')),
+      userName:String(fd.get('connUserName')||'').trim(),
+    };
+    const connPort=Number(fd.get('connPort'));
+    if(connPort>0&&(connType==='mysql'||connType.includes('postgresql')))nextConn.port=connPort;
+    const newConnPwd=String(fd.get('connPassword')||'');
+    if(newConnPwd)nextConn.password=newConnPwd;
+
+    const nextBackup={
+      ...(cfg.backup||{}),
+      $t:backupDisc,
+      allNonSystemDatabases:Boolean(fd.get('allNonSystemDatabases')),
+      databases:normList(fd.get('databases')).join(','),
+      excludeDatabases:normList(fd.get('excludeDatabases')).join(','),
+      enableCheckSum:Boolean(fd.get('enableCheckSum')),
+      verifyAfterBackup:Boolean(fd.get('verifyAfterBackup')),
+      copyOnly:Boolean(fd.get('copyOnly')),
+      nativeBackupCompression:Boolean(fd.get('nativeBackupCompression')),
+      ignoreOfflineDatabases:Boolean(fd.get('ignoreOfflineDatabases')),
+      dbTimeout:String(fd.get('dbTimeout')||'00:10:00').trim()||'00:10:00',
+    };
+    const newArchPwd=String(fd.get('archivePassword')||'');
+    if(newArchPwd)nextBackup.archivePassword=newArchPwd;
+
+    const cleanDests=dests.map((d,i)=>{
+      const out={...d,ord:i+1};
+      for(const k of ['hasPassword','hasAccessKey','hasSecretKey','hasAccountKey','hasApplicationKey','hasSshPrivateKey']){delete out[k];}
+      for(const sk of ['password','accessKey','secretKey','accountKey','applicationKey','sshPrivateKey']){
+        if(!out[sk])delete out[sk];
+      }
+      return out;
+    });
+
+    const spec={
+      version:1,
+      jobType:cfg.jobType||'backup',
+      name:String(fd.get('name')||'').trim(),
+      localStorageMethod:String(fd.get('localStorageMethod')||'BackupAllAndSend'),
+      outputFileNameFormat:String(fd.get('outputFileNameFormat')||'DateAndTime'),
+      backupToSubFolders:Boolean(fd.get('backupToSubFolders')),
+      publishWebLog:Boolean(fd.get('publishWebLog')),
+      connection:nextConn,
+      backup:nextBackup,
+      destinations:cleanDests,
+      schedule:{
+        enabled:Boolean(fd.get('schedEnabled')),
+        startAt:String(fd.get('schedStartAt')||'').length===16?`${fd.get('schedStartAt')}:00`:String(fd.get('schedStartAt')||''),
+        runMissedBackup:Boolean(fd.get('runMissedBackup')),
+        weekdays:fd.getAll('weekday'),
+        full:{enabled:Boolean(fd.get('fullEnabled')),scheduleType:'Direct',intervalMinutes:Number(fd.get('fullInterval'))||0},
+        differential:{enabled:Boolean(fd.get('diffEnabled')),scheduleType:'Direct',intervalMinutes:Number(fd.get('diffInterval'))||0},
+        transactionLog:{enabled:Boolean(fd.get('logEnabled')),scheduleType:'Direct',intervalMinutes:Number(fd.get('logInterval'))||0},
+        incremental:sched.incremental||{enabled:false,scheduleType:'Direct',intervalMinutes:0},
+      },
+      compression:{
+        compressionEnabled:Boolean(fd.get('compEnabled')),
+        method:String(fd.get('compMethod')||'MZip'),
+        level:String(fd.get('compLevel')||'Normal'),
+        engine:comp.engine||'EInternal',
+        priority:comp.priority||'Normal',
+        encryptionEnabled:Boolean(fd.get('encEnabled')),
+        encryptionMethod:String(fd.get('encMethod')||'Compatible'),
+      },
+      folderBackup:{
+        enabled:Boolean(fd.get('fbEnabled')),
+        folders:String(fd.get('fbFolders')||'').split(/\r?\n/).map(x=>x.trim()).filter(Boolean),
+        includeMasks:normList(fd.get('fbInclude')),
+        excludeMasks:normList(fd.get('fbExclude')),
+        backupTypes:fb.backupTypes||[1,2,3,5],
+      },
+      scripts:[
+        {phase:'before',scriptType:'CommandLine',text:String(fd.get('beforeCmd')||''),stopOnFailed:true,timeout:sBeforeCmd.timeout||'00:15:00'},
+        {phase:'before',scriptType:'Sql',text:String(fd.get('beforeSql')||''),stopOnFailed:true,timeout:sBeforeSql.timeout||'00:15:00'},
+        {phase:'after',scriptType:'CommandLine',text:String(fd.get('afterCmd')||''),stopOnFailed:true,timeout:sAfterCmd.timeout||'00:15:00'},
+        {phase:'after',scriptType:'Sql',text:String(fd.get('afterSql')||''),stopOnFailed:true,timeout:sAfterSql.timeout||'00:15:00'},
+      ],
+    };
+
+    $('#jobEditorStatus').textContent=isEdit?'Aplicando alterações no agente via --import-job...':'Criando job no agente via --import-job...';
+    try{
+      const queued=isEdit
+        ?await command(`/api/v1/jobs/${encodeURIComponent(jobId)}`,{spec},'PATCH')
+        :await command('/api/v1/jobs',{machineId:machine.id,spec},'POST');
+      await waitForCommand(queued.commandId,{signal});
+      toast(isEdit?'Job atualizado com sucesso.':'Job criado com sucesso.');
+      await load();
+      openMachine(machineId);
+    }catch(error){
+      if(!signal.aborted){
+        $('#jobEditorStatus').innerHTML=`<span class="error">${esc(error.message)}</span>`;
+        saveBtn.disabled=false;cancelBtn.disabled=false;
+      }
+    }
+  };
+}
 function executionMachine(execution){return state.machines.find(machine=>machine.id===execution.machineId);}
 function executionJobName(execution){return executionMachine(execution)?.jobs.find(job=>job.id===execution.jobId)?.name||execution.jobId;}
 const executionColumns=[
@@ -301,6 +911,8 @@ async function enrollment(event){
 }
 
 function closeModal(){
+  if(modalAbort){try{modalAbort.abort();}catch{}modalAbort=null;}
+  $('#modalCard').classList.remove('wide');
   $('#modal').classList.add('hidden');
   $('#modalBody').replaceChildren();
 }
@@ -489,6 +1101,7 @@ async function realtime(){
           hasConnected=true;
           if(reconnected)refreshAfterRealtimeEvent();
         }else if(message.type==='event'&&/^(organization\.|client\.|machine\.|agent\.|inventory\.|execution\.|command\.)/.test(message.payload?.event_type||'')){
+          if(message.payload?.event_type?.startsWith('command.'))window.dispatchEvent(new CustomEvent('ar:command-event',{detail:message.payload?.payload||{}}));
           refreshAfterRealtimeEvent();
         }
       }catch(error){console.warn('Falha ao processar atualização em tempo real',error.message);}

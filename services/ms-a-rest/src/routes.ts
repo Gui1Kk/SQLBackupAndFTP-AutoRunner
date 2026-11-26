@@ -13,7 +13,7 @@ import { normalizeSlug } from '../../shared/src/ids.ts';
 import { log } from '../../shared/src/logger.ts';
 import { registerManagementRoutes } from './management.ts';
 import {
-  organizationById, clientById, machineById, agentById, jobById, requireCapability,
+  organizationById, clientById, machineById, agentById, jobById, activeAgentForMachine, requireCapability, validateJobSpec,
   createOrganization, createClient, createMachine, createEnrollment, enrollAgent,
   createCommand, commandView, listClients
 } from './domain.ts';
@@ -119,8 +119,70 @@ export async function registerRoutes(app) {
   ]) app.post(`/api/v1/agents/:agentId/${path}`,async(req,reply)=>{const agent=await agentById(req.params.agentId);if(!agent)throw new DomainError('AGENT_NOT_FOUND','Agente não encontrado.',404);const p=await requirePrincipal(req,permission,agent.organization_id);if(cap)requireCapability(agent,cap);const result=await createCommand({agent,type,payload:req.body||{},idempotencyKey:idempotency(req),principal:p,request:req});return accepted(reply,result.row,result.existing);});
 
   app.get('/api/v1/jobs/:jobId',async(req)=>{const job=await jobById(req.params.jobId);if(!job)throw new DomainError('JOB_NOT_FOUND','Job não encontrado.',404);await requirePrincipal(req,'jobs:read',job.organization_id);return job;});
-  app.post('/api/v1/jobs/:jobId/executions',async(req,reply)=>{const job=await jobById(req.params.jobId);if(!job)throw new DomainError('JOB_NOT_FOUND','Job não encontrado.',404);const p=await requirePrincipal(req,'jobs:execute',job.organization_id);const agent=await one(`select a.*,c.organization_id from ar_agents a join ar_machines m on m.id=a.machine_id join ar_clients c on c.id=m.client_id where a.machine_id=$1 and a.status<>'revoked' order by a.created_at desc limit 1`,[job.machine_id]);if(!agent)throw new DomainError('AGENT_NOT_FOUND','Máquina sem agente ativo.',409);requireCapability(agent,'jobRun');const backupType=req.body?.backupType||'Default';const allowed=['Default','Full','FullCopy','Diff','TranLog','TranLogCopy'];if(!allowed.includes(backupType))throw new DomainError('BACKUP_TYPE_INVALID','Tipo de backup inválido.',400);const result=await createCommand({agent,jobId:job.id,type:'executeJob',payload:{jobId:job.id,nativeJobId:job.native_job_id,jobName:job.name,backupType},idempotencyKey:idempotency(req),principal:p,request:req});return accepted(reply,result.row,result.existing);});
-  for(const [method,permission,cap] of [['post','jobs:create','jobCreate'],['patch','jobs:update','jobUpdate'],['delete','jobs:delete','jobDelete']]) app[method](method==='post'?'/api/v1/jobs':'/api/v1/jobs/:jobId',async(req)=>{const machineId=req.body?.machineId;const job=req.params?.jobId?await jobById(req.params.jobId):null;const machine=job?await machineById(job.machine_id):await machineById(machineId);if(!machine)throw new DomainError('MACHINE_NOT_FOUND','Máquina não encontrada.',404);await requirePrincipal(req,permission,machine.organization_id);const agent=await agentById(machine.agent_id);if(!agent)throw new DomainError('AGENT_NOT_FOUND','Agente não encontrado.',409);requireCapability(agent,cap);throw new DomainError('CAPABILITY_NOT_IMPLEMENTED','Contrato reservado; o fornecedor não expõe mecanismo suportado para esta mutação nesta RC.',501);});
+  app.post('/api/v1/jobs/:jobId/executions',async(req,reply)=>{const job=await jobById(req.params.jobId);if(!job)throw new DomainError('JOB_NOT_FOUND','Job não encontrado.',404);const p=await requirePrincipal(req,'jobs:execute',job.organization_id);const agent=await activeAgentForMachine(job.machine_id);if(!agent)throw new DomainError('AGENT_NOT_FOUND','Máquina sem agente ativo.',409);requireCapability(agent,'jobRun');const backupType=req.body?.backupType||'Default';const allowed=['Default','Full','FullCopy','Diff','TranLog','TranLogCopy'];if(!allowed.includes(backupType))throw new DomainError('BACKUP_TYPE_INVALID','Tipo de backup inválido.',400);const result=await createCommand({agent,jobId:job.id,type:'executeJob',payload:{jobId:job.id,nativeJobId:job.native_job_id,jobName:job.name,backupType},idempotencyKey:idempotency(req),principal:p,request:req});return accepted(reply,result.row,result.existing);});
+  app.post('/api/v1/jobs',{schema:{body:{type:'object',required:['machineId'],properties:{machineId:UUID,spec:{type:'object'}}}}},async(req,reply)=>{
+    const machine=await machineById(req.body.machineId);
+    if(!machine)throw new DomainError('MACHINE_NOT_FOUND','Máquina não encontrada.',404);
+    const p=await requirePrincipal(req,'jobs:create',machine.organization_id);
+    const agent=await activeAgentForMachine(machine.id);
+    if(!agent)throw new DomainError('AGENT_NOT_FOUND','Máquina sem agente ativo.',409);
+    requireCapability(agent,'jobCreate');
+    const rawSpec=req.body?.spec&&typeof req.body.spec==='object'&&!Array.isArray(req.body.spec)?req.body.spec:(({machineId:_m,...rest})=>rest)(req.body||{});
+    const spec=validateJobSpec(rawSpec,{requireName:true});
+    const result=await createCommand({agent,type:'createJob',payload:{spec},idempotencyKey:idempotency(req),principal:p,request:req});
+    return accepted(reply,result.row,result.existing);
+  });
+  app.post('/api/v1/jobs/:jobId/config-fetch',async(req,reply)=>{
+    const job=await jobById(req.params.jobId);
+    if(!job)throw new DomainError('JOB_NOT_FOUND','Job não encontrado.',404);
+    const p=await requirePrincipal(req,'jobs:read',job.organization_id);
+    const agent=await activeAgentForMachine(job.machine_id);
+    if(!agent)throw new DomainError('AGENT_NOT_FOUND','Máquina sem agente ativo.',409);
+    requireCapability(agent,'jobConfigRead');
+    const result=await createCommand({agent,jobId:job.id,type:'getJobConfig',payload:{jobId:job.id,nativeJobId:job.native_job_id,jobName:job.name},idempotencyKey:idempotency(req),principal:p,request:req});
+    return accepted(reply,result.row,result.existing);
+  });
+  app.patch('/api/v1/jobs/:jobId',async(req,reply)=>{
+    const job=await jobById(req.params.jobId);
+    if(!job)throw new DomainError('JOB_NOT_FOUND','Job não encontrado.',404);
+    const p=await requirePrincipal(req,'jobs:update',job.organization_id);
+    const agent=await activeAgentForMachine(job.machine_id);
+    if(!agent)throw new DomainError('AGENT_NOT_FOUND','Máquina sem agente ativo.',409);
+    requireCapability(agent,'jobUpdate');
+    const rawSpec=req.body?.spec&&typeof req.body.spec==='object'&&!Array.isArray(req.body.spec)?req.body.spec:(req.body||{});
+    const spec=validateJobSpec(rawSpec,{requireName:false,fallbackName:job.name});
+    const result=await createCommand({agent,jobId:job.id,type:'updateJob',payload:{jobId:job.id,nativeJobId:job.native_job_id,jobName:job.name,spec},idempotencyKey:idempotency(req),principal:p,request:req});
+    return accepted(reply,result.row,result.existing);
+  });
+  app.delete('/api/v1/jobs/:jobId',async(req,reply)=>{
+    const job=await jobById(req.params.jobId);
+    if(!job)throw new DomainError('JOB_NOT_FOUND','Job não encontrado.',404);
+    const p=await requirePrincipal(req,'jobs:delete',job.organization_id);
+    const agent=await activeAgentForMachine(job.machine_id);
+    if(!agent)throw new DomainError('AGENT_NOT_FOUND','Máquina sem agente ativo.',409);
+    requireCapability(agent,'jobDelete');
+    const result=await createCommand({agent,jobId:job.id,type:'deleteJob',payload:{jobId:job.id,nativeJobId:job.native_job_id,jobName:job.name},idempotencyKey:idempotency(req),principal:p,request:req});
+    return accepted(reply,result.row,result.existing);
+  });
+  app.get('/api/v1/jobs/:jobId/logs',async(req)=>{
+    const job=await jobById(req.params.jobId);
+    if(!job)throw new DomainError('JOB_NOT_FOUND','Job não encontrado.',404);
+    await requirePrincipal(req,'jobs:read',job.organization_id);
+    const items=await many(`select * from ar_executions where job_id=$1 order by started_at desc limit 200`,[job.id]);
+    return {jobId:job.id,nativeJobId:job.native_job_id,jobName:job.name,items};
+  });
+  app.post('/api/v1/jobs/:jobId/logs-fetch',async(req,reply)=>{
+    const job=await jobById(req.params.jobId);
+    if(!job)throw new DomainError('JOB_NOT_FOUND','Job não encontrado.',404);
+    const p=await requirePrincipal(req,'jobs:read',job.organization_id);
+    const agent=await activeAgentForMachine(job.machine_id);
+    if(!agent)throw new DomainError('AGENT_NOT_FOUND','Máquina sem agente ativo.',409);
+    requireCapability(agent,'jobLogs');
+    const limitRuns=Math.max(1,Math.min(Number(req.body?.limitRuns)||15,30));
+    const limitLogEntriesPerRun=Math.max(10,Math.min(Number(req.body?.limitLogEntriesPerRun)||100,200));
+    const result=await createCommand({agent,jobId:job.id,type:'getJobLogs',payload:{jobId:job.id,nativeJobId:job.native_job_id,jobName:job.name,limitRuns,limitLogEntriesPerRun},idempotencyKey:idempotency(req),principal:p,request:req});
+    return accepted(reply,result.row,result.existing);
+  });
 
   app.get('/api/v1/commands/:commandId',async(req)=>{const row=await one(`select * from ar_commands where id=$1`,[req.params.commandId]);if(!row)throw new DomainError('COMMAND_NOT_FOUND','Comando não encontrado.',404);await requirePrincipal(req,'executions:read',row.organization_id);return commandView(row);});
   app.post('/api/v1/commands/:commandId/cancel',async(req,reply)=>{const row=await one(`select * from ar_commands where id=$1`,[req.params.commandId]);if(!row)throw new DomainError('COMMAND_NOT_FOUND','Comando não encontrado.',404);const p=await requirePrincipal(req,'executions:cancel',row.organization_id);const agent=await agentById(row.agent_id);requireCapability(agent,'commandCancel');const result=await createCommand({agent,type:'cancel',payload:{targetCommandId:row.id},idempotencyKey:idempotency(req),principal:p,request:req});return accepted(reply,result.row,result.existing);});
