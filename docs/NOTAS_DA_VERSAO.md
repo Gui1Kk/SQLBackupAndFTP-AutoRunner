@@ -1,4 +1,19 @@
-# SQLBackupAndFTP AutoRunner 3.5.1
+# SQLBackupAndFTP AutoRunner 3.5.2
+
+## Canal
+
+**Stable**. A 3.5.2 sucede a 3.5.1 entregando todas as correções da issue `#38` (`PRs #43`, `#44` e `#45`): despacho ativo de comandos na Vercel, aceleração significativa da descoberta local e dos comandos remotos, refinamento da visualização de logs e resumo em **Visão geral**, **Execuções** e **Máquinas → Logs**, além do gate ativo do `PSScriptAnalyzer`.
+
+## Principais melhorias da 3.5.2
+
+- **Despacho e conectividade na Vercel**: inicialização lazy do dispatcher WSS (`ensureCommandDispatcher`), redespacho a cada heartbeat e fechamento gracioso de conexões aos `270 s` antes do limite `maxDuration` (`300 s`).
+- **Performance no cliente Windows e agente**: correção de StrictMode 2.0 em `Test-AutoRunnerInstallation`, fast-path de descoberta no Registro (`Get-SqlBackupAndFTPServiceFast`), abertura não bloqueante da configuração no Manager (`-Quick` + Runspace) e execução assíncrona com cache em memória (TTL `60 s`) e compactação do `command-cache.json` no Remote Agent.
+- **Execuções, logs estruturados e exclusão remota**: rota sob demanda `GET /api/v1/executions/:executionId/log` com `redactText`, `POST /api/v1/executions/delete` para remoção exclusiva de logs remotos (`source='remote'`), resumo objetivo com identificação do job nas tabelas, modal estruturado em **Ver log** e filtros em cascata na Central Web (`?v=central-web-7`).
+- **Qualidade PowerShell**: `PSScriptAnalyzer` validado localmente sem SKIP no `Invoke-QA.ps1 -Integration`.
+
+---
+
+# Histórico anterior — 3.5.1
 
 ## Canal
 

@@ -1,5 +1,32 @@
 # Changelog
 
+## 3.5.2
+
+Entrega das correções da issue `#38` (`PRs #43` e `#44`), melhorias de UX/limpeza de execuções na Central Web (`PR #45`) e ativação do gate `PSScriptAnalyzer` no QA Windows:
+
+### Windows / Instalador
+- Corrigido `PropertyNotFound` sob `Set-StrictMode -Version 2.0` em `Test-AutoRunnerInstallation` (`modules/AutoRunner.Core.psm1`) quando não há jobs duplicados (causa do erro código `1` ao instalar automação).
+- Otimizada a descoberta local (`Find-SqlBackupAndFTPInstallations` e `Get-SqlBackupAndFTPServiceFast`) acessando `HKLM\SYSTEM\CurrentControlSet\Services` diretamente em duas passadas (chaves alvo `SqlBak|SQLBackupAndFTP|Pranas` antes do fallback) com verificação de reparse point antes de CIM/WMI.
+- `scripts/Manager.ps1` usa `-Quick` na abertura de configuração e carrega `Get-SqlBakJobs` de forma não bloqueante em Runspace + `Timer` WinForms, além de preservar estado e evitar spam no `manager.log` no timer de atualização.
+
+### Remote Agent
+- Cache em memória (TTL `60 s`) para instalação, jobs e ambiente + prewarm assíncrono pós-`welcome`.
+- Comandos de job (`getJobConfig`, `getJobEnvironment`, `testJobConnection`, `createJob`, `updateJob`, `deleteJob`, `getJobLogs`) executados em Runspaces assíncronos sem bloquear o loop de heartbeat/WebSocket, mantendo persistência AGT-13 antes do envio e invalidação em mutações.
+- Compactação de registros entregues (`Optimize-AgentCacheRecord`), limite de 50 entradas concluídas, skip de gravação por hash SHA-256 e fallback por `jobName` com `JOB_NOT_FOUND` em `Resolve-AgentNativeJobId`.
+
+### Control Plane (REST, GraphQL, Realtime e Contratos)
+- Despacho ativo de comandos na Vercel (`ensureCommandDispatcher` no gateway WSS e redespacho a cada heartbeat) e fechamento gracioso de socket aos `270 s` (`1012 max-lifetime`) antes do `maxDuration` de `300 s`.
+- `GET /api/v1/executions/:executionId/log` sob demanda com escopo de organização, UUID estrito e `redactText`; listagens e GraphQL `executions` passam a expor `completedAt`, `durationSeconds`, `errorCategory`, `clientId`, `organizationId` e `hasCliOutput` sem `cliOutput` inline.
+- Novo endpoint `POST /api/v1/executions/delete` restrito a `executions:delete` (`support_admin`/chaves autorizadas) e `e.source = 'remote'` com auditoria em `ar_audit_events`; `contracts/openapi.yaml` e `contracts/schema.graphql` atualizados.
+
+### Central Web
+- Filtros em cascata em **Execuções** (`#executionOrgFilter`, `#executionClientFilter`, `#executionStatusFilter`), novas colunas **Organização**, **Cliente** e **Duração**, resumo conciso com ellipsis e modal **Ver log** com cabeçalho e linhas estruturadas por severidade.
+- Resumo curto por job em **Visão geral → Falhas recentes**, **Execuções** e **Máquinas → Logs → Execuções remotas** (com **Ver log** e duração formatada), além de modo de seleção múltipla para exclusão exclusiva de execuções remotas em **Execuções** mantendo o histórico nativo do SQLBackupAndFTP intacto (`?v=central-web-7`).
+
+### QA & CI
+- `PSScriptAnalyzer 1.25.0` ativado em `scripts/Invoke-QA.ps1` (corrigido uso da variável automática `$error` na linha 55; 0 erros e 0 avisos de segurança/corretude).
+- Cobertura ampliada em `tests/V301-Regression-QA.py` e `tests/control-plane.unit.test.mjs` (`17/17`).
+
 ## 3.5.1
 
 Correção da descoberta real de jobs, exclusão/bloqueio de jobs `Restore` e experiência assistida de criação/edição de jobs pela Central Web:
