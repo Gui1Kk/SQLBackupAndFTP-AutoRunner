@@ -55,7 +55,7 @@ export async function postPinnedWebhook(
     }, timeoutMs);
     deadline.unref?.();
 
-    const options: http.RequestOptions = {
+    const options: https.RequestOptions & { autoSelectFamily?: boolean } = {
       protocol: url.protocol,
       hostname: url.hostname,
       port: url.port || undefined,

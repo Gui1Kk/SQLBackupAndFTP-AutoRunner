@@ -10,7 +10,7 @@ const uuid = { type: 'string', format: 'uuid' };
 const name = { type: 'string', minLength: 2, maxLength: 200 };
 const shortName = { type: 'string', minLength: 1, maxLength: 100 };
 const nullable = (maxLength) => ({ anyOf: [{ type: 'string', maxLength }, { type: 'null' }] });
-const params = (id = uuid) => ({ type: 'object', required: ['id'], properties: { id } });
+const params = (id: Record<string, unknown> = uuid) => ({ type: 'object', required: ['id'], properties: { id } });
 const body = (properties, required = []) => ({
   type: 'object', minProperties: 1, additionalProperties: false, properties, required,
 });

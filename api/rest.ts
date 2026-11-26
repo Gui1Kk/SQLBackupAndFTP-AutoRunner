@@ -13,7 +13,7 @@ function getApp() {
 
 export default async function handler(req, res) {
   const app = await getApp();
-  await new Promise((resolve) => {
+  await new Promise<void>((resolve) => {
     if (res.writableEnded || res.destroyed) {
       resolve();
       return;

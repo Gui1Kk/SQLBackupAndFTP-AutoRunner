@@ -32,7 +32,7 @@ async function main() {
   let userCreated = false;
   try {
     const created = await auth.api.signUpEmail({ body: { email, password, name } });
-    userId = created?.user?.id || created?.id || null;
+    userId = created?.user?.id || null;
     userCreated = Boolean(userId);
   } catch (error) {
     const existing = await pool.query(`select id from "user" where lower(email)=lower($1) limit 1`, [email]);

@@ -30,8 +30,6 @@ jobs:
       - name: Control Plane tests (syntax, contract, unit)
         run: npm test
       - name: TypeScript typecheck
-        # shortcut: non-blocking until the 29 existing tsc errors are fixed after PRs #24/#25 merge; then remove continue-on-error.
-        continue-on-error: true
         run: npm run typecheck
 
   windows-native:
