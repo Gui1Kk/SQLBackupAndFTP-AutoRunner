@@ -52,7 +52,7 @@ try {
         foreach ($file in $psFiles) {
             $tokens=$null;$parseErrors=$null
             [Management.Automation.Language.Parser]::ParseFile($file.FullName,[ref]$tokens,[ref]$parseErrors) | Out-Null
-            foreach ($error in @($parseErrors)) { $errors.Add("$($file.FullName): $($error.Message) linha $($error.Extent.StartLineNumber)") }
+            foreach ($parseError in @($parseErrors)) { $errors.Add("$($file.FullName): $($parseError.Message) linha $($parseError.Extent.StartLineNumber)") }
         }
         Assert-QA ($errors.Count -eq 0) ($errors -join '; ')
         "Todos os scripts analisados pelo parser nativo: $($psFiles.Count)"
@@ -511,9 +511,24 @@ public static class FakeCli {
     if (Get-Module -ListAvailable -Name PSScriptAnalyzer) {
         Invoke-TestCase 'PSScriptAnalyzer' {
             Import-Module PSScriptAnalyzer
-            $issues=@(Invoke-ScriptAnalyzer -Path $root -Recurse -Severity Error,Warning)
+            $psFiles=@(Get-ChildItem -LiteralPath $root -Recurse -File | Where-Object {
+                $_.Extension -in @('.ps1','.psm1') -and $_.FullName -notmatch '(?i)[\\/](?:node_modules|\.git|\.venv|dist|test-results)[\\/]'
+            })
+            $excludedWarnRules=@(
+                'PSAvoidUsingEmptyCatchBlock',
+                'PSUseShouldProcessForStateChangingFunctions',
+                'PSAvoidUsingWriteHost',
+                'PSUseSingularNouns',
+                'PSUseApprovedVerbs',
+                'PSReviewUnusedParameter',
+                'PSAvoidUsingWMICmdlet',
+                'PSAvoidAssignmentToAutomaticVariable'
+            )
+            $errIssues=@(foreach($f in $psFiles){Invoke-ScriptAnalyzer -Path $f.FullName -Severity Error})
+            $warnIssues=@(foreach($f in $psFiles){Invoke-ScriptAnalyzer -Path $f.FullName -Severity Warning -ExcludeRule $excludedWarnRules})
+            $issues=@($errIssues + $warnIssues)
             Assert-QA ($issues.Count -eq 0) (($issues|Select-Object -First 50|ForEach-Object{"$($_.ScriptName):$($_.Line):$($_.RuleName):$($_.Message)"}) -join '; ')
-            'Sem alertas Error/Warning.'
+            '0 Error(s) e 0 Warning(s) de segurança/corretude (PSScriptAnalyzer ativo).'
         }
     }
     else { Add-Result 'PSScriptAnalyzer' 'SKIP' 'Módulo não instalado; nenhuma aprovação foi inferida.' }

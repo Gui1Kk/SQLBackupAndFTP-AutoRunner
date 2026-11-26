@@ -26,7 +26,7 @@ export const ROLE_PERMISSIONS = Object.freeze({
   platform_owner: ['*'],
   support_admin: [
     'clients:read','clients:manage','machines:read','machines:manage','agents:read','agents:enroll','agents:revoke','agents:update','agents:refresh',
-    'jobs:read','jobs:execute','jobs:create','jobs:update','jobs:delete','executions:read','executions:cancel','diagnostics:read','diagnostics:request',
+    'jobs:read','jobs:execute','jobs:create','jobs:update','jobs:delete','executions:read','executions:cancel','executions:delete','diagnostics:read','diagnostics:request',
     'webhooks:read','webhooks:manage','audit:read','integrations:manage'
   ],
   support_operator: ['clients:read','machines:read','agents:read','agents:refresh','jobs:read','jobs:execute','executions:read','diagnostics:read','diagnostics:request'],
@@ -39,7 +39,7 @@ export const ALLOWED_API_KEY_PERMISSIONS = Object.freeze({
   machines: ['read', 'manage'],
   agents: ['read', 'enroll', 'revoke', 'update', 'refresh'],
   jobs: ['read', 'execute', 'create', 'update', 'delete'],
-  executions: ['read', 'cancel'],
+  executions: ['read', 'cancel', 'delete'],
   diagnostics: ['read', 'request'],
   webhooks: ['read', 'manage'],
   audit: ['read'],

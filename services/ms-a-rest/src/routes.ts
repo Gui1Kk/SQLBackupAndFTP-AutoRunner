@@ -787,6 +787,63 @@ export async function registerRoutes(app) {
     return executionLogView(row);
   });
 
+  app.post('/api/v1/executions/delete', {
+    schema: {
+      body: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['executionIds'],
+        properties: {
+          executionIds: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 200,
+            uniqueItems: true,
+            items: UUID,
+          },
+        },
+      },
+    },
+  }, async (req) => {
+    const p = await requirePrincipal(req, 'executions:delete');
+    const orgScope = await resolveOrganizationScope(p, null);
+    const executionIds = req.body.executionIds;
+    const deletedRows = await tx(async (client) => {
+      const { rows } = await client.query(
+        `delete from ar_executions e
+          using ar_machines m, ar_clients c
+          where e.machine_id = m.id
+            and c.id = m.client_id
+            and e.id = any($1::uuid[])
+            and e.source = 'remote'
+            and ($2::uuid is null or c.organization_id = $2)
+          returning e.id, c.organization_id`,
+        [executionIds, orgScope]
+      );
+      if (rows.length > 0) {
+        const byOrg = new Map();
+        for (const r of rows) {
+          const oid = r.organization_id || null;
+          if (!byOrg.has(oid)) byOrg.set(oid, []);
+          byOrg.get(oid).push(r.id);
+        }
+        for (const [oid, ids] of byOrg.entries()) {
+          await writeAudit(client, {
+            organizationId: oid,
+            principal: p,
+            action: 'executions.deleted',
+            resourceType: 'execution',
+            summary: { count: ids.length, executionIds: ids.slice(0, 50) },
+            request: req,
+          });
+        }
+      }
+      return rows;
+    });
+    const deletedIds = deletedRows.map((r) => r.id);
+    return { deletedCount: deletedIds.length, deletedIds };
+  });
+
   app.get('/api/v1/webhooks', {
     schema: {
       querystring: {
