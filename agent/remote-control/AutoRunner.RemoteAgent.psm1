@@ -1477,9 +1477,12 @@ function Start-AgentDetachedSelfUpdate {
 
     $updaterArgs = @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', $updater, '-Tag', $Tag)
     $updaterCmd = Get-Command -Name $updater -ErrorAction SilentlyContinue
-    if ($null -eq $updaterCmd -or $updaterCmd.Parameters.ContainsKey('Silent')) {
-        $updaterArgs += @('-Silent', '-AutoApply', '-RelaunchGuiIfRunning')
-    } elseif ($updaterCmd.Parameters.ContainsKey('NoLaunchAfterUpdate')) {
+    # Update-AutoRunner.ps1 is an advanced script: an undeclared switch aborts it with NamedParameterNotFound.
+    $updaterParams = if ($null -ne $updaterCmd) { $updaterCmd.Parameters } else { @{} }
+    foreach ($switchName in @('Silent', 'AutoApply', 'RelaunchGuiIfRunning')) {
+        if ($updaterParams.ContainsKey($switchName)) { $updaterArgs += ('-' + $switchName) }
+    }
+    if (-not $updaterParams.ContainsKey('Silent') -and $updaterParams.ContainsKey('NoLaunchAfterUpdate')) {
         $updaterArgs += @('-NoLaunchAfterUpdate')
     }
 
