@@ -1,3 +1,8 @@
+# Current release (v3.0.3) artifacts and SHA256SUMS.txt are published on GitHub Releases:
+# https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/tag/v3.0.3
+# https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/download/v3.0.3/SHA256SUMS.txt
+#
+# Historical archive (<= 2.2.5):
 D576440692E19816A3FA76805B377C599B8DEFC49E6F4A047547D121C9700D9E *v2.1.0-RC/SQLBackupAndFTP-AutoRunner-v2.1.0-RC.zip
 8DDCD0E319AD31DEE9F6A688BEBE03DC9326B5E8A156C016327DEB976623328A *v2.2.0/SQLBackupAndFTP-AutoRunner-Setup-v2.2.0.exe
 17E90F2C95BACFD023EFE3576826F20C0724341677770AB3E95626273BE89E83 *v2.2.0/SQLBackupAndFTP-AutoRunner-v2.2.0-Portable.zip

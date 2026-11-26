@@ -14,11 +14,26 @@ if(-not $python){$python=Get-Command python -ErrorAction SilentlyContinue}
 if(-not $python){throw 'Python 3 não encontrado para montar o payload de produção.'}
 $module=Join-Path $RootDirectory 'modules\AutoRunner.Core.psm1'
 Import-Module $module -Force -DisableNameChecking
+$rootFull=[IO.Path]::GetFullPath($RootDirectory).TrimEnd('\')
+$volumeRoot=[IO.Path]::GetPathRoot($rootFull)
+if($volumeRoot -and (Test-AutoRunnerPathHasReparsePoint -Path $rootFull -StopAtPath $volumeRoot)){throw 'A árvore de origem ou um ancestral contém junction ou link simbólico.'}
+if(Test-AutoRunnerTreeHasReparsePoint -Path $RootDirectory){throw 'A árvore de origem contém junction ou link simbólico.'}
 if($RunQA){
     & (Get-AutoRunnerWindowsPowerShellPath) -NoProfile -ExecutionPolicy Bypass -File (Join-Path $RootDirectory 'scripts\Invoke-QA.ps1') -Integration
     if($LASTEXITCODE -ne 0){throw 'QA nativo falhou; MSI não será gerado.'}
 }
-$version=Get-AutoRunnerVersion
+$versionPath=Join-Path $RootDirectory 'VERSION'
+if(-not(Test-Path -LiteralPath $versionPath -PathType Leaf)){throw "Arquivo VERSION ausente em $RootDirectory"}
+$version=(Get-Content -LiteralPath $versionPath -Raw -Encoding UTF8).Trim()
+if($version -notmatch '^\d+\.\d+\.\d+$'){throw "VERSION inválida: $version"}
+$channelPath=Join-Path $RootDirectory 'RELEASE_CHANNEL'
+$rawChannel=if(Test-Path -LiteralPath $channelPath -PathType Leaf){(Get-Content -LiteralPath $channelPath -Raw -Encoding UTF8).Trim()}else{'Stable'}
+$channelMap=@{'stable'='Stable';'rc'='RC';'beta'='Beta';'alpha'='Alpha'}
+$channelKey=$rawChannel.ToLowerInvariant()
+if(-not $channelMap.ContainsKey($channelKey)){throw "RELEASE_CHANNEL inválido: $rawChannel"}
+$channel=$channelMap[$channelKey]
+$label=if($channel -eq 'Stable'){$version}else{"$version-$channel"}
+$displayVersion=if($channel -eq 'Stable'){$version}else{"$version $channel"}
 function New-VersionGuid([string]$Value){
     $sha=[Security.Cryptography.SHA256]::Create()
     try{$bytes=$sha.ComputeHash([Text.Encoding]::UTF8.GetBytes('Alpha Software|SQLBackupAndFTP AutoRunner|'+$Value))[0..15]}
@@ -28,7 +43,7 @@ function New-VersionGuid([string]$Value){
     return '{'+([Guid]::new([byte[]]$bytes)).ToString().ToUpperInvariant()+'}'
 }
 function Escape-Xml([string]$Value){return [Security.SecurityElement]::Escape($Value)}
-$productCode=New-VersionGuid -Value $version
+$productCode=New-VersionGuid -Value $label
 $upgradeCode='{2F689305-39C8-4D21-9AA0-E0BE43D3FA4B}'
 New-Item -ItemType Directory -Path $OutputDirectory -Force|Out-Null
 $stage=Join-Path $env:TEMP ('SQLBackupAndFTPAuto-MSI-'+[Guid]::NewGuid().ToString('N'))
@@ -41,10 +56,10 @@ try{
     if($LASTEXITCODE -ne 0){throw 'Falha ao compilar os executáveis nativos.'}
     & $python.Source (Join-Path $RootDirectory 'build\Build-Release.py') --root $RootDirectory --output $release | Out-Null
     if($LASTEXITCODE -ne 0){throw 'Falha ao montar o payload de produção.'}
-    $portable=Join-Path $release ("SQLBackupAndFTP-AutoRunner-v$version-Portable.zip")
+    $portable=Join-Path $release ("SQLBackupAndFTP-AutoRunner-v$label-Portable.zip")
     if(-not(Test-Path -LiteralPath $portable)){throw "ZIP portátil ausente: $portable"}
     Expand-Archive -LiteralPath $portable -DestinationPath $stage -Force
-    $expanded=Join-Path $stage ("SQLBackupAndFTP-AutoRunner-v$version")
+    $expanded=Join-Path $stage ("SQLBackupAndFTP-AutoRunner-v$label")
     Copy-AutoRunnerTreeSafe -Source $expanded -Destination $sourceRoot
     Copy-Item -LiteralPath (Join-Path $RootDirectory 'scripts\Msi-Cleanup.ps1') -Destination (Join-Path $sourceRoot 'scripts\Msi-Cleanup.ps1') -Force
     Copy-Item -LiteralPath (Join-Path $RootDirectory 'native\SQLBackupAndFTP-AutoRunner-MsiBridge.exe') -Destination (Join-Path $sourceRoot 'SQLBackupAndFTP-AutoRunner-MsiBridge.exe') -Force
@@ -58,6 +73,25 @@ try{
     $checksumValidation=Test-AutoRunnerPackageChecksums -RootPath $sourceRoot
     if(-not $checksumValidation.IsValid){throw ('Payload MSI inválido após regenerar checksums: '+($checksumValidation.Issues -join '; '))}
 
+    $closeProcessesScript=@'
+$ErrorActionPreference='SilentlyContinue'
+$needle='Alpha Software\SQLBackupAndFTP AutoRunner'
+for($round=0;$round -lt 4;$round++){
+    $rows=@(Get-CimInstance -ClassName Win32_Process)
+    if($rows.Count -eq 0){$rows=@(Get-WmiObject -Class Win32_Process)}
+    $targets=@($rows|Where-Object{
+        $id=[int]$_.ProcessId
+        $id -gt 0 -and $id -ne $PID -and (
+            ([string]$_.ExecutablePath).IndexOf($needle,[StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+            ([string]$_.CommandLine).IndexOf($needle,[StringComparison]::OrdinalIgnoreCase) -ge 0
+        )
+    })
+    if($targets.Count -eq 0){break}
+    foreach($p in $targets){try{Stop-Process -Id ([int]$p.ProcessId) -Force -ErrorAction SilentlyContinue}catch{}}
+    Start-Sleep -Milliseconds 400
+}
+'@
+    $encodedCloseProcesses=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($closeProcessesScript))
     $source=Escape-Xml $sourceRoot
     $launcher=Escape-Xml (Join-Path $sourceRoot 'SQLBackupAndFTP-AutoRunner.exe')
     $bridge=Escape-Xml (Join-Path $sourceRoot 'SQLBackupAndFTP-AutoRunner-MsiBridge.exe')
@@ -65,8 +99,8 @@ try{
     $xml=@"
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="SQLBackupAndFTP AutoRunner" Manufacturer="Alpha Software" Version="$version" ProductCode="$productCode" UpgradeCode="$upgradeCode" Scope="perMachine" InstallerVersion="500" Compressed="yes">
-    <SummaryInformation Description="Instala o SQLBackupAndFTP AutoRunner $version." />
-    <MajorUpgrade DowngradeErrorMessage="Já existe uma versão mais recente instalada." />
+    <SummaryInformation Description="Instala o SQLBackupAndFTP AutoRunner $displayVersion." />
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes" DowngradeErrorMessage="Já existe uma versão mais recente instalada." />
     <MediaTemplate EmbedCab="yes" />
     <Property Id="ARPPRODUCTICON" Value="AutoRunnerIcon" />
     <Property Id="CREATEDESKTOPSHORTCUT" Value="0" Secure="yes" />
@@ -79,6 +113,7 @@ try{
         <Directory Id="INSTALLFOLDER" Name="SQLBackupAndFTP AutoRunner" />
       </Directory>
     </StandardDirectory>
+    <StandardDirectory Id="System64Folder" />
     <StandardDirectory Id="ProgramMenuFolder">
       <Directory Id="AlphaProgramsFolder" Name="Alpha Software" />
     </StandardDirectory>
@@ -117,22 +152,54 @@ try{
       </DirectoryRef>
     </Fragment>
 
+    <CustomAction Id="CloseRunningProcesses" Directory="System64Folder" ExeCommand="WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand $encodedCloseProcesses" Execute="deferred" Impersonate="no" Return="ignore" />
     <CustomAction Id="CleanupAutomation" FileRef="MsiBridgeFile" ExeCommand="PRESERVEDATA=[PRESERVEDATA]" Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="ProtectApplicationAcl" FileRef="MsiBridgeFile" ExeCommand="ACTION=PROTECTACL" Execute="deferred" Impersonate="no" Return="check" />
     <CustomAction Id="LaunchApplication" FileRef="LauncherFile" ExeCommand="" Execute="immediate" Impersonate="yes" Return="asyncNoWait" />
     <InstallExecuteSequence>
+      <Custom Action="CloseRunningProcesses" Before="RemoveExistingProducts" Condition="WIX_UPGRADE_DETECTED OR REINSTALL OR Installed" />
       <Custom Action="CleanupAutomation" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="ProtectApplicationAcl" After="InstallFiles" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
       <Custom Action="LaunchApplication" After="InstallFinalize" Condition="LAUNCHAFTERINSTALL=1 AND NOT Installed AND UILevel &gt;= 4" />
     </InstallExecuteSequence>
   </Package>
 </Wix>
 "@
     [IO.File]::WriteAllText($wxs,$xml,(New-Object Text.UTF8Encoding($false)))
-    $msi=Join-Path $OutputDirectory ("SQLBackupAndFTP-AutoRunner-v$version-x64.msi")
-    & $wix.Source build $wxs -o $msi
+    $msi=Join-Path $OutputDirectory ("SQLBackupAndFTP-AutoRunner-v$label-x64.msi")
+    & $wix.Source build -arch x64 $wxs -o $msi
     if($LASTEXITCODE -ne 0){throw "WiX retornou código $LASTEXITCODE"}
     if(-not(Test-Path -LiteralPath $msi -PathType Leaf)){throw 'WiX não produziu o MSI esperado.'}
     $hash=(Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash
-    [IO.File]::WriteAllText(($msi+'.sha256.txt'),("$hash *$([IO.Path]::GetFileName($msi))`r`n"),(New-Object Text.UTF8Encoding($false)))
+    $msiName=[IO.Path]::GetFileName($msi)
+    $msiHashFile=$msiName+'.sha256.txt'
+    [IO.File]::WriteAllText(($msi+'.sha256.txt'),("$hash *$msiName`r`n"),(New-Object Text.UTF8Encoding($false)))
+    $msiSize=(Get-Item -LiteralPath $msi).Length
+    $manifestPath=Join-Path $OutputDirectory 'RELEASE-MANIFEST.json'
+    $sumsPath=Join-Path $OutputDirectory 'SHA256SUMS.txt'
+    if(Test-Path -LiteralPath $manifestPath -PathType Leaf){
+        $manifest=Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8|ConvertFrom-Json
+        $manifestEntries=[ordered]@{}
+        if($null -eq $manifest.files){$manifest|Add-Member -NotePropertyName 'files' -NotePropertyValue ([pscustomobject]@{}) -Force}
+        foreach($prop in $manifest.files.PSObject.Properties){$manifestEntries[$prop.Name]=$prop.Value}
+        $manifestEntries[$msiName]=[pscustomobject]@{kind='msi';sha256=$hash;size=$msiSize;hashFile=$msiHashFile}
+        $sortedFiles=[ordered]@{}
+        foreach($key in @($manifestEntries.Keys|Sort-Object {$_.ToLowerInvariant()})){$sortedFiles[$key]=$manifestEntries[$key]}
+        $manifest.files=[pscustomobject]$sortedFiles
+        [IO.File]::WriteAllText($manifestPath,(($manifest|ConvertTo-Json -Depth 10)+"`n"),(New-Object Text.UTF8Encoding($false)))
+        $sumLines=@($sortedFiles.Keys|ForEach-Object{"$($sortedFiles[$_].sha256) *$_"})
+        [IO.File]::WriteAllText($sumsPath,(($sumLines -join "`r`n")+"`r`n"),(New-Object Text.UTF8Encoding($false)))
+    }else{
+        $sumMap=@{}
+        if(Test-Path -LiteralPath $sumsPath -PathType Leaf){
+            foreach($line in @(Get-Content -LiteralPath $sumsPath -Encoding UTF8)){
+                if($line -match '^([A-Fa-f0-9]{64})\s+\*?(.+)$'){$sumMap[$matches[2].Trim()]=$matches[1].ToUpperInvariant()}
+            }
+        }
+        $sumMap[$msiName]=$hash
+        $sumLines=@($sumMap.Keys|Sort-Object {$_.ToLowerInvariant()}|ForEach-Object{"$($sumMap[$_]) *$_"})
+        [IO.File]::WriteAllText($sumsPath,(($sumLines -join "`r`n")+"`r`n"),(New-Object Text.UTF8Encoding($false)))
+    }
     return $msi
 }
 finally{Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue}
