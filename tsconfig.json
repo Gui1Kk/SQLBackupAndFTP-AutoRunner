@@ -4,8 +4,8 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "allowImportingTsExtensions": true,
+    "strict": false,
     "noEmit": true,
-    "noCheck": true,
     "skipLibCheck": true
   },
   "include": [
