@@ -224,8 +224,25 @@ function Get-RemoteAgentStatus {
     try{$task=Get-ScheduledTask -TaskName 'SQLBackupAndFTP AutoRunner Remote Agent' -TaskPath '\Alpha Software\' -ErrorAction Stop}catch{}
     $agentId=[string](Get-AutoRunnerPropertyValue -InputObject $cfg -Name 'agentId')
     $baseUrl=[string](Get-AutoRunnerPropertyValue -InputObject $cfg -Name 'baseUrl')
+    $isEnrolled=(-not [string]::IsNullOrWhiteSpace($agentId) -and $baseUrl -ceq (Get-AutoRunnerControlPlaneUrl))
+    $identityMissing=$false
+    if($isEnrolled -and (Test-AutoRunnerAdministrator)){
+        $regId='HKLM:\SOFTWARE\Alpha Software\SQLBackupAndFTP AutoRunner\RemoteAgent'
+        $hasSecret=$false
+        try{
+            if(Test-Path -LiteralPath $regId){
+                $rp=Get-ItemProperty -LiteralPath $regId -ErrorAction Stop
+                $hasSecret=(-not [string]::IsNullOrWhiteSpace([string](Get-AutoRunnerPropertyValue -InputObject $rp -Name 'SecretProtected' -Default '')))
+            }
+        }catch{}
+        if(-not $hasSecret){
+            $identityMissing=$true
+            $isEnrolled=$false
+        }
+    }
     return [pscustomobject]@{
-        IsEnrolled=(-not [string]::IsNullOrWhiteSpace($agentId) -and $baseUrl -ceq (Get-AutoRunnerControlPlaneUrl))
+        IsEnrolled=$isEnrolled
+        IdentityMissing=$identityMissing
         HasTask=($null -ne $task)
         NeedsRepair=($null -eq $task -or $task.State -ne 'Running')
         AgentId=$agentId
@@ -1332,8 +1349,8 @@ public static class NativeUi {
             $lines.Add('Ação: use “Localizar SQLBackupAndFTP”. A busca usa Registro, serviço, processos, App Paths, atalhos e, por último, uma busca limitada em discos locais.')
         }
         $remote=Get-RemoteAgentStatus
-        $lines.Add('Central: ' + $(if($remote.IsEnrolled){('matriculada em '+$remote.BaseUrl+' | tarefa '+$remote.TaskState)}else{'não conectada'}))
-        if($remote.IsEnrolled){
+        $lines.Add('Central: ' + $(if($remote.IsEnrolled){('matriculada em '+$remote.BaseUrl+' | tarefa '+$remote.TaskState)}elseif($remote.IdentityMissing){'identidade HKLM ausente — reconecte à Central com novo token'}else{'não conectada'}))
+        if($remote.IsEnrolled -or $remote.IdentityMissing){
             $lines.Add('Organização: '+$(if($remote.OrganizationName){$remote.OrganizationName}else{'aguardando sincronização'}))
             $lines.Add('Cliente: '+$(if($remote.ClientName){$remote.ClientName}else{'aguardando sincronização'}))
         }
@@ -2250,6 +2267,47 @@ public static class NativeUi {
         $startupStatusTimer.Stop()
         try{
             Refresh-StatusUi
+            if((Test-AutoRunnerAdministrator) -and $InitialAction -eq 'Menu'){
+                $remoteInit=Get-RemoteAgentStatus
+                $agentScriptInit=Get-RemoteAgentScriptPath
+                if($remoteInit.IsEnrolled -and $remoteInit.NeedsRepair -and $agentScriptInit){
+                    $psExeInit=Get-AutoRunnerWindowsPowerShellPath
+                    $argInit=Join-AutoRunnerProcessArguments -Arguments @('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',$agentScriptInit,'-InstallTask')
+                    $repairRunspace=[RunspaceFactory]::CreateRunspace()
+                    $repairRunspace.Open()
+                    $repairPs=[PowerShell]::Create()
+                    $repairPs.Runspace=$repairRunspace
+                    [void]$repairPs.AddScript({
+                        param($ExePath,$ArgLine)
+                        $p=Start-Process -FilePath $ExePath -ArgumentList $ArgLine -WindowStyle Hidden -Wait -PassThru
+                        return [int]$p.ExitCode
+                    }).AddParameter('ExePath',$psExeInit).AddParameter('ArgLine',$argInit)
+                    $repairAsync=$repairPs.BeginInvoke()
+                    $repairTimer=New-Object Windows.Forms.Timer
+                    $repairTimer.Interval=300
+                    $script:StartupRepairState=[pscustomobject]@{ Timer=$repairTimer; Ps=$repairPs; Runspace=$repairRunspace; Async=$repairAsync; Process=$null }
+                    [void]$script:ActiveAsyncTimers.Add($script:StartupRepairState)
+                    $repairTimer.Add_Tick({
+                        $st=$script:StartupRepairState
+                        if(-not $st -or -not $st.Async.IsCompleted){return}
+                        $st.Timer.Stop()
+                        try{
+                            $code=$st.Ps.EndInvoke($st.Async) | Select-Object -First 1
+                            Write-ManagerLog ("Reparo automático do Remote Agent concluído com código $code.") 'INFO'
+                        }catch{
+                            Write-ManagerLog ('Falha no reparo automático do Remote Agent: '+$_.Exception.Message) 'WARN'
+                        }finally{
+                            [void]$script:ActiveAsyncTimers.Remove($st)
+                            $script:StartupRepairState=$null
+                            try{$st.Timer.Dispose()}catch{}
+                            try{$st.Ps.Dispose()}catch{}
+                            try{$st.Runspace.Dispose()}catch{}
+                            if(-not $form.IsDisposed){try{Refresh-StatusUi}catch{}}
+                        }
+                    })
+                    $repairTimer.Start()
+                }
+            }
             Start-AutoRunnerUpdateCheck $false
             $backgroundUpdateTimer.Start()
             if($InitialAction -eq 'Help'){

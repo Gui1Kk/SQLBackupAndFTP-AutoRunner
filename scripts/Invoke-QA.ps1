@@ -129,6 +129,26 @@ try {
         ($test.Issues -join '; ')
     }
 
+    Invoke-TestCase 'Manifesto de produção aceita ausência de Invoke-QA.ps1' {
+        $dir=Join-Path $work 'manifest-prod';New-Item -ItemType Directory -Path $dir -Force|Out-Null
+        $prodRel=@(
+            'modules\AutoRunner.Core.psm1',
+            'scripts\Run-SQLBackupAndFTPJob.ps1',
+            'scripts\Manager.ps1',
+            'scripts\Install-SQLBackupAndFTP-Auto.ps1',
+            'scripts\Uninstall-SQLBackupAndFTP-Auto.ps1',
+            'scripts\Export-Diagnostics.ps1'
+        )
+        foreach($rel in $prodRel){
+            $p=Join-Path $dir $rel;New-Item -ItemType Directory -Path (Split-Path -Parent $p) -Force|Out-Null
+            Set-Content -LiteralPath $p -Value '# prod' -Encoding UTF8
+        }
+        [void](New-AutoRunnerManifest -RootPath $dir -RelativePaths $prodRel -OutputPath (Join-Path $dir 'manifest.json'))
+        $test=Test-AutoRunnerManifest -RootPath $dir -ManifestPath (Join-Path $dir 'manifest.json')
+        Assert-QA $test.IsValid ('Manifesto de produção rejeitado: '+($test.Issues -join '; '))
+        'Todos os 6 arquivos críticos de produção validados sem scripts/Invoke-QA.ps1.'
+    }
+
     Invoke-TestCase 'Nomes de artefato evitam colisão simples' {
         $a=Get-AutoRunnerJobArtifactName -JobName 'Backup: Matriz'
         $b=Get-AutoRunnerJobArtifactName -JobName 'Backup? Matriz'

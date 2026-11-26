@@ -835,6 +835,10 @@ function Stop-RemoteAgentProcesses {
 function Install-RemoteAgentTask {
     [CmdletBinding()] param()
     Import-RemoteAgentCore
+    $identity = Get-RemoteAgentIdentity
+    if ($null -eq $identity -or $identity.BaseUrl -cne (Get-AutoRunnerControlPlaneUrl)) {
+        Stop-AgentEnrollment 20
+    }
     Ensure-AutoRunnerTaskFolder -TaskPath $script:AgentTaskPath
     Stop-RemoteAgentProcesses -WaitSeconds 5
     $scriptPath = Join-Path $PSScriptRoot 'AutoRunner.RemoteAgent.ps1'
@@ -846,6 +850,22 @@ function Install-RemoteAgentTask {
     $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
     Register-ScheduledTask -TaskName $script:AgentTaskName -TaskPath $script:AgentTaskPath -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
     Start-ScheduledTask -TaskName $script:AgentTaskName -TaskPath $script:AgentTaskPath -ErrorAction Stop
+    $deadline = [DateTime]::UtcNow.AddMilliseconds(2500)
+    $started = $false
+    while ([DateTime]::UtcNow -lt $deadline) {
+        Start-Sleep -Milliseconds 250
+        $taskNow = Get-ScheduledTask -TaskName $script:AgentTaskName -TaskPath $script:AgentTaskPath -ErrorAction SilentlyContinue
+        if ($taskNow -and [string]$taskNow.State -eq 'Running') {
+            $started = $true
+            break
+        }
+    }
+    if (-not $started) {
+        $info = Get-ScheduledTaskInfo -TaskName $script:AgentTaskName -TaskPath $script:AgentTaskPath -ErrorAction SilentlyContinue
+        $lastRes = if ($info) { [string]$info.LastTaskResult } else { '?' }
+        Write-RemoteAgentLog ("Tarefa do Remote Agent não permaneceu em execução após Start-ScheduledTask (LastTaskResult=$lastRes).") 'ERROR'
+        throw "Tarefa do Remote Agent não permaneceu em execução após inicialização (código $lastRes)."
+    }
 }
 
 function Uninstall-RemoteAgentTask {
@@ -2335,8 +2355,14 @@ function Start-RemoteAgentLoop {
     }
 
     $identity = Get-RemoteAgentIdentity
-    if (-not $identity) { throw 'Agente ainda não matriculado. Execute -Enroll primeiro.' }
-    if ($identity.BaseUrl -cne (Get-AutoRunnerControlPlaneUrl)) { throw 'Faça uma nova matrícula na Central oficial antes de iniciar o agente.' }
+    if (-not $identity) {
+        Write-RemoteAgentLog 'Remote Agent encerrado: identidade HKLM (RemoteAgent) ausente ou ilegível. Execute nova matrícula pela Central.' 'ERROR'
+        throw 'Agente ainda não matriculado. Execute -Enroll primeiro.'
+    }
+    if ($identity.BaseUrl -cne (Get-AutoRunnerControlPlaneUrl)) {
+        Write-RemoteAgentLog ("Remote Agent encerrado: BaseUrl da identidade ($($identity.BaseUrl)) diverge da Central oficial.") 'ERROR'
+        throw 'Faça uma nova matrícula na Central oficial antes de iniciar o agente.'
+    }
     $uri = [uri](Get-RemoteAgentWebSocketUrl)
     $backoff = 2
     $running = @{}

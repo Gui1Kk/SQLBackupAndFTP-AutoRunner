@@ -188,7 +188,7 @@ function Set-AutoRunnerUserSettings {
         [AllowNull()][string]$SkippedUpdateTag
     )
     if (-not (Test-AutoRunnerIsWindows)) { return }
-    New-Item -Path $script:UserRegistryPath -Force | Out-Null
+    if (-not (Test-Path -LiteralPath $script:UserRegistryPath)) { New-Item -Path $script:UserRegistryPath -Force | Out-Null }
     $values = [ordered]@{}
     foreach ($entry in @{
         PreferredSqlBackupPath=$PreferredSqlBackupPath
@@ -1183,8 +1183,7 @@ function Test-AutoRunnerManifest {
         'scripts/Manager.ps1',
         'scripts/Install-SQLBackupAndFTP-Auto.ps1',
         'scripts/Uninstall-SQLBackupAndFTP-Auto.ps1',
-        'scripts/Export-Diagnostics.ps1',
-        'scripts/Invoke-QA.ps1'
+        'scripts/Export-Diagnostics.ps1'
     )
     $required = if($PSBoundParameters.ContainsKey('RequiredPaths')){@($RequiredPaths)}else{@($defaultRequired)}
     if (Test-AutoRunnerPathHasReparsePoint -Path $ManifestPath -StopAtPath $RootPath) {
@@ -2838,7 +2837,7 @@ function Register-AutoRunnerUninstallEntry {
     $applicationDir=Get-AutoRunnerApplicationInstallDir
     if($applicationDir){ return }
     $key = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SQLBackupAndFTPAuto'
-    New-Item -Path $key -Force | Out-Null
+    if (-not (Test-Path -LiteralPath $key)) { New-Item -Path $key -Force | Out-Null }
     $ps = Get-AutoRunnerWindowsPowerShellPath
     $manager = Join-Path $SupportDir 'scripts\Manager.ps1'
     $uninstall = (ConvertTo-AutoRunnerProcessArgument -Value $ps) + ' ' + (Join-AutoRunnerProcessArguments -Arguments @('-NoProfile','-ExecutionPolicy','Bypass','-File',$manager,'-Action','Uninstall','-SupportDir',$SupportDir))

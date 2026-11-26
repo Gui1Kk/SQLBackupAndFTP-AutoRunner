@@ -54,8 +54,10 @@ if($mode -in @('Enroll','EnrollFile','Install')){
         exit $failureCode
     }
     try { Install-RemoteAgentTask } catch {
-        Write-Warning (Get-AutoRunnerEnrollmentErrorMessage 25)
-        exit 25
+        $taskCode=$_.Exception.Data['AutoRunnerEnrollmentCode']
+        if(!$taskCode){$taskCode=25}
+        Write-Warning (Get-AutoRunnerEnrollmentErrorMessage $taskCode)
+        exit $taskCode
     }
     if($mode -eq 'Install'){Write-Host 'Tarefa do Remote Agent instalada.'}
     else{$identity|Select-Object AgentId,MachineId,BaseUrl,WsUrl}

@@ -198,6 +198,7 @@ function Move-ApplicationDirectoryForUpgrade([string]$Path){
     $inspection=Get-AutoRunnerTreeInspection -Path $safe
     if(-not $inspection.InspectionSucceeded){throw ('Atualização recusada porque a instalação anterior não pôde ser inspecionada: '+($inspection.Errors -join '; '))}
     if($inspection.HasReparsePoint){throw ('Atualização recusada: a instalação anterior contém junction ou link simbólico: '+($inspection.ReparsePoints -join '; '))}
+    try{Stop-ScheduledTask -TaskName 'SQLBackupAndFTP AutoRunner Remote Agent' -TaskPath '\Alpha Software\' -ErrorAction SilentlyContinue}catch{}
     Stop-ApplicationProcessesUnderPath -Path $safe
     $backup=Get-ApplicationTransactionPath -Destination $safe -Kind rollback
     Move-ApplicationDirectoryAtomic -Source $safe -Destination $backup -Description 'Renomeação da instalação anterior para rollback'
@@ -355,12 +356,12 @@ function New-Shortcut([string]$Path,[string]$Target,[string]$WorkingDirectory,[s
     }
 }
 function Write-ApplicationRegistry([string]$Destination,[bool]$HasDesktopShortcut){
-    New-Item -Path $machineKey -Force|Out-Null
+    if(-not(Test-Path -LiteralPath $machineKey)){New-Item -Path $machineKey -Force|Out-Null}
     foreach($entry in ([ordered]@{ApplicationInstallDir=$Destination;ApplicationVersion=$version;SetupPath=(Join-Path $Destination 'SQLBackupAndFTP-AutoRunner-Setup.exe');InstallTechnology='EXE';MsiProductCode='';InstalledAtUtc=[DateTime]::UtcNow.ToString('o')}).GetEnumerator()){
         New-ItemProperty -Path $machineKey -Name $entry.Key -Value $entry.Value -PropertyType String -Force|Out-Null
     }
     New-ItemProperty -Path $machineKey -Name DesktopShortcut -Value $(if($HasDesktopShortcut){1}else{0}) -PropertyType DWord -Force|Out-Null
-    New-Item -Path $uninstallKey -Force|Out-Null
+    if(-not(Test-Path -LiteralPath $uninstallKey)){New-Item -Path $uninstallKey -Force|Out-Null}
     $setup=Join-Path $Destination 'SQLBackupAndFTP-AutoRunner-Setup.exe'
     $uninstall='"'+$setup+'" /uninstall'
     $repair='"'+$setup+'" /repair'
@@ -491,15 +492,29 @@ function Install-Application([string]$Destination,[bool]$CreateDesktop,[bool]$La
                 if($repairProc.ExitCode -ne 0){Write-Warning "Reparo automático do SupportDir retornou código $($repairProc.ExitCode)."}
             }
         }
-        if($isAutoUpdate){
-            try{
-                $agentTask=Get-ScheduledTask -TaskName 'SQLBackupAndFTP AutoRunner Remote Agent' -TaskPath '\Alpha Software\' -ErrorAction SilentlyContinue
-                if($agentTask){
-                    try{Stop-ScheduledTask -TaskName 'SQLBackupAndFTP AutoRunner Remote Agent' -TaskPath '\Alpha Software\' -ErrorAction SilentlyContinue}catch{}
-                    Start-Sleep -Milliseconds 300
-                    Start-ScheduledTask -TaskName 'SQLBackupAndFTP AutoRunner Remote Agent' -TaskPath '\Alpha Software\' -ErrorAction SilentlyContinue
+        try{
+            $remoteAgentRegPath='HKLM:\SOFTWARE\Alpha Software\SQLBackupAndFTP AutoRunner\RemoteAgent'
+            $hasRemoteIdentity=$false
+            if(Test-Path -LiteralPath $remoteAgentRegPath){
+                $remoteProps=Get-ItemProperty -LiteralPath $remoteAgentRegPath -ErrorAction SilentlyContinue
+                $hasRemoteIdentity=($null -ne $remoteProps -and -not [string]::IsNullOrWhiteSpace([string](Get-AutoRunnerPropertyValue -InputObject $remoteProps -Name 'SecretProtected' -Default '')))
+            }
+            $agentTask=Get-ScheduledTask -TaskName 'SQLBackupAndFTP AutoRunner Remote Agent' -TaskPath '\Alpha Software\' -ErrorAction SilentlyContinue
+            if($hasRemoteIdentity){
+                $remoteAgentScript=Join-Path $Destination 'agent\remote-control\AutoRunner.RemoteAgent.ps1'
+                if(Test-Path -LiteralPath $remoteAgentScript -PathType Leaf){
+                    $agentInstallArgs=@('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',$remoteAgentScript,'-InstallTask')
+                    $agentProc=Start-Process -FilePath (Get-AutoRunnerWindowsPowerShellPath) -ArgumentList (Join-AutoRunnerProcessArguments -Arguments $agentInstallArgs) -WorkingDirectory (Split-Path -Parent $remoteAgentScript) -WindowStyle Hidden -Wait -PassThru
+                    try{$agentProc.Refresh()}catch{}
+                    if($agentProc.ExitCode -ne 0){Write-Warning "Reparo automático da tarefa do Remote Agent retornou código $($agentProc.ExitCode)."}
                 }
-            }catch{}
+            }elseif($agentTask){
+                try{Stop-ScheduledTask -TaskName 'SQLBackupAndFTP AutoRunner Remote Agent' -TaskPath '\Alpha Software\' -ErrorAction SilentlyContinue}catch{}
+                Start-Sleep -Milliseconds 300
+                Start-ScheduledTask -TaskName 'SQLBackupAndFTP AutoRunner Remote Agent' -TaskPath '\Alpha Software\' -ErrorAction SilentlyContinue
+            }
+        }catch{Write-Warning ('Falha ao restaurar a tarefa do Remote Agent: '+$_.Exception.Message)}
+        if($isAutoUpdate){
             try{
                 $updState=Get-AutoRunnerAutoUpdateState -SupportDir $supportDir
                 $updState.LastAppliedVersion=('v'+$version)
