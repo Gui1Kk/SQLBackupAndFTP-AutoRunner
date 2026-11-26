@@ -7,8 +7,8 @@ import { log } from '../../shared/src/logger.ts';
 import {
   acceptAgentSocket,
   authenticateAgentUpgrade,
+  ensureCommandDispatcher,
   markStaleAgentsOffline,
-  startCommandDispatcher,
 } from './agent-gateway.ts';
 import { acceptUiSocket, authenticateUiUpgrade, closeUiGateway } from './ui-gateway.ts';
 import { startWebhookWorkers } from '../../ms-b-query-events/src/webhooks.ts';
@@ -199,6 +199,16 @@ server.on('upgrade', async (req, socket, head) => {
     ws.on('pong', () => {
       ws.isAlive = true;
     });
+    if (config.socketMaxLifetimeSeconds > 0) {
+      const lifetime = setTimeout(() => {
+        try {
+          ws.close(1012, 'max-lifetime');
+        } catch {}
+      }, config.socketMaxLifetimeSeconds * 1000);
+      lifetime.unref?.();
+      ws.on('close', () => clearTimeout(lifetime));
+    }
+    if (process.env.VERCEL && url.pathname === '/ws/agent') void ensureCommandDispatcher();
     if (url.pathname === '/ws/agent') {
       acceptAgentSocket(ws, req, preAuthAgent).catch(() => ws.close(1011, 'internal'));
     } else {
@@ -225,7 +235,7 @@ if(!process.env.VERCEL){
   }, 30_000);
   stale.unref?.();
 
-  const stopDispatcher = await startCommandDispatcher(abort.signal);
+  const stopDispatcher = await ensureCommandDispatcher(abort.signal);
   const stopWebhooks = startWebhookWorkers(abort.signal);
 
   server.listen(config.msCPort, config.serviceHost, () => log('info', 'ms_c_listening', { port: config.msCPort }));
