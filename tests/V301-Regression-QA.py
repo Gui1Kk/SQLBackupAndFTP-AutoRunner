@@ -18,8 +18,8 @@ add('Bootstrap aceita schema canônico',core_schema==bootstrap_schema and core_s
 add('Bootstrap rejeita somente schema futuro','if($bootstrapSchema -gt $bootstrapSupportedSchema)' in runner,'limite explícito e versionado')
 workflow_path=ROOT/'.github/workflows/qa.yml'
 workflow_text=workflow_path.read_text(encoding='utf-8') if workflow_path.exists() else ''
-add('GitHub Actions não possui gatilho automático',workflow_path.exists() and 'workflow_call:' in workflow_text and all(x not in workflow_text for x in ('push:', 'pull_request:', 'schedule:', 'workflow_dispatch:')),'somente reusable workflow sem trigger autônomo')
-add('GitHub Actions não aloca runner',workflow_path.exists() and 'if: ${{ false }}' in workflow_text,'jobs hard-disabled antes de runner allocation')
+add('GitHub Actions roda em push/PR com permissão mínima',workflow_path.exists() and all(x in workflow_text for x in ('push:', 'pull_request:', 'contents: read')) and 'if: ${{ false }}' not in workflow_text,'CI habilitado sem escrita no repositório')
+add('GitHub Actions falha no primeiro comando nativo com erro',"$LASTEXITCODE" in workflow_text and 'throw' in workflow_text,'exit code de cada suíte é verificado no PowerShell 5.1')
 add('Referência QA usa VERSION dinâmico e cobre suíte 3.x', '$ver = (Get-Content VERSION -Raw).Trim()' in workflow_text and 'v3.0.2' not in workflow_text and all(x in workflow_text for x in ('ControlPlane-Syntax-QA.py','ControlPlane-Contract-QA.py','control-plane.unit.test.mjs','V300-Regression-QA.py','V301-Regression-QA.py')),'sem versão fixa v3.0.2 e com suítes 3.x')
 
 # PowerShell #27558 regression: List<T> created by New-Object can throw on @($list).

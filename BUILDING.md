@@ -95,4 +95,4 @@ Nunca versione PFX, senha, certificado privado ou chave privada.
 
 ## Gate de publicação
 
-O projeto executa o gate de QA de forma local/manual (`.github/workflows/qa.yml` permanece desabilitado para alocação de runners). A release só pode ser promovida após aprovação completa das suítes portáteis e nativas locais, instalação limpa, upgrade de versões anteriores, reparo, desinstalação, ACL, Agendador, reinicialização, backup no destino e restauração real.
+O GitHub Actions (`.github/workflows/qa.yml`) executa o gate de QA a cada push na `main` e em cada pull request: o job `control-plane` (Ubuntu) roda `npm test` e `npm run typecheck`, e o job `windows-native` (Windows Server 2022) compila os executáveis nativos, roda todas as suítes Python, `Invoke-QA.ps1 -Integration` e valida os pacotes gerados. O CI não substitui a homologação manual: a release só pode ser promovida após aprovação completa das suítes portáteis e nativas locais, instalação limpa, upgrade de versões anteriores, reparo, desinstalação, ACL, Agendador, reinicialização, backup no destino e restauração real.
