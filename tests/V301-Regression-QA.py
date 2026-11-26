@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 from __future__ import annotations
-import json,re,sys
+import json,os,re,sys
 from pathlib import Path
+IGNORED_DIRS = {'.git','node_modules','.venv','dist','test-results','__pycache__'}
 ROOT=Path(__file__).resolve().parents[1]; R=[]
 def rd(p): return (ROOT/p).read_text(encoding='utf-8-sig')
 def add(n,p,d): R.append({'name':n,'passed':bool(p),'detail':d}); print(f"[{'PASS' if p else 'FAIL'}] {n}: {d}")
@@ -23,7 +24,12 @@ add('GitHub Actions falha no primeiro comando nativo com erro',"$LASTEXITCODE" i
 add('Referência QA usa VERSION dinâmico e cobre suíte 3.x', '$ver = (Get-Content VERSION -Raw).Trim()' in workflow_text and 'v3.0.2' not in workflow_text and all(x in workflow_text for x in ('ControlPlane-Syntax-QA.py','ControlPlane-Contract-QA.py','control-plane.unit.test.mjs','V300-Regression-QA.py','V301-Regression-QA.py')),'sem versão fixa v3.0.2 e com suítes 3.x')
 
 # PowerShell #27558 regression: List<T> created by New-Object can throw on @($list).
-ps_text='\n'.join(p.read_text(encoding='utf-8-sig') for p in ROOT.rglob('*') if p.is_file() and p.suffix.lower() in ('.ps1','.psm1'))
+ps_paths=[]
+for dp,dn,fns in os.walk(ROOT):
+    dn[:]=sorted(d for d in dn if d not in IGNORED_DIRS)
+    for fn in sorted(fns):
+        if fn.lower().endswith(('.ps1','.psm1')): ps_paths.append(Path(dp)/fn)
+ps_text='\n'.join(p.read_text(encoding='utf-8-sig') for p in sorted(ps_paths))
 legacy_lists=re.findall(r'New-Object\s+System\.Collections\.Generic\.List\s*\[',ps_text,re.I)
 add('Nenhuma List<T> problemática criada por New-Object',not legacy_lists,f'{len(legacy_lists)} ocorrência(s)')
 add('Salvar jobs usa array explícito seguro',"New-InstallRequest -Jobs $chosen.ToArray()" in manager,'ToArray no fluxo GUI')

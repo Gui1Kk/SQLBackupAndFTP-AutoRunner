@@ -1,5 +1,17 @@
 # Histórico de versões
 
+## 3.5.0 — Stable
+
+Release Stable com gestão remota de jobs do SQLBackupAndFTP pela Central Web (criar, editar, excluir e consultar logs via CLI oficial e leitura controlada sem mutação de SQLite), auto-update silencioso no boot e em intervalo aleatório de 2–6 horas pelo GitHub Releases, download dinâmico em `/download/windows`, correção de cursores PostgreSQL `timestamptz::text` no GraphQL e hardening completo de segurança, contratos e TypeScript (`PRs #20` a `#31`).
+
+## 3.0.3 — Stable
+
+Correção da matrícula no PowerShell 5.1, repetição de matrícula após falha de rede, exibição de organização/cliente em **Detalhes de ambiente** e preservação de nome/host após sincronização.
+
+## 3.0.2 — Stable
+
+Exibição contínua de **Instalar automação**, estabilização da leitura WebSocket no agente, busca/ordenação/modo escuro na Central, edição/exclusão segura no painel, renovação de segredos/API keys e documentação Scalar/webhooks.
+
 ## 3.0.1 — Stable
 
 Primeira Stable da linha 3.x após homologação da 3.0.0-RC. Mantém o Control Plane, agente outbound e política FullControl da linha 3, corrigindo aplicação/validação de ACL, binder de `List<T>` no PowerShell, descoberta SQLite, layout responsivo e simplificação da configuração local.

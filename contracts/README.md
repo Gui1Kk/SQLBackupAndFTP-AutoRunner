@@ -1,4 +1,4 @@
-# Contracts 3.0.3
+# Contracts 3.5.0
 
 - `openapi.yaml`: contrato REST público do MS-A (OpenAPI 3.1), incluindo os endpoints de sessão/RBAC, integração, download do instalador (`/download/windows`, `/api/v1/version`), entrega de webhooks HMAC e os handshakes WebSocket `/ws/ui` e `/ws/agent`.
 - `schema.graphql`: contrato GraphQL do MS-B usado pelo painel central e integrações de consulta, cobrindo queries com paginação por cursor e a subscription SSE `events`.

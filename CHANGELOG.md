@@ -1,5 +1,42 @@
 # Changelog
 
+## 3.5.0
+
+Release **Stable** com gestão remota de jobs do SQLBackupAndFTP pela Central, auto-update silencioso autônomo e hardening completo de segurança, escalabilidade e QA:
+
+### Windows / Instalador
+- Adicionado ciclo autônomo e silencioso de atualização na inicialização do aplicativo e do agendador, com intervalo aleatório de 2 a 6 horas, ETag + validação de hash pelo `SHA256SUMS.txt` e aplicação transacional sem intervenção do usuário.
+- Reforçados os executáveis nativos em C (`launcher`, `setup-base`, bridge MSI) com validação estrita de caminhos, tratamento de erro/UAC e empacotamento determinístico em `Build-Native.py` e `Build-Release.py`.
+- Melhorias de responsividade da GUI WinForms, fluxo simplificado e diagnóstico de ambiente.
+- Adicionadas funções seguras em `modules/AutoRunner.Core.psm1` para leitura read-only de `routines.db`/`context.db`, redaction de credenciais e invocação validada do `SqlBak.Job.Cli.exe` (`--export-job`, `--import-job`, `--delete-job`) sem escrita direta nos bancos do SQLBackupAndFTP.
+- Corrigida conversão de máscara ACE em `Get-AutoRunnerUnsafeAclEntries` (`modules/AutoRunner.Core.psm1`) para evitar `OverflowException` em ACEs genéricas (`0x80000000`/`0xA0000000`) de `Program Files`, e ajustado o build CRT-free em C (`g_probe` estático contra `__chkstk` e `/O1` preservando literais UTF-16LE).
+
+### Remote Agent
+- Novas capacidades anunciadas no handshake e suportadas pelo agente: `jobConfigRead`, `jobCreate`, `jobUpdate`, `jobDelete` e `jobLogs`, todas executadas com caminho validado (`Test-AutoRunnerExecutionPathSecurity`), guarda de concorrência, cache durável (`PendingDelivery`) e preservação/redaction de segredos.
+- Auto-update autônomo no boot e a cada 2–6 horas via `RNGCryptoServiceProvider` com fallback de redirect `releases/latest` e disparo desacoplado por tarefa transitória `SYSTEM` quando ocioso.
+- Correção do acionamento de `Update-AutoRunner.ps1` removendo flag inexistente (`-AutoApply`).
+
+### Control Plane (REST, GraphQL, Webhooks, Realtime e Banco)
+- **REST (`ms-a`)**: novos endpoints e contratos estritos para ler, criar, editar, excluir jobs e consultar logs remotos por máquina/job, com autenticação e `resolveOrganizationScope` obrigatórios antes de qualquer acesso ao banco e payloads de comando selados por AES-GCM.
+- **Download dinâmico**: `/download/windows` redireciona (`302`) dinamicamente para o Setup mais recente no GitHub Releases com cache e ETag; `/api/v1/version` publica `latestInstallerVersion`.
+- **GraphQL (`ms-b`)**: hardening de profundidade/campos/body/rate limit, teste de orçamento contra explosão de fragmentos, e hotfix em `services/shared/src/pagination.ts` + `resolvers.ts` para aceitar o formato `timestamptz::text` do PostgreSQL em cursores keyset (`CURSOR_INVALID`).
+- **Webhooks & Realtime (`ms-b` / `ms-c`)**: criptografia de segredos `v2.` com HKDF + AES-GCM AAD mantendo leitura legada `v1.`, DNS pinning compatível com `{ all: true }` no Node 24, proteção SSRF IPv4/IPv6/NAT64, `perMessageDeflate: false` e rate limit no gateway WS.
+- **Banco**: adicionada migration `003` (índices/hardening operacional e suporte às novas capacidades/auditoria).
+
+### Central Web
+- Novo módulo de gestão remota de jobs no painel (`apps/central-web`): criação, edição e exclusão de jobs no padrão de configuração do SQLBackupAndFTP e visualização separada de logs nativos por job.
+- Link de download sempre apontando para `/download/windows` (última release automática).
+- Hardening de CSP (`connect-src` restrito a `'self'` e `wss://alpha-autorunner.vercel.app`), headers de segurança na Vercel, acessibilidade e feedback de erros.
+
+### Infraestrutura & Deploy
+- Endurecimento da stack Docker/Caddy (`read_only`, `cap_drop: ALL`, `no-new-privileges`, limites de corpo no edge) e scripts operacionais Windows (`New-ControlPlaneEnv.ps1`, backup/restore).
+- Atualização de `APPROVED_AGENT_VERSION`, tags de imagem (`3.5.0`), contrato `openapi.yaml` e `User-Agent` do entregador de webhooks para `3.5.0`.
+
+### QA & CI
+- `npm run typecheck` (`tsc -p tsconfig.json`) zerado (0 erros) e tornado bloqueante na pipeline e nos testes unitários.
+- Nova suíte unitária Node (`tests/control-plane.unit.test.mjs`) cobrindo SSRF, criptografia v1/v2, cursores ISO e `timestamptz::text`, orçamento GraphQL, permissões de API key, resolver de download dinâmico e validação de spec de jobs.
+- Suíte `V225-Regression-QA.py` alinhada ao carregamento em memória do logotipo e cobertura atualizada em `ControlPlane-Contract-QA.py`.
+
 ## 3.0.3
 
 - Corrige a matrícula no Windows PowerShell 5.1 e exibe o motivo quando a conexão não pode ser concluída.

@@ -2,25 +2,25 @@
 
 Os arquivos executáveis, instaladores e pacotes compactados oficiais são publicados na área [Releases](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases) do GitHub. Esta pasta documenta onde obter a versão recomendada e mantém apenas o arquivo histórico das compilações `2.1.0-RC` a `2.2.5`.
 
-## Versão recomendada: 3.0.3 (Stable)
+## Versão recomendada: 3.5.0 (Stable)
 
-Baixe a versão atual em [Release v3.0.3](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/tag/v3.0.3) (ou sempre a mais recente em [Releases / latest](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/latest)):
+Baixe a versão atual em [Release v3.5.0](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/tag/v3.5.0) (ou sempre a mais recente em [Releases / latest](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/latest)):
 
-- `SQLBackupAndFTP-AutoRunner-Setup-v3.0.3.exe` — instalador/atualizador para Windows x64;
-- `SQLBackupAndFTP-AutoRunner-v3.0.3-Portable.zip` — pacote portátil;
-- `SQLBackupAndFTP-AutoRunner-v3.0.3-Source.zip` — código-fonte empacotado e auditável;
-- `SQLBackupAndFTP-AutoRunner-v3.0.3-x64.msi` — pacote MSI x64 (quando publicado na release);
-- `SHA256SUMS.txt` e arquivos `*.sha256.txt` — inventário criptográfico oficial publicado na [página da release v3.0.3](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/download/v3.0.3/SHA256SUMS.txt).
+- `SQLBackupAndFTP-AutoRunner-Setup-v3.5.0.exe` — instalador/atualizador para Windows x64 (`SHA-256: C10567993E28B36E0EE2C67B5B6FB4C6B2F7DF394DBD0C17F83BA91D2651C7BA`);
+- `SQLBackupAndFTP-AutoRunner-v3.5.0-Portable.zip` — pacote portátil (`SHA-256: 9228EC74E19B305D17887F89E05CD2FBAC6B69299BCDBB99780F023DAA601BC1`);
+- `SQLBackupAndFTP-AutoRunner-v3.5.0-Source.zip` — código-fonte empacotado e auditável (`SHA-256: 1E5F0706B482F8D0C9638E3E005AF6213166E42400ABE8993818904C13B61A07`);
+- `SQLBackupAndFTP-AutoRunner-v3.5.0-ControlPlane.zip` — pacote pronto de deploy do Control Plane e da Central Web (`SHA-256: 08C20C12C527A48C6F58F5D968BA2C01C749F38C2E184F7E45D4DF0E846D44F8`);
+- `SHA256SUMS.txt` e arquivos `*.sha256.txt` — inventário criptográfico oficial publicado na [página da release v3.5.0](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/download/v3.5.0/SHA256SUMS.txt).
 
 > [!IMPORTANT]
-> Confira sempre o SHA-256 do artefato baixado com o arquivo [`SHA256SUMS.txt`](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/download/v3.0.3/SHA256SUMS.txt) publicado diretamente na release `v3.0.3` no GitHub Releases.
+> Confira sempre o SHA-256 do artefato baixado com o arquivo [`SHA256SUMS.txt`](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/download/v3.5.0/SHA256SUMS.txt) publicado diretamente na release `v3.5.0` no GitHub Releases. Os artefatos da `v3.5.0` não possuem assinatura Authenticode.
 
 ## Histórico
 
 | Versão | Situação |
 |---|---|
-| **3.0.3** | Versão recomendada (`Stable`) — publicada no [GitHub Releases](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/tag/v3.0.3) |
-| 3.0.0 – 3.0.2 | Substituídas pela 3.0.3 |
+| **3.5.0** | Versão recomendada (`Stable`) — publicada no [GitHub Releases](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/tag/v3.5.0) |
+| 3.0.0 – 3.0.3 | Substituídas pela 3.5.0 |
 | 2.2.5 | Legada (substituída) |
 | 2.2.4 | Substituída pela 2.2.5 |
 | 2.2.3 | Substituída pela 2.2.4 |
@@ -31,7 +31,7 @@ Baixe a versão atual em [Release v3.0.3](https://github.com/Gui1Kk/SQLBackupAnd
 
 ## Arquivo histórico de SHA-256 (`<= 2.2.5`)
 
-Os checksums da versão `3.0.3` residem nos anexos da própria release no GitHub Releases. Os hashes abaixo referem-se apenas às compilações históricas preservadas em [SHA256SUMS.txt](SHA256SUMS.txt):
+Os checksums da versão `3.5.0` residem em [SHA256SUMS.txt](SHA256SUMS.txt) e nos anexos da release `v3.5.0` no GitHub Releases. Os hashes na tabela abaixo referem-se às compilações históricas preservadas (`<= 2.2.5`):
 
 | Versão | Setup SHA-256 | Portable SHA-256 | Source SHA-256 |
 |---|---|---|---|

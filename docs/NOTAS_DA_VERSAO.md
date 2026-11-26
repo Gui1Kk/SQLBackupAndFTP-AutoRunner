@@ -1,4 +1,39 @@
-# SQLBackupAndFTP AutoRunner 3.0.1
+# SQLBackupAndFTP AutoRunner 3.5.0
+
+## Canal
+
+**Stable**. A 3.5.0 sucede a 3.0.3 incorporando gestão remota completa de jobs na Central Web, auto-update silencioso autônomo e o conjunto de correções e hardening dos PRs `#20` a `#31`.
+
+## Principais novidades da 3.5.0
+
+### Gestão remota de jobs do SQLBackupAndFTP
+
+A Central Web passa a permitir visualizar, executar, criar, editar e excluir jobs do SQLBackupAndFTP configurados nas máquinas conectadas, além de consultar os logs individuais de cada job:
+
+- leitura segura de inventário e histórico diretamente de snapshots read-only do `routines.db`, com mascaramento de credenciais;
+- alterações enviadas em envelope assinado com payload selado por AES-GCM no banco e executadas pelo agente via CLI oficial (`SqlBak.Job.Cli.exe` com `--export-job`, `--import-job` e `--delete-job`);
+- manutenção integral da invariante ADR-002: nenhuma escrita direta em `context.db` ou `routines.db`.
+
+### Auto-update silencioso e download dinâmico
+
+- verificação automática de novas releases no GitHub Releases na inicialização e em intervalo criptograficamente aleatório de 2 a 6 horas, sem exigir ação do operador;
+- download e aplicação silenciosa após validar o arquivo contra `SHA256SUMS.txt`;
+- `/download/windows` na Central redireciona dinamicamente com `302` para o Setup mais recente no GitHub Releases, e `/api/v1/version` publica `latestInstallerVersion`.
+
+### Hardening e confiabilidade
+
+- isolamento por organização antes de queries no REST, validação estrita de UUID e schemas Fastify;
+- segredos de webhook no formato `v2.` (HKDF + AES-GCM AAD, com compatibilidade de leitura `v1.`), DNS pinning atualizado para Node 24 e defesa SSRF ampliada;
+- GraphQL com limites de profundidade/campos/taxa e suporte ao formato `timestamptz::text` nos cursores keyset;
+- TypeScript `strict`/`noEmit` sem erros (`tsc`) e suíte unitária em `tests/control-plane.unit.test.mjs`.
+
+## Validação necessária
+
+Os gates automatizados locais validam sintaxe, contratos, modelagem/fuzzing, integração administrativa e pacotes. Para fechar a validação completa de campo desta release, execute também o roteiro de VM limpa em `docs/HOMOLOGACAO_3_5_0.md`.
+
+---
+
+# Histórico anterior — 3.0.1
 
 ## Canal
 

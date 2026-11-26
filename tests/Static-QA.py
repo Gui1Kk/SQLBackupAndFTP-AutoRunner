@@ -5,6 +5,7 @@ Does not replace native PowerShell AST or Windows integration tests.
 from __future__ import annotations
 import hashlib
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -13,7 +14,17 @@ from pygments.lexers.shell import PowerShellLexer
 from pygments.token import Token
 
 ROOT = Path(__file__).resolve().parents[1]
+IGNORED_DIRS = {".git", "node_modules", ".venv", "dist", "test-results", "__pycache__"}
 RESULTS: list[dict[str, object]] = []
+
+
+def iter_repo_files(root: Path) -> list[Path]:
+    collected: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in IGNORED_DIRS)
+        for name in sorted(filenames):
+            collected.append(Path(dirpath) / name)
+    return collected
 
 def add(name: str, passed: bool, detail: str) -> None:
     RESULTS.append({"name": name, "passed": passed, "detail": detail})
@@ -62,7 +73,8 @@ required = [
 missing = [item for item in required if not (ROOT / item).is_file()]
 add("Arquivos obrigatórios", not missing, "todos presentes" if not missing else ", ".join(missing))
 
-scripts = sorted([*ROOT.rglob("*.ps1"), *ROOT.rglob("*.psm1")])
+repo_files = iter_repo_files(ROOT)
+scripts = sorted(p for p in repo_files if p.suffix.lower() in {".ps1", ".psm1"})
 all_errors: list[str] = []
 for script in scripts:
     for error in check_brackets(script):
@@ -70,7 +82,7 @@ for script in scripts:
 add("Balanceamento lexical PowerShell", not all_errors, "sem divergências" if not all_errors else "; ".join(all_errors[:20]))
 
 bad_encoding: list[str] = []
-for path in [*scripts, *ROOT.rglob("*.md"), *ROOT.rglob("*.cmd"), *ROOT.rglob("*.bat")]:
+for path in [p for p in repo_files if p.suffix.lower() in {".ps1", ".psm1", ".md", ".cmd", ".bat"}]:
     try:
         text = read(path)
         if "\x00" in text:
@@ -185,7 +197,7 @@ add("Ícone ICO válido no cabeçalho", ico[:4] == b"\x00\x00\x01\x00", f"{len(i
 
 # Create reproducible static report with hashes.
 hashes = {}
-for path in sorted(p for p in ROOT.rglob("*") if p.is_file() and "test-results" not in p.parts):
+for path in repo_files:
     hashes[str(path.relative_to(ROOT)).replace("\\", "/")] = hashlib.sha256(path.read_bytes()).hexdigest().upper()
 report = {
     "tool": "Static-QA.py",

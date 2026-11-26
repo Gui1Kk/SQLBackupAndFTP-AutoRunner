@@ -46,13 +46,16 @@ New-Item -ItemType Directory -Path $work -Force | Out-Null
 try {
     Invoke-TestCase 'Sintaxe PowerShell AST' {
         $errors = [System.Collections.Generic.List[string]]::new()
-        foreach ($file in @(Get-ChildItem -LiteralPath $root -Recurse -File | Where-Object { $_.Extension -in @('.ps1','.psm1') })) {
+        $psFiles = @(Get-ChildItem -LiteralPath $root -Recurse -File | Where-Object {
+            $_.Extension -in @('.ps1','.psm1') -and $_.FullName -notmatch '(?i)[\\/](?:node_modules|\.git|\.venv|dist|test-results)[\\/]'
+        })
+        foreach ($file in $psFiles) {
             $tokens=$null;$parseErrors=$null
             [Management.Automation.Language.Parser]::ParseFile($file.FullName,[ref]$tokens,[ref]$parseErrors) | Out-Null
             foreach ($error in @($parseErrors)) { $errors.Add("$($file.FullName): $($error.Message) linha $($error.Extent.StartLineNumber)") }
         }
         Assert-QA ($errors.Count -eq 0) ($errors -join '; ')
-        "Todos os scripts analisados pelo parser nativo: $(@(Get-ChildItem -LiteralPath $root -Recurse -File | Where-Object { $_.Extension -in @('.ps1','.psm1') }).Count)"
+        "Todos os scripts analisados pelo parser nativo: $($psFiles.Count)"
     }
 
     Invoke-TestCase 'Acesso seguro a propriedade opcional ausente' {
