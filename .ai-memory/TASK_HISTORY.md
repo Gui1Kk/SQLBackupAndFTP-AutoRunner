@@ -37,3 +37,10 @@
   - `PR #32` (`release/3.5.0`, merge `3b181ff`): bump para `3.5.0`, docs completas (`README.md`, `CHANGELOG.md`, `BUILDING.md`, `docs/RELEASES.md`, `docs/NOTAS_DA_VERSAO.md`, `docs/HOMOLOGACAO_3_5_0.md`, `downloads/`, `contracts/README.md`, `agent/remote-control/README.md`, `tests/README.md`), correção CRT-free em `native/launcher.c` e `native/setup.c` (`g_probe` estático contra `__chkstk`) + `/O1` em `build/Build-Native.py`, correção `[uint32]` -> máscara 64-bit em `Get-AutoRunnerUnsafeAclEntries` (`modules/AutoRunner.Core.psm1`) para ACEs genéricas (`0xA0000000`) de `Program Files`, e exclusão de `node_modules`/`.git`/`.venv`/`dist`/`test-results` nas varreduras de QA.
   - `PR #33` (`fix/ps51-autoupdate-json-array`): correção do desempacotamento de array JSON no `ConvertFrom-Json` em PowerShell 5.1 (`AutoRunner.Core.psm1` e `AutoRunner.RemoteAgent.psm1`), rebuild completo dos 10 artefatos da `v3.5.0` e atualização de `downloads/` e `.ai-memory/`.
 - **Pendências fora deste host:** homologação em VM Windows limpa (`docs/HOMOLOGACAO_3_5_0.md`, etapa 6 delegada ao mantenedor), conferência da env `APPROVED_AGENT_VERSION` no painel da Vercel (etapa 7, MCP Vercel sem sessão autenticada) e MSI (WiX v4 ausente).
+
+## 2026-11-26 — Auditoria de arquitetura 4.0.0 e 4.5.0 (issues #39 e #40)
+
+- **Objetivo:** especificar a migração parcial para Rust (4.0) e a stack 100% Rust com estudo de conectividade P2P (4.5).
+- **Arquivos:** `docs/4.x/` (README, ADR-005, ADR-006, ADR-007 e roadmap) e link no `README.md`.
+- **Evidências:** versões de crates lidas no crates.io em 2026-11-26; cold start do `powershell.exe` medido localmente (109–134 ms vazio, 190–312 ms com o Core); fatos externos citados com fonte em cada ADR.
+- **Não verificado:** nenhum código Rust foi escrito ou compilado; tamanho de binário, memória e tempos da 4.x são metas até o marco M0/M4.
