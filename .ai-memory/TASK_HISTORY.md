@@ -89,6 +89,11 @@
   - `apps/central-web/`: conversão UTC ↔ horário local (`utcIsoToLocalInput`/`localInputToUtcIso`), exclusividade entre `allNonSystemDatabases` e bancos específicos, normalização `/` → `\` na instância, botão **Selecionar** (ocultando **Ações**) com exclusão em lote em **Máquinas** e **Clientes**, confirmação em 2 cliques somente iniciados fora do cartão do modal (`?v=central-web-8`).
   - `PR #52` (`3df6a67`) e `release/3.5.4`: bump para `3.5.4`, build LLVM + `Build-Release.py` + `ControlPlane.zip`, checksums em `downloads/` e documentação atualizada.
 
+## 2026-11-26 — Administração da plataforma (ajuste do #51)
+
+- **Entregas:** migration `005_platform_admin`; `services/shared/src/account-access.ts`; hook de login em `auth.ts`; revalidação em `authz.ts`, `account-routes.ts` e `ui-gateway.ts`; `services/ms-a-rest/src/admin-routes.ts`; contato por WhatsApp no login; view **Administrador**; OpenAPI; `?v=central-web-11`.
+- **Verificação:** PostgreSQL 17 em Docker local (migrations 2x, `auth migrate`, bootstrap); 17 checks de integração via `fastify.inject`; navegador (contato WhatsApp, criação de usuário, tabela com ativo/expirado/inativo/ambos); `npm test` 19/19; `tsc` 0 erros; V300/V301 e Contract/Syntax QA verdes.
+
 ## 2026-11-26 — Issue #51: Central de Contas (parte 1)
 
 - **Entregas:** migration `004_account_center`; `services/shared/src/account.ts` (CPF, CNPJ alfanumérico, sanitização de avatar); `services/ms-a-rest/src/account-routes.ts` (`/api/v1/auth/options`, `/api/v1/account` GET/PATCH, avatar GET/PUT/DELETE, sessões GET/DELETE/revoke-others, auditoria sem CPF/CNPJ); OpenAPI; Central Web com cadastro PF/PJ, estado "sem organização" e modal **Minha conta** (Perfil, Foto, Segurança, Sessões); `?v=central-web-10`.

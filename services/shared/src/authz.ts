@@ -2,6 +2,7 @@ import { auth } from '../../ms-a-rest/src/auth.ts';
 import { fromNodeHeaders } from 'better-auth/node';
 import { one } from './db.ts';
 import { DomainError } from './problem.ts';
+import { accountAccessBlock, revokeUserSessions } from './account-access.ts';
 
 
 function headerValue(headers, name) {
@@ -84,6 +85,14 @@ export function apiKeyHasPermission(principal, permission) {
   return actions.includes(action);
 }
 
+// Sessions opened before a deactivation or expiry are dropped on their next request.
+export async function assertAccountAccess(userId) {
+  const block = await accountAccessBlock(userId);
+  if (!block) return;
+  await revokeUserSessions(userId);
+  throw new DomainError(block.code, block.message, 401);
+}
+
 export async function getPrincipal(request) {
   if (hasHeader(request.headers, 'x-api-key')) {
     const rawKey = headerValue(request.headers, 'x-api-key');
@@ -96,6 +105,7 @@ export async function getPrincipal(request) {
 
   const session = await auth.api.getSession({ headers: betterAuthHeaders(request.headers) });
   if (!session?.user) return null;
+  await assertAccountAccess(session.user.id);
   const platformRole = await one(
     `select role, organization_id from ar_user_roles where user_id=$1 and active=true and role='platform_owner' order by created_at asc limit 1`,
     [session.user.id]

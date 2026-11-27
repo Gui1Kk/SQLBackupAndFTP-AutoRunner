@@ -1,5 +1,13 @@
 # Decisões
 
+## 2026-11-26 — Contas criadas pelo administrador da plataforma
+
+- **Escolha:** sem cadastro público; o cliente fala com o dono pelo WhatsApp (`ADMIN_CONTACT_WHATSAPP`) e o `platform_owner` cria a conta no painel **Administrador**.
+- **Acesso por usuário:** `ar_account_profiles.access_status` (`active`/`inactive`) e `access_expires_at` (fim do dia escolhido, horário de Brasília). O hook `databaseHooks.session.create.before` do Better Auth recusa o login; `getPrincipal`, `requireAccount` e o gateway de tempo real derrubam sessões já abertas.
+- **Sem plugin `admin` do Better Auth:** ele exigiria novas colunas em `"user"`/`"session"` via `auth migrate`; usamos `auth.$context.internalAdapter` (`createUser`, `linkAccount`, `updatePassword`), o mesmo caminho do plugin.
+- **Uma organização por conta de cliente** (`ar_user_roles`), coerente com a resolução do papel em `getPrincipal`.
+- **O `platform_owner` nunca é bloqueado**, para o dono não se trancar fora.
+
 ## 2026-11-26 — Central de Contas (#51): escopo e armazenamento
 
 - **Escolha:** perfil PF/PJ em `ar_account_profiles` e avatar sanitizado em `ar_account_avatars` (`bytea` no PostgreSQL), sem FK para a tabela `"user"` do Better Auth porque o `auth migrate` roda depois dos scripts de init no Docker.

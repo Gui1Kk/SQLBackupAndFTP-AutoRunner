@@ -13,6 +13,13 @@
 - Novas rotas `/api/v1/account*` e `/api/v1/auth/options`; migration `004_account_center` (aplicada automaticamente no deploy de produção da Vercel e no Docker).
 - `?v=central-web-10`.
 
+### Administração da plataforma (ajuste do #51)
+- Cadastro público continua desligado. Em **Criar conta**, a tela de login mostra **Fale com o administrador**, com botão para o WhatsApp configurado em `ADMIN_CONTACT_WHATSAPP` (DDI + DDD + número). O mesmo contato vale para renovar o acesso e redefinir a senha.
+- Botão **Administrador** no topo (somente `platform_owner`): lista de usuários com busca e filtro por situação (ativos, expiram em 7 dias, expirados, inativos); criação de contas PF/PJ com senha inicial gerada, organização e papel; edição; **Inativar/Reativar**; data **Acesso liberado até** com atalhos +30 dias, +1 ano e sem limite; redefinição de senha.
+- Login recusado (`ACCOUNT_INACTIVE` / `ACCOUNT_EXPIRED`) quando a conta está inativa ou a data passou. Sessões abertas caem na próxima requisição (REST, GraphQL e tempo real). O administrador da plataforma nunca é bloqueado.
+- Novas rotas `/api/v1/admin/users*`; migration `005_platform_admin`; **Minha conta** mostra "Acesso até".
+- `?v=central-web-11`.
+
 ## 3.5.4
 
 Correções no Remote Agent, geração `.jobx`, exportação de diagnóstico no OneDrive, fluxo de atualização e UX da Central Web (`PR #52`):
