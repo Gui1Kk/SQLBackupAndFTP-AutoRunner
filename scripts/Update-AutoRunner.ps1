@@ -14,6 +14,7 @@ $root=Split-Path -Parent (Split-Path -Parent $PSCommandPath)
 $module=Join-Path $root 'modules\AutoRunner.Core.psm1'
 Import-Module $module -Force -DisableNameChecking
 if(-not(Test-AutoRunnerAdministrator)){throw 'A atualização exige privilégios de administrador.'}
+try{[IO.Directory]::SetCurrentDirectory($env:ProgramFiles)}catch{}
 
 function Write-UpdaterLog {
     param([string]$Message,[ValidateSet('TRACE','INFO','WARN','ERROR','SUCCESS')][string]$Level='INFO')
@@ -181,16 +182,24 @@ try{
     if($isMsiInstall){
         $msiArgs=Join-AutoRunnerProcessArguments -Arguments @('/i',$setupPath,'/passive','/norestart')
         $process=Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\msiexec.exe') -ArgumentList $msiArgs -WorkingDirectory $env:ProgramFiles -Wait -PassThru
+        try{$process.Refresh()}catch{}
+        $code=[int]$process.ExitCode
+        if($code -notin @(0,1602,3010)){throw "O instalador da atualização encerrou com código $code."}
+        exit $code
     }else{
+        $env:ALPHA_SETUP_UPDATE='1'
         $arguments=@('/update')
         if($NoLaunchAfterUpdate){$arguments+='/nolaunch'}
         $argLine=($arguments -join ' ').Trim()
-        $process=Start-Process -FilePath $setupPath -ArgumentList $argLine -WorkingDirectory $env:ProgramFiles -Wait -PassThru
+        $proc=Start-Process -FilePath $setupPath -ArgumentList $argLine -WorkingDirectory $env:ProgramFiles -PassThru
+        $launchedDetached=$true
+        $workQuoted=$work.Replace("'","''")
+        $cleanupScript="`$ErrorActionPreference='SilentlyContinue';try{`$p=Get-Process -Id $($proc.Id) -ErrorAction SilentlyContinue;if(`$p){`$p.WaitForExit(1800000)|Out-Null}}catch{};for(`$i=0;`$i -lt 60;`$i++){if(-not(Test-Path -LiteralPath '$workQuoted')){break};try{`$item=Get-Item -LiteralPath '$workQuoted' -Force;if((`$item.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0){Remove-Item -LiteralPath '$workQuoted' -Recurse -Force -ErrorAction SilentlyContinue}}catch{};Start-Sleep -Milliseconds 500}"
+        $ps=Get-AutoRunnerWindowsPowerShellPath
+        Start-Process -FilePath $ps -ArgumentList (Join-AutoRunnerProcessArguments -Arguments @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-Command',$cleanupScript)) -WorkingDirectory $env:ProgramFiles -WindowStyle Hidden | Out-Null
+        Write-UpdaterLog ("Instalador de atualização $setupName iniciado em modo destacado interativo (PID=$($proc.Id)).") 'SUCCESS'
+        exit 0
     }
-    try{$process.Refresh()}catch{}
-    $code=[int]$process.ExitCode
-    if($code -notin @(0,1602,3010)){throw "O instalador da atualização encerrou com código $code."}
-    exit $code
 }
 finally{
     if(-not $launchedDetached){

@@ -1461,7 +1461,7 @@ public static class NativeUi {
         $args=@('-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',$updater,'-Tag',$Tag,'-SupportDir',$SupportDir)
         $line=Join-AutoRunnerProcessArguments -Arguments $args
         try{
-            $proc=Start-Process -FilePath $ps -ArgumentList $line -Verb RunAs -WindowStyle Hidden -PassThru
+            $proc=Start-Process -FilePath $ps -ArgumentList $line -WorkingDirectory $env:ProgramFiles -Verb RunAs -WindowStyle Hidden -PassThru
             if($proc){try{$proc.Dispose()}catch{}}
             $form.Close()
         }catch [System.ComponentModel.Win32Exception]{

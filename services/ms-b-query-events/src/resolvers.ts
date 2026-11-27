@@ -16,7 +16,7 @@ export const typeDefs = /* GraphQL */ `
   type FleetSummary { organizations: Int!, clients: Int!, machines: Int!, agentsOnline: Int!, agentsOffline: Int!, jobs: Int!, failures24h: Int!, pendingCommands: Int! }
   type Organization { id: ID!, name: String!, slug: String!, status: String!, createdAt: DateTime! }
   type Client { id: ID!, organizationId: ID!, code: String, name: String!, status: String!, machinesTotal: Int!, jobsTotal: Int!, agentsOnline: Int!, createdAt: DateTime! }
-  type Machine { id: ID!, organizationId: ID!, clientId: ID!, displayName: String!, hostname: String, osName: String, osVersion: String, architecture: String, agent: Agent, sqlBackup: SqlBackupInstallation, jobs: [Job!]!, lastExecution: Execution }
+  type Machine { id: ID!, organizationId: ID!, clientId: ID!, displayName: String!, hostname: String, osName: String, osVersion: String, architecture: String, metadata: JSON, agent: Agent, sqlBackup: SqlBackupInstallation, jobs: [Job!]!, lastExecution: Execution }
   type Agent { id: ID!, status: String!, version: String!, channel: String!, protocolVersion: Int!, capabilities: JSON!, lastSeenAt: DateTime, connectedAt: DateTime, lastIp: String }
   type SqlBackupInstallation { present: Boolean!, installPath: String, appVersion: String, cliVersion: String, serviceName: String, serviceStatus: String, discoverySource: String, discoveryConfidence: Int, detectedAt: DateTime }
   type Job { id: ID!, machineId: ID!, nativeJobId: String, stableKey: String!, name: String!, jobType: String, isScheduled: Boolean, scheduleState: String, lastNativeRunAt: DateTime, source: String, confidence: Int, databases: JSON!, destinations: JSON!, metadata: JSON, active: Boolean!, lastSeenAt: DateTime! }
@@ -58,11 +58,11 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const ROLE_PERMISSIONS: Record<string, string[]> = {
   platform_owner: ['*'],
   support_admin: [
-    'clients:read', 'clients:manage', 'machines:read', 'machines:manage', 'agents:read', 'agents:enroll', 'agents:revoke', 'agents:update',
-    'jobs:read', 'jobs:execute', 'jobs:create', 'jobs:update', 'jobs:delete', 'executions:read', 'executions:cancel', 'diagnostics:read', 'diagnostics:request',
+    'clients:read', 'clients:manage', 'machines:read', 'machines:manage', 'agents:read', 'agents:enroll', 'agents:revoke', 'agents:update', 'agents:refresh',
+    'jobs:read', 'jobs:execute', 'jobs:create', 'jobs:update', 'jobs:delete', 'executions:read', 'executions:cancel', 'executions:delete', 'diagnostics:read', 'diagnostics:request',
     'webhooks:read', 'webhooks:manage', 'audit:read', 'integrations:manage',
   ],
-  support_operator: ['clients:read', 'machines:read', 'agents:read', 'jobs:read', 'jobs:execute', 'executions:read', 'diagnostics:read', 'diagnostics:request'],
+  support_operator: ['clients:read', 'machines:read', 'agents:read', 'agents:refresh', 'jobs:read', 'jobs:execute', 'executions:read', 'diagnostics:read', 'diagnostics:request'],
   viewer: ['clients:read', 'machines:read', 'agents:read', 'jobs:read', 'executions:read'],
   auditor: ['clients:read', 'machines:read', 'agents:read', 'jobs:read', 'executions:read', 'audit:read'],
 };

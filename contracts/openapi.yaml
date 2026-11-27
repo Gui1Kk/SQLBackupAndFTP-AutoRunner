@@ -545,6 +545,90 @@ paths:
         '400': {$ref: '#/components/responses/Problem'}
         '404': {$ref: '#/components/responses/Problem'}
         '409': {$ref: '#/components/responses/Problem'}
+  /api/v1/machines/{machineId}/automation/configure:
+    parameters: [{$ref: '#/components/parameters/MachineId'}, {$ref: '#/components/parameters/IdempotencyKey'}]
+    post:
+      tags: [Machines, Commands]
+      summary: Instala ou reconfigura remotamente a automação no boot (sem jobs Restore)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: true}
+      responses:
+        '202': {description: Comando enfileirado, content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}}
+        '200': {description: Replay idempotente, content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}}
+        '400': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {$ref: '#/components/responses/Problem'}
+  /api/v1/machines/{machineId}/automation/repair:
+    parameters: [{$ref: '#/components/parameters/MachineId'}, {$ref: '#/components/parameters/IdempotencyKey'}]
+    post:
+      tags: [Machines, Commands]
+      summary: Repara remotamente scripts, ACLs e tarefa agendada da automação
+      responses:
+        '202': {description: Comando enfileirado, content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}}
+        '200': {description: Replay idempotente, content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}}
+  /api/v1/machines/{machineId}/automation/remove:
+    parameters: [{$ref: '#/components/parameters/MachineId'}, {$ref: '#/components/parameters/IdempotencyKey'}]
+    post:
+      tags: [Machines, Commands]
+      summary: Remove remotamente a automação de boot na máquina sem apagar os jobs do SQLBackupAndFTP
+      responses:
+        '202': {description: Comando enfileirado, content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}}
+        '200': {description: Replay idempotente, content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}}
+  /api/v1/machines/{machineId}/automation/validate:
+    parameters: [{$ref: '#/components/parameters/MachineId'}, {$ref: '#/components/parameters/IdempotencyKey'}]
+    post:
+      tags: [Machines, Commands]
+      summary: Valida remotamente a integridade da automação instalada
+      responses:
+        '202': {description: Comando enfileirado, content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}}
+        '200': {description: Replay idempotente, content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}}
+  /api/v1/machines/{machineId}/local-logs/list:
+    parameters: [{$ref: '#/components/parameters/MachineId'}, {$ref: '#/components/parameters/IdempotencyKey'}]
+    post:
+      tags: [Machines, Commands]
+      summary: Lista logs locais do AutoRunner em ProgramData\SQLBackupAndFTPAuto\logs (incluindo logs\jobs)
+      responses:
+        '202': {description: Comando enfileirado, content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}}
+        '200': {description: Replay idempotente, content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}}
+  /api/v1/machines/{machineId}/local-logs/read:
+    parameters: [{$ref: '#/components/parameters/MachineId'}, {$ref: '#/components/parameters/IdempotencyKey'}]
+    post:
+      tags: [Machines, Commands]
+      summary: Lê e redige logs locais selecionados para download na Central
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [relativePaths]
+              properties:
+                relativePaths: {type: array, minItems: 1, maxItems: 30, items: {type: string}}
+      responses:
+        '202': {description: Comando enfileirado, content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}}
+        '200': {description: Replay idempotente, content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}}
+  /api/v1/machines/{machineId}/local-logs/delete:
+    parameters: [{$ref: '#/components/parameters/MachineId'}, {$ref: '#/components/parameters/IdempotencyKey'}]
+    post:
+      tags: [Machines, Commands]
+      summary: Exclui logs locais selecionados na máquina cliente
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [relativePaths]
+              properties:
+                relativePaths: {type: array, minItems: 1, maxItems: 100, items: {type: string}}
+      responses:
+        '202': {description: Comando enfileirado, content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}}
+        '200': {description: Replay idempotente, content: {application/json: {schema: {$ref: '#/components/schemas/CommandAccepted'}}}}
   /api/v1/machines/{machineId}/executions:
     parameters:
       - {$ref: '#/components/parameters/MachineId'}
@@ -780,6 +864,16 @@ paths:
       tags: [Commands]
       summary: Consulta estado de comando
       responses: {'200': {description: Comando}, '404': {$ref: '#/components/responses/Problem'}}
+  /api/v1/commands/{commandId}/diagnostic-download:
+    parameters: [{$ref: '#/components/parameters/CommandId'}]
+    get:
+      tags: [Commands]
+      summary: Baixa o pacote ZIP gerado pelo comando collectDiagnostics
+      responses:
+        '200':
+          description: Pacote ZIP de diagnóstico
+          content: {application/zip: {schema: {type: string, format: binary}}}
+        '404': {$ref: '#/components/responses/Problem'}
   /api/v1/commands/{commandId}/cancel:
     parameters: [{$ref: '#/components/parameters/CommandId'}, {$ref: '#/components/parameters/IdempotencyKey'}]
     post:

@@ -472,10 +472,10 @@ test('Central Web handles superseded AbortError cleanly', () => {
   const scalarHtml = fs.readFileSync(path.join(ROOT, 'apps/central-web/scalar.html'), 'utf8');
   const webhookHtml = fs.readFileSync(path.join(ROOT, 'apps/central-web/webhook-guide.html'), 'utf8');
   const appJs = fs.readFileSync(path.join(ROOT, 'apps/central-web/app.js'), 'utf8');
-  assert.equal(indexHtml.includes('/app.js?v=central-web-14'), true);
-  assert.equal(indexHtml.includes('/app.css?v=central-web-14'), true);
-  assert.equal(scalarHtml.includes('/app.css?v=central-web-14'), true);
-  assert.equal(webhookHtml.includes('/app.css?v=central-web-14'), true);
+  assert.equal(indexHtml.includes('/app.js?v=central-web-15'), true);
+  assert.equal(indexHtml.includes('/app.css?v=central-web-15'), true);
+  assert.equal(scalarHtml.includes('/app.css?v=central-web-15'), true);
+  assert.equal(webhookHtml.includes('/app.css?v=central-web-15'), true);
   assert.equal(indexHtml.includes('id="machineSelectControls"'), true);
   assert.equal(indexHtml.includes('id="clientSelectControls"'), true);
   assert.equal(indexHtml.includes('id="executionOrgFilter"'), true);
@@ -599,6 +599,47 @@ test('Central Web schedule UTC <-> local helpers roundtrip cleanly', () => {
   const pad = (n) => String(n).padStart(2, '0');
   const expectedStr = `${expectedLocal.getFullYear()}-${pad(expectedLocal.getMonth() + 1)}-${pad(expectedLocal.getDate())}T${pad(expectedLocal.getHours())}:${pad(expectedLocal.getMinutes())}`;
   assert.equal(utcIsoToLocalInput('2025-11-27T13:00:00'), expectedStr);
+});
+
+test('v3.6.0: Remote automation, local logs validators and diagnostic commandView contract', async () => {
+  const {
+    validateAutomationConfigurePayload,
+    validateLocalLogPaths,
+    commandView,
+  } = await import('../services/ms-a-rest/src/domain.ts');
+
+  for (const name of ['configureAutomation', 'repairAutomation', 'removeAutomation', 'validateAutomation', 'listLocalLogs', 'readLocalLogs', 'deleteLocalLogs']) {
+    assert.equal(COMMAND_TYPES.has(name), true, `Missing COMMAND_TYPES entry: ${name}`);
+    assert.equal(SERVER_MESSAGE_TYPES.has(`command.${name}`), true, `Missing SERVER_MESSAGE_TYPES entry: command.${name}`);
+  }
+
+  const autoSpec = validateAutomationConfigurePayload({
+    mode: 'Install',
+    jobs: [{ name: 'Backup_SQL', backupType: 'Full', type: 'Backup' }],
+    execution: { startupDelayMinutes: 2, retryCount: 1, sqlServiceWaitMode: 'AllAutomaticLocal' },
+    logging: { maxSizeMB: 20, keepFiles: 5, retentionDays: 60 },
+  });
+  assert.equal(autoSpec.mode, 'Install');
+  assert.equal(autoSpec.jobs.length, 1);
+  assert.throws(() => validateAutomationConfigurePayload({ mode: 'Install', jobs: [{ name: 'R1', type: 'Restore' }] }), { code: 'INVALID_AUTOMATION_SPEC', status: 400 });
+  assert.throws(() => validateAutomationConfigurePayload({ mode: 'Install', jobs: [{ name: 'B1' }], execution: { retryCount: 99 } }), { code: 'INVALID_AUTOMATION_SPEC', status: 400 });
+
+  assert.deepEqual(validateLocalLogPaths(['install.log', 'jobs/Backup 01.log']), ['install.log', 'jobs/Backup 01.log']);
+  assert.throws(() => validateLocalLogPaths(['../secret.log']), { code: 'INVALID_LOG_PATHS', status: 400 });
+  assert.throws(() => validateLocalLogPaths(['C:\\Windows\\win.log']), { code: 'INVALID_LOG_PATHS', status: 400 });
+  assert.throws(() => validateLocalLogPaths(['payload.exe']), { code: 'INVALID_LOG_PATHS', status: 400 });
+
+  const diagView = commandView({
+    id: '00000000-0000-0000-0000-000000000099',
+    type: 'collectDiagnostics',
+    status: 'succeeded',
+    created_at: '2026-11-27T00:00:00Z',
+    expires_at: '2026-11-27T00:15:00Z',
+    result: { filename: 'diag.zip', size: 1234, sha256: 'abc', downloadable: true, archiveBase64: 'UEsDBAoAAAAAAA==' },
+  });
+  assert.equal('archiveBase64' in diagView.result, false);
+  assert.equal(diagView.result.downloadable, true);
+  assert.equal(diagView.result.downloadPath, '/api/v1/commands/00000000-0000-0000-0000-000000000099/diagnostic-download');
 });
 
 test('Account Center validates CPF/CNPJ (alphanumeric included) and sanitizes avatars', async () => {

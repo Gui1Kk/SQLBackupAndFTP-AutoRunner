@@ -367,6 +367,15 @@ td { overflow-wrap: anywhere; }
 .log-icon.warn { background: #fcf0d9; color: #674918; }
 .log-icon.err { background: #fcebee; color: #932a39; }
 .spaced-top { margin-top: 12px; }
+.spaced-bottom { margin-bottom: 12px; }
+.machine-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin: 12px 0; }
+.automation-panel { border: 1px solid var(--line); border-radius: 10px; padding: 14px; background: #fafcfb; margin-bottom: 14px; display: grid; gap: 10px; }
+.automation-meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: .84rem; }
+.local-logs-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin: 12px 0; }
+.local-logs-toolbar .search-label { flex: 1 1 240px; }
+.validation-list { display: grid; gap: 8px; }
+.validation-row { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; align-items: start; padding: 8px 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); font-size: .84rem; }
+[data-theme="dark"] .automation-panel { background: #202e2a; }
 .toast {
   position: fixed;
   right: 18px;

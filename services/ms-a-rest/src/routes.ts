@@ -21,7 +21,7 @@ import { registerAdminRoutes } from './admin-routes.ts';
 import { resolveLatestWindowsRelease } from './releases.ts';
 import {
   organizationById, clientById, machineById, agentById, jobById, requireCapability, validateJobSpec,
-  assertJobAvailable, validateTestConnectionPayload,
+  assertJobAvailable, validateTestConnectionPayload, validateAutomationConfigurePayload, validateLocalLogPaths,
   createOrganization, createClient, createMachine, createEnrollment, enrollAgent,
   createCommand, commandView, executionView, executionLogView, listClients
 } from './domain.ts';
@@ -387,6 +387,97 @@ export async function registerRoutes(app) {
     return accepted(reply, result.row, result.existing);
   });
 
+  async function machineCommandContext(req, permission, cap) {
+    const p = await requirePrincipal(req, permission);
+    const orgScope = await resolveOrganizationScope(p, null);
+    const machine = await machineById(req.params.machineId, orgScope);
+    if (!machine) throw new DomainError('MACHINE_NOT_FOUND', 'Máquina não encontrada.', 404);
+    const agent = machine.agent_id ? await agentById(machine.agent_id, orgScope) : null;
+    if (!agent) throw new DomainError('AGENT_NOT_FOUND', 'Máquina sem agente ativo.', 409);
+    assertAgentActive(agent);
+    requireCapability(agent, cap);
+    return { p, machine, agent };
+  }
+
+  app.post('/api/v1/machines/:machineId/automation/configure', {
+    schema: {
+      params: { type: 'object', required: ['machineId'], properties: { machineId: UUID } },
+      body: { type: 'object' },
+    },
+  }, async (req, reply) => {
+    const { p, agent } = await machineCommandContext(req, 'machines:manage', 'automationManage');
+    const spec = validateAutomationConfigurePayload(req.body);
+    const payload = { ...spec, confirmedBy: String(p.actorId || 'central') };
+    const result = await createCommand({ agent, type: 'configureAutomation', payload, idempotencyKey: idempotency(req), principal: p, request: req });
+    return accepted(reply, result.row, result.existing);
+  });
+
+  app.post('/api/v1/machines/:machineId/automation/repair', {
+    schema: { params: { type: 'object', required: ['machineId'], properties: { machineId: UUID } }, body: emptyOrNoBody },
+  }, async (req, reply) => {
+    const { p, agent } = await machineCommandContext(req, 'machines:manage', 'automationManage');
+    const result = await createCommand({ agent, type: 'repairAutomation', payload: {}, idempotencyKey: idempotency(req), principal: p, request: req });
+    return accepted(reply, result.row, result.existing);
+  });
+
+  app.post('/api/v1/machines/:machineId/automation/remove', {
+    schema: { params: { type: 'object', required: ['machineId'], properties: { machineId: UUID } }, body: emptyOrNoBody },
+  }, async (req, reply) => {
+    const { p, agent } = await machineCommandContext(req, 'machines:manage', 'automationManage');
+    const result = await createCommand({ agent, type: 'removeAutomation', payload: {}, idempotencyKey: idempotency(req), principal: p, request: req });
+    return accepted(reply, result.row, result.existing);
+  });
+
+  app.post('/api/v1/machines/:machineId/automation/validate', {
+    schema: { params: { type: 'object', required: ['machineId'], properties: { machineId: UUID } }, body: emptyOrNoBody },
+  }, async (req, reply) => {
+    const { p, agent } = await machineCommandContext(req, 'machines:read', 'automationManage');
+    const result = await createCommand({ agent, type: 'validateAutomation', payload: {}, idempotencyKey: idempotency(req), principal: p, request: req });
+    return accepted(reply, result.row, result.existing);
+  });
+
+  app.post('/api/v1/machines/:machineId/local-logs/list', {
+    schema: { params: { type: 'object', required: ['machineId'], properties: { machineId: UUID } }, body: emptyOrNoBody },
+  }, async (req, reply) => {
+    const { p, agent } = await machineCommandContext(req, 'diagnostics:read', 'localLogs');
+    const result = await createCommand({ agent, type: 'listLocalLogs', payload: {}, idempotencyKey: idempotency(req), principal: p, request: req });
+    return accepted(reply, result.row, result.existing);
+  });
+
+  app.post('/api/v1/machines/:machineId/local-logs/read', {
+    schema: {
+      params: { type: 'object', required: ['machineId'], properties: { machineId: UUID } },
+      body: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['relativePaths'],
+        properties: { relativePaths: { type: 'array', minItems: 1, maxItems: 30, items: { type: 'string', minLength: 1, maxLength: 260 } } },
+      },
+    },
+  }, async (req, reply) => {
+    const { p, agent } = await machineCommandContext(req, 'diagnostics:read', 'localLogs');
+    const relativePaths = validateLocalLogPaths(req.body.relativePaths, 30);
+    const result = await createCommand({ agent, type: 'readLocalLogs', payload: { relativePaths }, idempotencyKey: idempotency(req), principal: p, request: req });
+    return accepted(reply, result.row, result.existing);
+  });
+
+  app.post('/api/v1/machines/:machineId/local-logs/delete', {
+    schema: {
+      params: { type: 'object', required: ['machineId'], properties: { machineId: UUID } },
+      body: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['relativePaths'],
+        properties: { relativePaths: { type: 'array', minItems: 1, maxItems: 100, items: { type: 'string', minLength: 1, maxLength: 260 } } },
+      },
+    },
+  }, async (req, reply) => {
+    const { p, agent } = await machineCommandContext(req, 'machines:manage', 'localLogs');
+    const relativePaths = validateLocalLogPaths(req.body.relativePaths, 100);
+    const result = await createCommand({ agent, type: 'deleteLocalLogs', payload: { relativePaths }, idempotencyKey: idempotency(req), principal: p, request: req });
+    return accepted(reply, result.row, result.existing);
+  });
+
   app.get('/api/v1/machines/:machineId/executions', {
     schema: { params: { type: 'object', required: ['machineId'], properties: { machineId: UUID } } },
   }, async (req) => {
@@ -726,6 +817,41 @@ export async function registerRoutes(app) {
     );
     if (!row) throw new DomainError('COMMAND_NOT_FOUND', 'Comando não encontrado.', 404);
     return commandView(row);
+  });
+
+  app.get('/api/v1/commands/:commandId/diagnostic-download', {
+    schema: { params: { type: 'object', required: ['commandId'], properties: { commandId: UUID } } },
+  }, async (req, reply) => {
+    const p = await requirePrincipal(req, 'diagnostics:read');
+    const orgScope = await resolveOrganizationScope(p, null);
+    const cmd = await one(
+      `select id, organization_id, machine_id, type, status, result from ar_commands
+       where id=$1 and ($2::uuid is null or organization_id=$2)`,
+      [req.params.commandId, orgScope]
+    );
+    if (!cmd) throw new DomainError('COMMAND_NOT_FOUND', 'Comando não encontrado.', 404);
+    if (cmd.type !== 'collectDiagnostics') {
+      throw new DomainError('NOT_DIAGNOSTIC_COMMAND', 'O comando informado não é uma coleta de diagnóstico.', 400);
+    }
+    const diag = await one(
+      `select summary, payload from ar_diagnostics
+       where command_id=$1 and ($2::uuid is null or organization_id=$2)
+       order by completed_at desc nulls last, created_at desc limit 1`,
+      [cmd.id, orgScope]
+    );
+    const archiveBase64 = (typeof diag?.payload?.archiveBase64 === 'string' ? diag.payload.archiveBase64 : null)
+      || (typeof cmd.result?.archiveBase64 === 'string' ? cmd.result.archiveBase64 : null);
+    if (!archiveBase64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(archiveBase64)) {
+      throw new DomainError('DIAGNOSTIC_ARCHIVE_UNAVAILABLE', 'O pacote ZIP de diagnóstico ainda não está disponível ou excedeu o limite de transferência.', 404);
+    }
+    const rawName = String(diag?.payload?.filename || diag?.summary?.filename || diag?.summary?.path || cmd.result?.filename || cmd.result?.path || `diagnostico-${cmd.id}.zip`);
+    const safeName = rawName.replace(/[^A-Za-z0-9._-]/g, '_').replace(/\.zip$/i, '') + '.zip';
+    const bytes = Buffer.from(archiveBase64, 'base64');
+    return reply
+      .header('Content-Type', 'application/zip')
+      .header('Content-Disposition', `attachment; filename="${safeName}"`)
+      .header('Cache-Control', 'no-store')
+      .send(bytes);
   });
 
   app.post('/api/v1/commands/:commandId/cancel', {

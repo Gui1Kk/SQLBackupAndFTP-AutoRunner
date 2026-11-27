@@ -38,7 +38,9 @@ function sanitizeCommandData(value, depth = 0) {
   }
   const out = {};
   for (const [key, item] of Object.entries(value)) {
-    if (FLAG_KEY_RE.test(key) && typeof item === 'boolean') {
+    if (key === 'archiveBase64' && typeof item === 'string' && item.length <= 1_200_000 && /^[A-Za-z0-9+/]+={0,2}$/.test(item)) {
+      out[key] = item;
+    } else if (FLAG_KEY_RE.test(key) && typeof item === 'boolean') {
       out[key] = item;
     } else if (SECRET_KEY_RE.test(key)) {
       out[key] = typeof item === 'boolean' ? item : '***REDACTED***';
@@ -96,6 +98,13 @@ function commandType(type: string) {
       getJobLogs: 'command.getJobLogs',
       getJobEnvironment: 'command.getJobEnvironment',
       testJobConnection: 'command.testJobConnection',
+      configureAutomation: 'command.configureAutomation',
+      repairAutomation: 'command.repairAutomation',
+      removeAutomation: 'command.removeAutomation',
+      validateAutomation: 'command.validateAutomation',
+      listLocalLogs: 'command.listLocalLogs',
+      readLocalLogs: 'command.readLocalLogs',
+      deleteLocalLogs: 'command.deleteLocalLogs',
     } as Record<string, string>)[type] || null
   );
 }
@@ -467,13 +476,32 @@ async function executionMessage(agent: any, msg: any) {
 }
 
 async function diagnosticMessage(agent: any, msg: any) {
-  const p = redactObject(msg.payload || {});
+  const raw = msg.payload || {};
+  const rawArchive = typeof raw.payload?.archiveBase64 === 'string'
+    ? raw.payload.archiveBase64
+    : (typeof raw.summary?.archiveBase64 === 'string' ? raw.summary.archiveBase64 : null);
+  const validArchive = rawArchive && rawArchive.length <= 1_200_000 && /^[A-Za-z0-9+/]+={0,2}$/.test(rawArchive)
+    ? rawArchive
+    : null;
+  const p = redactObject(raw);
   const rawCommandId = p.commandId ?? msg.correlationId ?? null;
   if (rawCommandId !== null && rawCommandId !== undefined && rawCommandId !== '' && !isUuid(rawCommandId)) {
     log('warn', 'agent_diagnostic_invalid_command_id', { agentId: agent.id, commandId: rawCommandId });
     return;
   }
   const commandId = rawCommandId || null;
+
+  const summary = p.summary && typeof p.summary === 'object' ? { ...p.summary } : {};
+  delete summary.archiveBase64;
+  const storedPayload = p.payload && typeof p.payload === 'object' ? { ...p.payload } : {};
+  if (validArchive) {
+    storedPayload.archiveBase64 = validArchive;
+    storedPayload.filename = storedPayload.filename || summary.filename || summary.path || null;
+    storedPayload.sha256 = storedPayload.sha256 || summary.sha256 || null;
+    storedPayload.size = storedPayload.size ?? summary.size ?? null;
+  } else {
+    delete storedPayload.archiveBase64;
+  }
 
   await tx(async (client) => {
     if (commandId) {
@@ -494,8 +522,8 @@ async function diagnosticMessage(agent: any, msg: any) {
         agent.machine_id,
         agent.id,
         commandId,
-        JSON.stringify(p.summary || {}),
-        JSON.stringify(p.payload || {}),
+        JSON.stringify(summary),
+        JSON.stringify(storedPayload),
       ],
     );
     await appendEvent(client, {

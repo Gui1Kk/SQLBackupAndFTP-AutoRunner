@@ -283,13 +283,97 @@ function Get-AgentCapabilities {
     $hasCli = [bool]($Install -and $Install.CliPath -and (Test-Path -LiteralPath ([string]$Install.CliPath) -PathType Leaf))
     [ordered]@{
         jobList = $true; jobRun = $true; jobRunBackupType = $true; inventoryRefresh = $true
-        diagnostics = $true; commandCancel = $true; agentUpdate = $true
+        diagnostics = $true; diagnosticsDownload = $true; commandCancel = $true; agentUpdate = $true
+        automationManage = $true; localLogs = $true
         jobConfigRead = $hasCli; jobCreate = $hasCli; jobUpdate = $hasCli; jobDelete = $hasCli; jobLogs = $hasCli
         jobEnvironment = $hasCli; jobTestConnection = $hasCli
     }
 }
 
+function Get-AgentAutomationStatus {
+    Import-RemoteAgentCore
+    $supportDir = Get-AutoRunnerDefaultSupportDir
+    $taskName = 'SQLBackupAndFTP AutoRunner'
+    $taskPath = '\SQLBackupAndFTPAuto\'
+    $stateInfo = Get-AutoRunnerInstalledState -SupportDir $supportDir -TaskName $taskName -TaskPath $taskPath
+    $cfg = $null
+    if ($stateInfo.HasConfiguration) {
+        try { $cfg = Read-AutoRunnerJson -Path (Join-Path $supportDir 'config.json') -AllowMissing } catch {}
+    }
+    $taskState = 'Missing'
+    $lastTaskRunAt = $null
+    $nextTaskRunAt = $null
+    try {
+        $taskObj = Get-ScheduledTask -TaskName $taskName -TaskPath $taskPath -ErrorAction SilentlyContinue
+        if ($taskObj) {
+            $taskState = [string]$taskObj.State
+            $taskInfo = Get-ScheduledTaskInfo -TaskName $taskName -TaskPath $taskPath -ErrorAction SilentlyContinue
+            if ($taskInfo) {
+                if ($taskInfo.LastRunTime -and $taskInfo.LastRunTime.Year -gt 1999) {
+                    $lastTaskRunAt = $taskInfo.LastRunTime.ToUniversalTime().ToString('o')
+                }
+                if ($taskInfo.NextRunTime -and $taskInfo.NextRunTime.Year -gt 1999) {
+                    $nextTaskRunAt = $taskInfo.NextRunTime.ToUniversalTime().ToString('o')
+                }
+            }
+        }
+    } catch {}
+    $configuredJobs = @()
+    if ($cfg) {
+        foreach ($j in @(Get-AutoRunnerPropertyValue -InputObject $cfg -Name 'Jobs' -Default @())) {
+            $jName = [string](Get-AutoRunnerPropertyValue -InputObject $j -Name 'Name' -Default '')
+            if ([string]::IsNullOrWhiteSpace($jName)) { continue }
+            $configuredJobs += [ordered]@{
+                name = $jName
+                backupType = [string](Get-AutoRunnerPropertyValue -InputObject $j -Name 'BackupType' -Default 'Default')
+                confirmedAtUtc = (Get-AutoRunnerPropertyValue -InputObject $j -Name 'ConfirmedAtUtc' -Default $null)
+            }
+        }
+    }
+    $exec = if ($cfg) { Get-AutoRunnerPropertyValue -InputObject $cfg -Name 'Execution' -Default $null } else { $null }
+    $log = if ($cfg) { Get-AutoRunnerPropertyValue -InputObject $cfg -Name 'Logging' -Default $null } else { $null }
+    return [ordered]@{
+        installed = [bool]($stateInfo.HasConfiguration -and $stateInfo.HasTask)
+        hasConfiguration = [bool]$stateInfo.HasConfiguration
+        hasTask = [bool]$stateInfo.HasTask
+        taskState = $taskState
+        lastTaskRunAt = $lastTaskRunAt
+        nextTaskRunAt = $nextTaskRunAt
+        appVersion = if ($cfg) { [string](Get-AutoRunnerPropertyValue -InputObject $cfg -Name 'AppVersion' -Default '') } else { '' }
+        updatedAtUtc = if ($cfg) { (Get-AutoRunnerPropertyValue -InputObject $cfg -Name 'UpdatedAtUtc' -Default $null) } else { $null }
+        supportDir = $supportDir
+        jobs = @($configuredJobs)
+        execution = if ($exec) {
+            [ordered]@{
+                startupDelayMinutes = [int](Get-AutoRunnerPropertyValue -InputObject $exec -Name 'StartupDelayMinutes' -Default 0)
+                minimumIntervalHours = [int](Get-AutoRunnerPropertyValue -InputObject $exec -Name 'MinimumIntervalHours' -Default 0)
+                retryCount = [int](Get-AutoRunnerPropertyValue -InputObject $exec -Name 'RetryCount' -Default 0)
+                retryDelayMinutes = [int](Get-AutoRunnerPropertyValue -InputObject $exec -Name 'RetryDelayMinutes' -Default 5)
+                retryOnCliError = [bool](Get-AutoRunnerPropertyValue -InputObject $exec -Name 'RetryOnCliError' -Default $false)
+                serviceWaitSeconds = [int](Get-AutoRunnerPropertyValue -InputObject $exec -Name 'ServiceWaitSeconds' -Default 60)
+                sqlServiceWaitSeconds = [int](Get-AutoRunnerPropertyValue -InputObject $exec -Name 'SqlServiceWaitSeconds' -Default 60)
+                sqlServiceWaitMode = [string](Get-AutoRunnerPropertyValue -InputObject $exec -Name 'SqlServiceWaitMode' -Default 'AnyAutomaticLocal')
+                executionTimeLimitHours = [int](Get-AutoRunnerPropertyValue -InputObject $exec -Name 'ExecutionTimeLimitHours' -Default 8)
+                postJobDelaySeconds = [int](Get-AutoRunnerPropertyValue -InputObject $exec -Name 'PostJobDelaySeconds' -Default 0)
+                stopOnFirstFailure = [bool](Get-AutoRunnerPropertyValue -InputObject $exec -Name 'StopOnFirstFailure' -Default $false)
+                taskRestartOnFailure = [bool](Get-AutoRunnerPropertyValue -InputObject $exec -Name 'TaskRestartOnFailure' -Default $false)
+                taskRestartCount = [int](Get-AutoRunnerPropertyValue -InputObject $exec -Name 'TaskRestartCount' -Default 1)
+                taskRestartIntervalMinutes = [int](Get-AutoRunnerPropertyValue -InputObject $exec -Name 'TaskRestartIntervalMinutes' -Default 15)
+            }
+        } else { $null }
+        logging = if ($log) {
+            [ordered]@{
+                maxSizeMB = [int](Get-AutoRunnerPropertyValue -InputObject $log -Name 'MaxSizeMB' -Default 10)
+                keepFiles = [int](Get-AutoRunnerPropertyValue -InputObject $log -Name 'KeepFiles' -Default 10)
+                retentionDays = [int](Get-AutoRunnerPropertyValue -InputObject $log -Name 'RetentionDays' -Default 90)
+            }
+        } else { $null }
+    }
+}
+
 function Get-AgentMachineInfo {
+    $automation = $null
+    try { $automation = Get-AgentAutomationStatus } catch {}
     [ordered]@{
         stableKey = Get-AgentStableMachineKey
         displayName = $env:COMPUTERNAME
@@ -297,7 +381,7 @@ function Get-AgentMachineInfo {
         osName = [Environment]::OSVersion.Platform.ToString()
         osVersion = [Environment]::OSVersion.VersionString
         architecture = $env:PROCESSOR_ARCHITECTURE
-        metadata = @{ domain = $env:USERDOMAIN }
+        metadata = @{ domain = $env:USERDOMAIN; automation = $automation }
     }
 }
 
@@ -579,7 +663,7 @@ function Optimize-AgentCacheRecord($Record) {
         $compactResult = $null
         $origResult = Get-AutoRunnerPropertyValue -InputObject $completed -Name 'result'
         if ($null -ne $origResult) {
-            if ($recType -in @('getJobLogs', 'getJobConfig', 'getJobEnvironment', 'command.getJobLogs', 'command.getJobConfig', 'command.getJobEnvironment')) {
+            if ($recType -in @('getJobLogs', 'getJobConfig', 'getJobEnvironment', 'collectDiagnostics', 'readLocalLogs', 'listLocalLogs', 'configureAutomation', 'validateAutomation', 'command.getJobLogs', 'command.getJobConfig', 'command.getJobEnvironment', 'command.collectDiagnostics', 'command.readLocalLogs', 'command.listLocalLogs', 'command.configureAutomation', 'command.validateAutomation')) {
                 $compactResult = [ordered]@{ pruned = $true }
             } else {
                 $serializedLen = 0
@@ -844,7 +928,7 @@ function Install-RemoteAgentTask {
     $scriptPath = Join-Path $PSScriptRoot 'AutoRunner.RemoteAgent.ps1'
     $powershell = Get-AutoRunnerWindowsPowerShellPath
     $argLine = Join-AutoRunnerProcessArguments -Arguments @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', $scriptPath, '-Run')
-    $action = New-ScheduledTaskAction -Execute $powershell -Argument $argLine -WorkingDirectory (Split-Path -Parent $scriptPath)
+    $action = New-ScheduledTaskAction -Execute $powershell -Argument $argLine -WorkingDirectory (Join-Path $env:SystemRoot 'System32')
     $trigger = New-ScheduledTaskTrigger -AtStartup; $trigger.Delay = 'PT45S'
     $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
     $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
@@ -1633,15 +1717,511 @@ function Start-AsyncDiagnosticsTask([string]$CommandId) {
             Assert-RemoteAgentSafePath -Path $diag
             $fileItem = Get-Item -LiteralPath $diag -Force -ErrorAction Stop
             $sha256 = Get-AutoRunnerFileHash -Path $diag
-            return [ordered]@{
-                path = [IO.Path]::GetFileName($diag)
-                size = [int64]$fileItem.Length
-                sha256 = $sha256
-                cleanedUp = $true
-                note = 'Diagnóstico processado em diretório isolado e removido após envio do resumo ao Control Plane.'
+            $originalSize = [int64]$fileItem.Length
+            $maxZipBytes = 688128
+            $transferZipPath = $diag
+            $archiveTruncated = $false
+            $trimDir = $null
+            $trimmedZip = $null
+            try {
+                if ($originalSize -gt $maxZipBytes) {
+                    $trimDir = Join-Path $DiagRoot ('trim-' + [Guid]::NewGuid().ToString('N'))
+                    $trimmedZip = Join-Path $DiagRoot ('compact-' + [Guid]::NewGuid().ToString('N') + '.zip')
+                    Expand-Archive -LiteralPath $diag -DestinationPath $trimDir -Force
+                    foreach ($f in @(Get-ChildItem -LiteralPath $trimDir -Recurse -File -Force)) {
+                        if ($f.Length -gt 32768 -and ($f.Extension -match '(?i)^\.(log|txt)$' -or $f.Name -match '(?i)\.log\.\d+$')) {
+                            $raw = [IO.File]::ReadAllText($f.FullName, [Text.Encoding]::UTF8)
+                            $tail = Get-AgentUtf8Tail -Text $raw -MaxBytes 24576
+                            [IO.File]::WriteAllText($f.FullName, ("[truncado para transmissão remota]`r`n" + $tail), (New-Object Text.UTF8Encoding($false)))
+                        }
+                    }
+                    Compress-Archive -Path (Join-Path $trimDir '*') -DestinationPath $trimmedZip -Force
+                    $trimmedItem = Get-Item -LiteralPath $trimmedZip -Force
+                    if ([int64]$trimmedItem.Length -le $maxZipBytes) {
+                        $transferZipPath = $trimmedZip
+                        $archiveTruncated = $true
+                        $sha256 = Get-AutoRunnerFileHash -Path $trimmedZip
+                    }
+                }
+                $bytes = [IO.File]::ReadAllBytes($transferZipPath)
+                $downloadable = ($bytes.Length -le $maxZipBytes)
+                $archiveBase64 = if ($downloadable) { [Convert]::ToBase64String($bytes) } else { $null }
+                return [ordered]@{
+                    path = [IO.Path]::GetFileName($diag)
+                    filename = [IO.Path]::GetFileName($diag)
+                    size = [int64]$bytes.Length
+                    originalSize = $originalSize
+                    sha256 = $sha256
+                    downloadable = $downloadable
+                    archiveTruncated = $archiveTruncated
+                    archiveBase64 = $archiveBase64
+                    cleanedUp = $true
+                    note = if ($downloadable) {
+                        if ($archiveTruncated) { 'Pacote ZIP compactado (logs longos truncados) e enviado ao Control Plane.' }
+                        else { 'Diagnóstico ZIP enviado com segurança ao Control Plane.' }
+                    } else {
+                        "Pacote ZIP excedeu o limite remoto de $maxZipBytes bytes mesmo após compactação; apenas resumo foi enviado."
+                    }
+                }
+            } finally {
+                if ($trimmedZip) { Remove-Item -LiteralPath $trimmedZip -Force -ErrorAction SilentlyContinue }
+                if ($trimDir) { Remove-Item -LiteralPath $trimDir -Recurse -Force -ErrorAction SilentlyContinue }
             }
         } finally {
             Remove-Item -LiteralPath $diag -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function Resolve-AgentLocalLogPath {
+    param(
+        [Parameter(Mandatory = $true)][string]$LogsRoot,
+        [Parameter(Mandatory = $true)][string]$RelativePath
+    )
+    Import-RemoteAgentCore
+    $clean = [string]$RelativePath
+    if ([string]::IsNullOrWhiteSpace($clean)) {
+        throw (New-AgentCommandException 'Caminho de log vazio.' 'INVALID_LOG_PATH')
+    }
+    $clean = $clean.Trim().Replace('/', '\').TrimStart('\')
+    if ($clean.Contains(':') -or $clean -match '[\x00-\x1F\x7F]' -or $clean -match '^[\\/]') {
+        throw (New-AgentCommandException "Caminho de log inválido: $RelativePath" 'INVALID_LOG_PATH')
+    }
+    $parts = @($clean.Split('\'))
+    if ($parts.Count -eq 0 -or ($parts -contains '') -or ($parts -contains '.') -or ($parts -contains '..')) {
+        throw (New-AgentCommandException "Caminho relativo inválido: $RelativePath" 'INVALID_LOG_PATH')
+    }
+    if ($clean -notmatch '(?i)\.(?:log|txt|json)$') {
+        throw (New-AgentCommandException "Extensão de arquivo não permitida: $RelativePath" 'INVALID_LOG_PATH')
+    }
+    $rootFull = [IO.Path]::GetFullPath($LogsRoot).TrimEnd('\')
+    if (Test-AutoRunnerPathHasReparsePoint -Path $rootFull -StopAtPath ([IO.Path]::GetPathRoot($rootFull))) {
+        throw (New-AgentCommandException 'Diretório de logs contém reparse point.' 'UNSAFE_LOG_PATH')
+    }
+    $candidateFull = [IO.Path]::GetFullPath((Join-Path $rootFull $clean))
+    if (-not (Test-AutoRunnerPathIsWithin -ChildPath $candidateFull -ParentPath $rootFull)) {
+        throw (New-AgentCommandException "Caminho fora da pasta de logs: $RelativePath" 'UNSAFE_LOG_PATH')
+    }
+    if (-not (Test-Path -LiteralPath $candidateFull -PathType Leaf)) {
+        throw (New-AgentCommandException "Arquivo de log não encontrado: $RelativePath" 'LOG_FILE_NOT_FOUND')
+    }
+    if (Test-AutoRunnerPathHasReparsePoint -Path $candidateFull -StopAtPath $rootFull) {
+        throw (New-AgentCommandException "Arquivo ou subpasta de log contém reparse point: $RelativePath" 'UNSAFE_LOG_PATH')
+    }
+    return [pscustomobject]@{ FullPath = $candidateFull; RelativePath = $clean.Replace('\', '/') }
+}
+
+function Start-AsyncLocalLogsTask {
+    param(
+        [Parameter(Mandatory = $true)][string]$CommandId,
+        [Parameter(Mandatory = $true)][string]$TaskType,
+        [Parameter(Mandatory = $true)]$Cmd
+    )
+    $modulePath = Join-Path $PSScriptRoot 'AutoRunner.RemoteAgent.psm1'
+    $corePath = Get-RemoteAgentCoreModule
+    return Start-AgentBackgroundTask -CommandId $CommandId -TaskType $TaskType -Parameters @{
+        ModulePath = $modulePath
+        CorePath = $corePath
+        CommandId = $CommandId
+        TaskType = $TaskType
+        Cmd = $Cmd
+        MaxMessageBytes = $script:MaxMessageBytes
+        MaxErrorSummaryChars = $script:MaxErrorSummaryChars
+    } -ScriptBlock {
+        param([string]$ModulePath, [string]$CorePath, [string]$CommandId, [string]$TaskType, $Cmd, [int]$MaxMessageBytes, [int]$MaxErrorSummaryChars)
+        Set-StrictMode -Version 2.0
+        $ErrorActionPreference = 'Stop'
+        Import-Module $CorePath -Force -DisableNameChecking
+        Import-Module $ModulePath -Force -DisableNameChecking
+        try {
+            $cmdPayload = Get-AutoRunnerPropertyValue -InputObject $Cmd -Name 'payload'
+            $supportDir = Get-AutoRunnerDefaultSupportDir
+            $logsRoot = [IO.Path]::GetFullPath((Join-Path $supportDir 'logs')).TrimEnd('\')
+            $resultObj = $null
+            switch ($TaskType) {
+                'listLocalLogs' {
+                    $items = [System.Collections.Generic.List[object]]::new()
+                    if (Test-Path -LiteralPath $logsRoot -PathType Container) {
+                        if (Test-AutoRunnerPathHasReparsePoint -Path $logsRoot -StopAtPath ([IO.Path]::GetPathRoot($logsRoot))) {
+                            throw (New-AgentCommandException 'Diretório de logs contém reparse point.' 'UNSAFE_LOG_PATH')
+                        }
+                        $prefixLen = $logsRoot.Length + 1
+                        $files = @(Get-ChildItem -LiteralPath $logsRoot -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object {
+                            (($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) -and ($_.Extension -match '(?i)^\.(?:log|txt|json)$')
+                        } | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 500)
+                        foreach ($f in $files) {
+                            if (Test-AutoRunnerPathHasReparsePoint -Path $f.FullName -StopAtPath $logsRoot) { continue }
+                            $rel = $f.FullName.Substring($prefixLen).Replace('\', '/')
+                            $folder = Split-Path -Parent $rel
+                            if ([string]::IsNullOrWhiteSpace($folder)) { $folder = 'raiz' } else { $folder = $folder.Replace('\', '/') }
+                            $items.Add([ordered]@{
+                                relativePath = $rel
+                                name = $f.Name
+                                folder = $folder
+                                sizeBytes = [int64]$f.Length
+                                createdAt = $f.CreationTimeUtc.ToString('o')
+                                modifiedAt = $f.LastWriteTimeUtc.ToString('o')
+                            })
+                        }
+                    }
+                    $resultObj = @{ logsRoot = $logsRoot; total = $items.Count; files = @($items.ToArray()) }
+                }
+                'readLocalLogs' {
+                    $relPaths = @(Get-AutoRunnerPropertyValue -InputObject $cmdPayload -Name 'relativePaths' -Default @())
+                    if ($relPaths.Count -eq 0) { throw (New-AgentCommandException 'Informe ao menos um arquivo para download.' 'INVALID_LOG_PATH') }
+                    $filesOut = [System.Collections.Generic.List[object]]::new()
+                    $failedOut = [System.Collections.Generic.List[object]]::new()
+                    $totalBudget = [Math]::Max(65536, [Math]::Min(720000, $MaxMessageBytes - 131072))
+                    $usedBytes = 0
+                    foreach ($rel in $relPaths) {
+                        try {
+                            $resolved = Resolve-AgentLocalLogPath -LogsRoot $logsRoot -RelativePath ([string]$rel)
+                            $info = Get-Item -LiteralPath $resolved.FullPath -Force -ErrorAction Stop
+                            $rawText = ''
+                            $fs = [IO.File]::Open($resolved.FullPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+                            try {
+                                $sr = New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8, $true)
+                                try { $rawText = $sr.ReadToEnd() } finally { $sr.Dispose() }
+                            } finally { $fs.Dispose() }
+                            $cleanText = Protect-AutoRunnerDiagnosticText -Content $rawText
+                            $remaining = [Math]::Max(0, $totalBudget - $usedBytes)
+                            if ($remaining -lt 256) {
+                                $failedOut.Add([ordered]@{ relativePath = $resolved.RelativePath; error = 'Limite de tamanho por transferência atingido; baixe em lotes menores.' })
+                                continue
+                            }
+                            $encodedBytes = [Text.Encoding]::UTF8.GetByteCount($cleanText)
+                            $truncated = $false
+                            if ($encodedBytes -gt $remaining) {
+                                $truncated = $true
+                                $notice = "`r`n... [arquivo truncado para caber no limite da transferência: original $encodedBytes bytes] ...`r`n"
+                                $tailBudget = [Math]::Max(1024, $remaining - [Text.Encoding]::UTF8.GetByteCount($notice))
+                                $cleanText = $notice + (Get-AgentUtf8Tail -Text $cleanText -MaxBytes $tailBudget)
+                                $encodedBytes = [Text.Encoding]::UTF8.GetByteCount($cleanText)
+                            }
+                            $usedBytes += $encodedBytes
+                            $filesOut.Add([ordered]@{
+                                relativePath = $resolved.RelativePath
+                                name = $info.Name
+                                sizeBytes = [int64]$info.Length
+                                createdAt = $info.CreationTimeUtc.ToString('o')
+                                modifiedAt = $info.LastWriteTimeUtc.ToString('o')
+                                truncated = $truncated
+                                content = $cleanText
+                            })
+                        } catch {
+                            $failedOut.Add([ordered]@{ relativePath = [string]$rel; error = $_.Exception.Message })
+                        }
+                    }
+                    $resultObj = @{ files = @($filesOut.ToArray()); failed = @($failedOut.ToArray()) }
+                }
+                'deleteLocalLogs' {
+                    $relPaths = @(Get-AutoRunnerPropertyValue -InputObject $cmdPayload -Name 'relativePaths' -Default @())
+                    if ($relPaths.Count -eq 0) { throw (New-AgentCommandException 'Informe ao menos um arquivo para exclusão.' 'INVALID_LOG_PATH') }
+                    $deletedOut = [System.Collections.Generic.List[string]]::new()
+                    $failedOut = [System.Collections.Generic.List[object]]::new()
+                    foreach ($rel in $relPaths) {
+                        try {
+                            $resolved = Resolve-AgentLocalLogPath -LogsRoot $logsRoot -RelativePath ([string]$rel)
+                            Remove-Item -LiteralPath $resolved.FullPath -Force -ErrorAction Stop
+                            $deletedOut.Add($resolved.RelativePath)
+                        } catch {
+                            $failedOut.Add([ordered]@{ relativePath = [string]$rel; error = $_.Exception.Message })
+                        }
+                    }
+                    $resultObj = @{
+                        deleted = @($deletedOut.ToArray())
+                        failed = @($failedOut.ToArray())
+                        deletedCount = $deletedOut.Count
+                        failedCount = $failedOut.Count
+                    }
+                }
+                default {
+                    throw (New-AgentCommandException "TaskType de logs inválido: $TaskType" 'UNSUPPORTED_COMMAND')
+                }
+            }
+            return [pscustomobject]@{
+                Ok = $true
+                CompletedPayload = [ordered]@{ commandId = $CommandId; status = 'succeeded'; success = $true; result = $resultObj }
+                InventorySnapshot = $null
+                InvalidateCache = $false
+                CacheInstall = $null
+                CacheJobs = $null
+                CacheEnv = $null
+            }
+        } catch {
+            $errCode = [string](Get-AutoRunnerPropertyValue -InputObject $_.Exception.Data -Name 'AgentCommandErrorCode' -Default '')
+            if ([string]::IsNullOrWhiteSpace($errCode) -and $_.Exception.Data -and $_.Exception.Data.Contains('AgentCommandErrorCode')) {
+                $errCode = [string]$_.Exception.Data['AgentCommandErrorCode']
+            }
+            if ([string]::IsNullOrWhiteSpace($errCode)) { $errCode = 'AGENT_COMMAND_ERROR' }
+            $errSummary = Format-AgentUtf8Truncated -Text $_.Exception.Message -MaxBytes $MaxErrorSummaryChars
+            return [pscustomobject]@{ Ok = $false; ErrorCode = $errCode; ErrorSummary = $errSummary; InvalidateCache = $false }
+        }
+    }
+}
+
+function Start-AsyncAutomationCommandTask {
+    param(
+        [Parameter(Mandatory = $true)][string]$CommandId,
+        [Parameter(Mandatory = $true)][string]$TaskType,
+        [Parameter(Mandatory = $true)]$Cmd
+    )
+    $modulePath = Join-Path $PSScriptRoot 'AutoRunner.RemoteAgent.psm1'
+    $corePath = Get-RemoteAgentCoreModule
+    $appRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+    return Start-AgentBackgroundTask -CommandId $CommandId -TaskType $TaskType -Parameters @{
+        ModulePath = $modulePath
+        CorePath = $corePath
+        AppRoot = $appRoot
+        CommandId = $CommandId
+        TaskType = $TaskType
+        Cmd = $Cmd
+        MaxErrorSummaryChars = $script:MaxErrorSummaryChars
+    } -ScriptBlock {
+        param([string]$ModulePath, [string]$CorePath, [string]$AppRoot, [string]$CommandId, [string]$TaskType, $Cmd, [int]$MaxErrorSummaryChars)
+        Set-StrictMode -Version 2.0
+        $ErrorActionPreference = 'Stop'
+        Import-Module $CorePath -Force -DisableNameChecking
+        Import-Module $ModulePath -Force -DisableNameChecking
+        try {
+            $cmdPayload = Get-AutoRunnerPropertyValue -InputObject $Cmd -Name 'payload'
+            $supportDir = Get-AutoRunnerDefaultSupportDir
+            $taskName = 'SQLBackupAndFTP AutoRunner'
+            $taskPath = '\SQLBackupAndFTPAuto\'
+            $powershell = Get-AutoRunnerWindowsPowerShellPath
+            $installScript = Join-Path $AppRoot 'scripts\Install-SQLBackupAndFTP-Auto.ps1'
+            $uninstallScript = Join-Path $AppRoot 'scripts\Uninstall-SQLBackupAndFTP-Auto.ps1'
+            $resultObj = $null
+            $inventorySnapshot = $null
+
+            switch ($TaskType) {
+                'configureAutomation' {
+                    $sec = Test-AutoRunnerExecutionPathSecurity -ExecutablePath $installScript
+                    if (-not $sec.IsSafe) {
+                        throw (New-AgentCommandException ('Instalador da automação em caminho inseguro: ' + ($sec.Issues -join '; ')) 'SECURITY_ERROR')
+                    }
+                    $mode = [string](Get-AutoRunnerPropertyValue -InputObject $cmdPayload -Name 'mode' -Default 'Reconfigure')
+                    if ($mode -notin @('Install', 'Reconfigure')) { $mode = 'Reconfigure' }
+                    $rawJobs = @(Get-AutoRunnerPropertyValue -InputObject $cmdPayload -Name 'jobs' -Default @())
+                    if ($rawJobs.Count -eq 0) {
+                        throw (New-AgentCommandException 'Selecione ao menos um job para configurar a automação.' 'INVALID_AUTOMATION_SPEC')
+                    }
+                    $installInfo = Get-SqlBackupAndFTPInstall -PreferredPath ([string](Get-AutoRunnerPropertyValue -InputObject $cmdPayload -Name 'preferredSqlBackupPath' -Default ''))
+                    $discovery = Get-SqlBakJobs -InstallInfo $installInfo
+                    $discoveredByName = @{}
+                    foreach ($dj in @($discovery.Jobs)) {
+                        $discoveredByName[[string]$dj.Name] = $dj
+                    }
+                    $confirmedBy = [string](Get-AutoRunnerPropertyValue -InputObject $cmdPayload -Name 'confirmedBy' -Default 'CentralWeb')
+                    if ([string]::IsNullOrWhiteSpace($confirmedBy)) { $confirmedBy = 'CentralWeb' }
+                    $reqJobs = [System.Collections.Generic.List[object]]::new()
+                    foreach ($rj in $rawJobs) {
+                        $jName = ([string](Get-AutoRunnerPropertyValue -InputObject $rj -Name 'name' -Default '')).Trim()
+                        if ([string]::IsNullOrWhiteSpace($jName)) { continue }
+                        $discovered = if ($discoveredByName.ContainsKey($jName)) { $discoveredByName[$jName] } else { $null }
+                        $jType = [string](Get-AutoRunnerPropertyValue -InputObject $rj -Name 'type' -Default '')
+                        if ($discovered -and [string]$discovered.Type -ieq 'Restore') {
+                            throw (New-AgentCommandException "Jobs do tipo Restore não podem ser adicionados à automação ($jName)." 'RESTORE_JOB_FORBIDDEN')
+                        }
+                        if ($jType -ieq 'Restore') {
+                            throw (New-AgentCommandException "Jobs do tipo Restore não podem ser adicionados à automação ($jName)." 'RESTORE_JOB_FORBIDDEN')
+                        }
+                        $reqJobs.Add([ordered]@{
+                            Name = $jName
+                            BackupType = [string](Get-AutoRunnerPropertyValue -InputObject $rj -Name 'backupType' -Default 'Default')
+                            Source = if ($discovered -and $discovered.Source) { [string]$discovered.Source } else { [string](Get-AutoRunnerPropertyValue -InputObject $rj -Name 'source' -Default 'CentralWeb') }
+                            Type = if ($discovered -and $discovered.Type) { [string]$discovered.Type } elseif ($jType) { $jType } else { 'Backup' }
+                            IsScheduled = if ($discovered) { $discovered.IsScheduled } else { (Get-AutoRunnerPropertyValue -InputObject $rj -Name 'isScheduled' -Default $null) }
+                            LastRunAt = if ($discovered) { $discovered.LastRunAt } else { $null }
+                            ConfirmedByTechnician = $true
+                            ConfirmedAtUtc = ([DateTime]::UtcNow.ToString('o'))
+                            ConfirmedBy = $confirmedBy
+                            ConfirmationReason = 'Configuração remota via Central AutoRunner'
+                        })
+                    }
+                    if ($reqJobs.Count -eq 0) {
+                        throw (New-AgentCommandException 'Nenhum job válido selecionado para a automação.' 'INVALID_AUTOMATION_SPEC')
+                    }
+                    $defaults = New-AutoRunnerDefaultConfig -InstallInfo $installInfo -Jobs @($reqJobs.ToArray())
+                    $reqExec = Get-AutoRunnerPropertyValue -InputObject $cmdPayload -Name 'execution'
+                    $execMap = [ordered]@{}
+                    foreach ($prop in $defaults.Execution.Keys) { $execMap[$prop] = $defaults.Execution[$prop] }
+                    if ($reqExec) {
+                        foreach ($pair in @(
+                            @('startupDelayMinutes','StartupDelayMinutes'),
+                            @('minimumIntervalHours','MinimumIntervalHours'),
+                            @('retryCount','RetryCount'),
+                            @('retryDelayMinutes','RetryDelayMinutes'),
+                            @('retryOnCliError','RetryOnCliError'),
+                            @('serviceWaitSeconds','ServiceWaitSeconds'),
+                            @('sqlServiceWaitSeconds','SqlServiceWaitSeconds'),
+                            @('sqlServiceWaitMode','SqlServiceWaitMode'),
+                            @('executionTimeLimitHours','ExecutionTimeLimitHours'),
+                            @('postJobDelaySeconds','PostJobDelaySeconds'),
+                            @('stopOnFirstFailure','StopOnFirstFailure'),
+                            @('taskRestartOnFailure','TaskRestartOnFailure'),
+                            @('taskRestartCount','TaskRestartCount'),
+                            @('taskRestartIntervalMinutes','TaskRestartIntervalMinutes')
+                        )) {
+                            $v = Get-AutoRunnerPropertyValue -InputObject $reqExec -Name $pair[0]
+                            if ($null -ne $v) { $execMap[$pair[1]] = $v }
+                        }
+                    }
+                    $reqLog = Get-AutoRunnerPropertyValue -InputObject $cmdPayload -Name 'logging'
+                    $logMap = [ordered]@{}
+                    foreach ($prop in $defaults.Logging.Keys) { $logMap[$prop] = $defaults.Logging[$prop] }
+                    if ($reqLog) {
+                        foreach ($pair in @(@('maxSizeMB','MaxSizeMB'), @('keepFiles','KeepFiles'), @('retentionDays','RetentionDays'))) {
+                            $v = Get-AutoRunnerPropertyValue -InputObject $reqLog -Name $pair[0]
+                            if ($null -ne $v) { $logMap[$pair[1]] = $v }
+                        }
+                    }
+                    $scratch = New-AutoRunnerPrivilegedScratchDirectory -Prefix 'AlphaAutoRunner-RemoteAuto-'
+                    try {
+                        $reqPath = Join-Path $scratch 'install-request.json'
+                        $reqObj = [ordered]@{
+                            Product = 'SQLBackupAndFTP AutoRunner'
+                            PreferredSqlBackupPath = $installInfo.InstallDir
+                            Jobs = @($reqJobs.ToArray())
+                            Execution = $execMap
+                            Logging = $logMap
+                        }
+                        $reqSha = Write-AutoRunnerJsonAtomic -InputObject $reqObj -Path $reqPath -Depth 20
+                        $args = @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', $installScript, '-Mode', $mode, '-SupportDir', $supportDir, '-RequestFile', $reqPath, '-RequestSha256', $reqSha, '-Quiet')
+                        $psi = New-Object Diagnostics.ProcessStartInfo
+                        $psi.FileName = $powershell
+                        $psi.Arguments = (Join-AutoRunnerProcessArguments -Arguments $args)
+                        $psi.WorkingDirectory = (Join-Path $env:SystemRoot 'System32')
+                        $psi.UseShellExecute = $false
+                        $psi.CreateNoWindow = $true
+                        $psi.RedirectStandardOutput = $true
+                        $psi.RedirectStandardError = $true
+                        $p = [Diagnostics.Process]::Start($psi)
+                        $stdout = $p.StandardOutput.ReadToEnd()
+                        $stderr = $p.StandardError.ReadToEnd()
+                        if (-not $p.WaitForExit(180000)) {
+                            try { $p.Kill() } catch {}
+                            throw (New-AgentCommandException 'Tempo limite ao instalar/reconfigurar automação local.' 'AUTOMATION_TIMEOUT')
+                        }
+                        if ($p.ExitCode -ne 0) {
+                            $installLogTail = ''
+                            try {
+                                $ilPath = Join-Path $supportDir 'logs\install.log'
+                                if (Test-Path -LiteralPath $ilPath -PathType Leaf) {
+                                    $installLogTail = ((Get-Content -LiteralPath $ilPath -Tail 8 -ErrorAction SilentlyContinue) -join ' | ')
+                                }
+                            } catch {}
+                            $errText = @($stderr.Trim(), $stdout.Trim(), $installLogTail.Trim()) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 2
+                            throw (New-AgentCommandException ("Falha ao aplicar automação (código $($p.ExitCode)): " + ($errText -join ' — ')) 'AUTOMATION_INSTALL_FAILED')
+                        }
+                        $autoState = Get-AgentAutomationStatus
+                        try { $inventorySnapshot = Get-RemoteAgentInventory } catch {}
+                        $resultObj = @{ mode = $mode; installed = [bool]$autoState.installed; automation = $autoState }
+                    } finally {
+                        try { Remove-AutoRunnerPrivilegedScratchDirectory -Path $scratch -AllowedPrefixes @('AlphaAutoRunner-RemoteAuto-') } catch {}
+                    }
+                }
+                'repairAutomation' {
+                    $sec = Test-AutoRunnerExecutionPathSecurity -ExecutablePath $installScript
+                    if (-not $sec.IsSafe) {
+                        throw (New-AgentCommandException ('Instalador da automação em caminho inseguro: ' + ($sec.Issues -join '; ')) 'SECURITY_ERROR')
+                    }
+                    $cfgPath = Join-Path $supportDir 'config.json'
+                    if (-not (Test-Path -LiteralPath $cfgPath -PathType Leaf)) {
+                        throw (New-AgentCommandException 'Não existe configuração de automação para reparar. Use Instalar automação.' 'AUTOMATION_NOT_CONFIGURED')
+                    }
+                    $args = @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', $installScript, '-Mode', 'Repair', '-SupportDir', $supportDir, '-Quiet')
+                    $psi = New-Object Diagnostics.ProcessStartInfo
+                    $psi.FileName = $powershell
+                    $psi.Arguments = (Join-AutoRunnerProcessArguments -Arguments $args)
+                    $psi.WorkingDirectory = (Join-Path $env:SystemRoot 'System32')
+                    $psi.UseShellExecute = $false
+                    $psi.CreateNoWindow = $true
+                    $psi.RedirectStandardOutput = $true
+                    $psi.RedirectStandardError = $true
+                    $p = [Diagnostics.Process]::Start($psi)
+                    $stdout = $p.StandardOutput.ReadToEnd()
+                    $stderr = $p.StandardError.ReadToEnd()
+                    if (-not $p.WaitForExit(180000)) {
+                        try { $p.Kill() } catch {}
+                        throw (New-AgentCommandException 'Tempo limite ao reparar automação local.' 'AUTOMATION_TIMEOUT')
+                    }
+                    if ($p.ExitCode -ne 0) {
+                        $errDetail = @($stderr.Trim(), $stdout.Trim()) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1
+                        throw (New-AgentCommandException ("Falha ao reparar automação (código $($p.ExitCode)): $errDetail") 'AUTOMATION_REPAIR_FAILED')
+                    }
+                    $autoState = Get-AgentAutomationStatus
+                    try { $inventorySnapshot = Get-RemoteAgentInventory } catch {}
+                    $resultObj = @{ repaired = $true; automation = $autoState }
+                }
+                'removeAutomation' {
+                    $sec = Test-AutoRunnerExecutionPathSecurity -ExecutablePath $uninstallScript
+                    if (-not $sec.IsSafe) {
+                        throw (New-AgentCommandException ('Desinstalador da automação em caminho inseguro: ' + ($sec.Issues -join '; ')) 'SECURITY_ERROR')
+                    }
+                    $args = @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', $uninstallScript, '-SupportDir', $supportDir, '-Quiet')
+                    $psi = New-Object Diagnostics.ProcessStartInfo
+                    $psi.FileName = $powershell
+                    $psi.Arguments = (Join-AutoRunnerProcessArguments -Arguments $args)
+                    $psi.WorkingDirectory = (Join-Path $env:SystemRoot 'System32')
+                    $psi.UseShellExecute = $false
+                    $psi.CreateNoWindow = $true
+                    $psi.RedirectStandardOutput = $true
+                    $psi.RedirectStandardError = $true
+                    $p = [Diagnostics.Process]::Start($psi)
+                    $stdout = $p.StandardOutput.ReadToEnd()
+                    $stderr = $p.StandardError.ReadToEnd()
+                    if (-not $p.WaitForExit(120000)) {
+                        try { $p.Kill() } catch {}
+                        throw (New-AgentCommandException 'Tempo limite ao remover automação local.' 'AUTOMATION_TIMEOUT')
+                    }
+                    if ($p.ExitCode -ne 0) {
+                        $errDetail = @($stderr.Trim(), $stdout.Trim()) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1
+                        throw (New-AgentCommandException ("Falha ao remover automação (código $($p.ExitCode)): $errDetail") 'AUTOMATION_REMOVE_FAILED')
+                    }
+                    $autoState = Get-AgentAutomationStatus
+                    try { $inventorySnapshot = Get-RemoteAgentInventory } catch {}
+                    $resultObj = @{ removed = $true; automation = $autoState }
+                }
+                'validateAutomation' {
+                    $validation = Test-AutoRunnerInstallation -SupportDir $supportDir -TaskName $taskName -TaskPath $taskPath
+                    $autoState = Get-AgentAutomationStatus
+                    try { $inventorySnapshot = Get-RemoteAgentInventory } catch {}
+                    $checksOut = @()
+                    foreach ($c in @($validation.Checks)) {
+                        $checksOut += [ordered]@{
+                            name = [string]$c.Name
+                            ok = [bool]$c.Ok
+                            detail = [string]$c.Detail
+                        }
+                    }
+                    $resultObj = @{
+                        isValid = [bool]$validation.IsValid
+                        checks = $checksOut
+                        automation = $autoState
+                    }
+                }
+                default {
+                    throw (New-AgentCommandException "TaskType de automação inválido: $TaskType" 'UNSUPPORTED_COMMAND')
+                }
+            }
+            return [pscustomobject]@{
+                Ok = $true
+                CompletedPayload = [ordered]@{ commandId = $CommandId; status = 'succeeded'; success = $true; result = $resultObj }
+                InventorySnapshot = $inventorySnapshot
+                InvalidateCache = $false
+                CacheInstall = $null
+                CacheJobs = $null
+                CacheEnv = $null
+            }
+        } catch {
+            $errCode = [string](Get-AutoRunnerPropertyValue -InputObject $_.Exception.Data -Name 'AgentCommandErrorCode' -Default '')
+            if ([string]::IsNullOrWhiteSpace($errCode) -and $_.Exception.Data -and $_.Exception.Data.Contains('AgentCommandErrorCode')) {
+                $errCode = [string]$_.Exception.Data['AgentCommandErrorCode']
+            }
+            if ([string]::IsNullOrWhiteSpace($errCode)) { $errCode = 'AGENT_COMMAND_ERROR' }
+            $errSummary = Format-AgentUtf8Truncated -Text $_.Exception.Message -MaxBytes $MaxErrorSummaryChars
+            return [pscustomobject]@{ Ok = $false; ErrorCode = $errCode; ErrorSummary = $errSummary; InvalidateCache = $false }
         }
     }
 }
@@ -2072,7 +2652,22 @@ function Complete-AgentBackgroundTasks {
                         } catch {}
                     }
                 } else {
-                    $diagPayload = @{ commandId = $key; summary = $result; payload = @{} }
+                    $diagArchive = Get-AutoRunnerPropertyValue -InputObject $result -Name 'archiveBase64'
+                    $summaryObj = [ordered]@{}
+                    foreach ($propName in @('path', 'filename', 'size', 'originalSize', 'sha256', 'downloadable', 'archiveTruncated', 'cleanedUp', 'note')) {
+                        $val = Get-AutoRunnerPropertyValue -InputObject $result -Name $propName
+                        if ($null -ne $val) { $summaryObj[$propName] = $val }
+                    }
+                    $diagPayloadObj = [ordered]@{}
+                    if ($diagArchive) {
+                        $diagPayloadObj = [ordered]@{
+                            archiveBase64 = $diagArchive
+                            filename = $summaryObj['filename']
+                            sha256 = $summaryObj['sha256']
+                            size = $summaryObj['size']
+                        }
+                    }
+                    $diagPayload = @{ commandId = $key; summary = $summaryObj; payload = $diagPayloadObj }
                     $done = [ordered]@{ commandId = $key; status = 'succeeded'; success = $true; result = $result }
                     $extra = @{ type = 'diagnostic.completed'; payload = $diagPayload }
                     Save-CachedAgentCommand -CommandId $key -Type 'collectDiagnostics' -CompletedPayload $done -ExtraEnvelope $extra -PendingDelivery $true
@@ -2110,7 +2705,7 @@ function Complete-AgentBackgroundTasks {
                     }
                 }
             }
-            { $_ -in @('getJobConfig', 'getJobEnvironment', 'testJobConnection', 'createJob', 'updateJob', 'deleteJob', 'getJobLogs') } {
+            { $_ -in @('getJobConfig', 'getJobEnvironment', 'testJobConnection', 'createJob', 'updateJob', 'deleteJob', 'getJobLogs', 'configureAutomation', 'repairAutomation', 'removeAutomation', 'validateAutomation', 'listLocalLogs', 'readLocalLogs', 'deleteLocalLogs') } {
                 $tType = [string]$task.TaskType
                 $ok = ($null -eq $errMsg) -and ($null -ne $result) -and [bool](Get-AutoRunnerPropertyValue -InputObject $result -Name 'Ok' -Default $false)
                 if ($ok) {
@@ -2243,6 +2838,16 @@ function Process-AgentCommand($Socket, $Message, $Running, $BackgroundTasks) {
                 $cJobs = if ($null -ne $script:JobsCache -and $nowCmd -lt $script:JobsCacheExpiresUtc) { $script:JobsCache } else { $null }
                 $cEnv = if ($tType -eq 'getJobEnvironment' -and $null -ne $script:JobEnvCache -and $nowCmd -lt $script:JobEnvCacheExpiresUtc) { $script:JobEnvCache } else { $null }
                 $BackgroundTasks[$commandId] = Start-AsyncJobCommandTask -CommandId $commandId -TaskType $tType -Cmd $cmd -CachedInstall $cInstall -CachedJobs $cJobs -CachedEnv $cEnv
+            }
+            { $_ -in @('command.configureAutomation', 'command.repairAutomation', 'command.removeAutomation', 'command.validateAutomation') } {
+                $tType = $cmdType.Substring('command.'.Length)
+                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.accepted' @{ commandId = $commandId } $commandId)
+                $BackgroundTasks[$commandId] = Start-AsyncAutomationCommandTask -CommandId $commandId -TaskType $tType -Cmd $cmd
+            }
+            { $_ -in @('command.listLocalLogs', 'command.readLocalLogs', 'command.deleteLocalLogs') } {
+                $tType = $cmdType.Substring('command.'.Length)
+                Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.accepted' @{ commandId = $commandId } $commandId)
+                $BackgroundTasks[$commandId] = Start-AsyncLocalLogsTask -CommandId $commandId -TaskType $tType -Cmd $cmd
             }
             'command.collectDiagnostics' {
                 Send-AgentEnvelope $Socket (New-AgentEnvelope 'command.accepted' @{ commandId = $commandId } $commandId)
