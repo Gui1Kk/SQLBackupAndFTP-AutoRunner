@@ -57,6 +57,10 @@
       "destination": "/api/panel?file=docs-theme.js"
     },
     {
+      "source": "/sw.js",
+      "destination": "/api/panel?file=sw.js"
+    },
+    {
       "source": "/",
       "destination": "/api/panel?file=index.html"
     },

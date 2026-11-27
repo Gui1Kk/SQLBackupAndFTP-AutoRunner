@@ -22,6 +22,7 @@ const FILES = new Map<string, PanelFileSpec>([
   ['scalar-init.js', { path: 'apps/central-web/scalar-init.js', type: 'text/javascript; charset=utf-8', cache: 'public, max-age=31536000, immutable' }],
   ['webhook-guide.html', { path: 'apps/central-web/webhook-guide.html', type: 'text/html; charset=utf-8', cache: 'no-store' }],
   ['docs-theme.js', { path: 'apps/central-web/docs-theme.js', type: 'text/javascript; charset=utf-8', cache: 'public, max-age=31536000, immutable' }],
+  ['sw.js', { path: 'apps/central-web/sw.js', type: 'text/javascript; charset=utf-8', cache: 'no-cache' }],
 ]);
 
 const CACHE = new Map<string, CachedAsset>();

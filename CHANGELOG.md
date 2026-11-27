@@ -32,6 +32,12 @@ Gestão remota completa da automação no boot, download de diagnósticos `.zip`
 - Novas rotas `/api/v1/account*` e `/api/v1/auth/options`; migration `004_account_center` (aplicada automaticamente no deploy de produção da Vercel e no Docker).
 - `?v=central-web-10`.
 
+### Central Web: abertura instantânea, tema e ícones
+- **Service worker** (`sw.js`) grava o site inteiro (página, `app.js`, `app.css`, tema e logo) no primeiro acesso; as visitas seguintes abrem do cache, e a página é atualizada em segundo plano. API, GraphQL, downloads e WebSocket nunca são cacheados. Depois de um deploy, a nova versão assume e a página recarrega uma vez (se nenhuma janela estiver aberta).
+- **Sem piscar a tela de login:** um navegador que já estava logado abre direto no painel enquanto a sessão é confirmada. O último painel (por usuário, até 7 dias) aparece na hora e é atualizado em seguida; a última tela visitada é lembrada. Sair apaga esses dados do navegador.
+- **Ícones no topo:** sol/lua no lugar de "Modo claro/escuro", com animação ao clicar e ao passar o mouse, e troca de tema suave (≈280 ms); seta circular no lugar de "Atualizar painel", que ensaia um giro ao passar o mouse.
+- **Modo claro é o padrão**; a última escolha fica salva no navegador. `?v=central-web-18`.
+
 ### Senha mínima de 6 caracteres
 - A exigência mínima de senha caiu de 12 para 6 caracteres (Better Auth, criação de usuários, troca de senha e telas). `?v=central-web-17`.
 
