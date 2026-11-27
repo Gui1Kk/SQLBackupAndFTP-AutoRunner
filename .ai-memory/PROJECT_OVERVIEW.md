@@ -2,7 +2,7 @@
 
 ## Objetivo e usuários
 
-O SQLBackupAndFTP AutoRunner, da Alpha Software, garante que os jobs existentes do SQLBackupAndFTP rodem automaticamente após o boot do Windows. Ele também permite que a equipe de suporte (AlphaExpress) acompanhe e opere as máquinas dos clientes pela Central AutoRunner (https://alpha-autorunner.vercel.app).
+O SQLBackupAndFTP AutoRunner, de Guilherme Gonçalves Dalanhol (dono, administrador e desenvolvedor), garante que os jobs existentes do SQLBackupAndFTP rodem automaticamente após o boot do Windows. Ele também permite que a equipe de suporte (AlphaExpress) acompanhe e opere as máquinas dos clientes pela Central AutoRunner (https://alpha-autorunner.vercel.app).
 
 Usuários:
 - técnicos e clientes, que instalam o app Windows;

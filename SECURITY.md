@@ -2,7 +2,7 @@
 
 Não publique vulnerabilidades, credenciais, bases de clientes, logs com dados pessoais ou caminhos internos em issues públicas.
 
-Para relatar uma falha de segurança, encaminhe o diagnóstico pelos canais internos da Alpha Software.
+Para relatar uma falha de segurança, encaminhe o diagnóstico diretamente ao mantenedor, Guilherme Gonçalves Dalanhol.
 
 Inclua:
 

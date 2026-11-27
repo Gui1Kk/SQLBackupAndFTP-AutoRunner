@@ -1,5 +1,28 @@
 # Decisões
 
+## 2026-11-26 — Titularidade: Guilherme Gonçalves Dalanhol é o dono; Alpha Software é cliente
+
+- **Escolha:** licença, README, SECURITY, metadados dos executáveis (`CompanyName`, `LegalCopyright`), `Manufacturer` do MSI, `Publisher` em Programas e Recursos, rodapé do Manager e documentos de produto passam a indicar Guilherme Gonçalves Dalanhol como dono, administrador e desenvolvedor. A Alpha Software passa a ser cliente licenciada.
+- **Mantido por compatibilidade:** o texto `Alpha Software` em caminhos (`Program Files`, `HKLM/HKCU\Software\Alpha Software\...`, `\Alpha Software\` no Agendador), nomes de mutex, namespaces .NET, AppUserModelID e na semente do `UpgradeCode` do MSI. Trocar exige migração de registro, tarefas e identidade dos agentes; sem ela, upgrades e agentes matriculados quebram.
+- **Fora do repositório:** o domínio `alpha-autorunner.vercel.app` (Vercel) e o nome da organização "Alpha Software" já gravada no banco de produção, que agora representa o cliente.
+
+## 2026-11-26 — Contas criadas pelo administrador da plataforma
+
+- **Escolha:** sem cadastro público; o cliente fala com o dono pelo WhatsApp (QR Code e link `wa.me/qr` fixos no card de contato; sem variável de ambiente e sem o número no repositório público) e o `platform_owner` cria a conta no painel **Administrador**.
+- **Acesso por usuário:** `ar_account_profiles.access_status` (`active`/`inactive`) e `access_expires_at` (fim do dia escolhido, horário de Brasília). O hook `databaseHooks.session.create.before` do Better Auth recusa o login; `getPrincipal`, `requireAccount` e o gateway de tempo real derrubam sessões já abertas.
+- **Sem plugin `admin` do Better Auth:** ele exigiria novas colunas em `"user"`/`"session"` via `auth migrate`; usamos `auth.$context.internalAdapter` (`createUser`, `linkAccount`, `updatePassword`), o mesmo caminho do plugin.
+- **Uma organização por conta de cliente** (`ar_user_roles`), coerente com a resolução do papel em `getPrincipal`.
+- **O `platform_owner` nunca é bloqueado**, para o dono não se trancar fora.
+
+## 2026-11-26 — Central de Contas (#51): escopo e armazenamento
+
+- **Escolha:** perfil PF/PJ em `ar_account_profiles` e avatar sanitizado em `ar_account_avatars` (`bytea` no PostgreSQL), sem FK para a tabela `"user"` do Better Auth porque o `auth migrate` roda depois dos scripts de init no Docker.
+- **Sanitização sem dependência nova:** o avatar não é re-encodado; o arquivo é reconstruído com allowlist de chunks/segmentos (PNG, JPEG, WebP), limite de 512 KB e 4096 px, e bytes após o fim da imagem descartados.
+- **Sessões:** listagem e revogação próprias (`/api/v1/account/sessions`) direto na tabela `"session"`, para nunca devolver tokens do Better Auth ao navegador.
+- **CNPJ:** aceita o formato alfanumérico (IN RFB 2.229/2024, emitido desde julho de 2026).
+- **Adiado:** redefinição de senha por e-mail, verificação de e-mail e convites dependem de um provedor de e-mail (decisão de produto pendente); 2FA/TOTP e gestão de usuários por organização ficaram para a parte 2 da issue.
+- **Evidência:** 20 checks de integração contra PostgreSQL 17 local, fluxo completo no navegador e testes unitários.
+
 ## 2026-11-26 — Religar o GitHub Actions
 
 - **Contexto:** o `qa.yml` estava desligado de propósito (`if: false`, apenas `workflow_call`), e os testes V301 exigiam isso.

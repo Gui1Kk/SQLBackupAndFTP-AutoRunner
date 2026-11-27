@@ -74,6 +74,8 @@ A interface continua sendo PowerShell/WinForms, mas não depende da identidade v
 - preferências: `HKCU\Software\Alpha Software\SQLBackupAndFTP AutoRunner`;
 - registro da aplicação: `HKLM\Software\Alpha Software\SQLBackupAndFTP AutoRunner`.
 
+O segmento `Alpha Software` nesses caminhos, na pasta `\Alpha Software\` do Agendador de Tarefas e nos nomes de mutex é um identificador legado, mantido para não quebrar atualizações e agentes já matriculados. O software pertence a Guilherme Gonçalves Dalanhol; a Alpha Software é cliente.
+
 ## Segurança
 
 Arquivos executados como `SYSTEM` são validados por hash e por ACL. Caminhos da CLI e seus ancestrais são recusados quando graváveis por identidades amplas. Manifesto, configuração e estado são escritos de forma atômica. A remoção não segue links e não opera fora das raízes registradas.

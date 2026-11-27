@@ -513,7 +513,7 @@ function Write-ApplicationRegistry([string]$Destination,[bool]$HasDesktopShortcu
     $uninstall='"'+$setup+'" /uninstall'
     $repair='"'+$setup+'" /repair'
     foreach($entry in ([ordered]@{
-        DisplayName='SQLBackupAndFTP AutoRunner';DisplayVersion=$version;Publisher='Alpha Software';InstallLocation=$Destination;DisplayIcon=((Join-Path $Destination 'SQLBackupAndFTP-AutoRunner.exe')+',0');UninstallString=$uninstall;QuietUninstallString=($uninstall+' /silent');ModifyPath=$repair;InstallDate=(Get-Date -Format 'yyyyMMdd')
+        DisplayName='SQLBackupAndFTP AutoRunner';DisplayVersion=$version;Publisher='Guilherme Gonçalves Dalanhol';InstallLocation=$Destination;DisplayIcon=((Join-Path $Destination 'SQLBackupAndFTP-AutoRunner.exe')+',0');UninstallString=$uninstall;QuietUninstallString=($uninstall+' /silent');ModifyPath=$repair;InstallDate=(Get-Date -Format 'yyyyMMdd')
     }).GetEnumerator()){
         New-ItemProperty -Path $uninstallKey -Name $entry.Key -Value $entry.Value -PropertyType String -Force|Out-Null
     }

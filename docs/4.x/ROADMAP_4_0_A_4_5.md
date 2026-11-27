@@ -23,7 +23,7 @@ Cada marco termina num PR com QA local registrado (o CI continua bloqueado por c
 
 ## Pontos de decisão do produto
 
-São decisões da Alpha Software, não técnicas:
+São decisões de Guilherme Gonçalves Dalanhol (dono do produto), não técnicas:
 
 1. **Assinar os binários a partir da 4.0?** Reduz falsos positivos, mas é irreversível: pela política do updater, todas as releases seguintes precisam ser assinadas pela mesma cadeia.
 2. **Atribuição do Slint** (widget `AboutSlint` ou selo na página de download) ou licença comercial, se o Slint vencer o M4.

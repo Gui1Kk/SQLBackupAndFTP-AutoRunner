@@ -1,5 +1,25 @@
 # Changelog
 
+## Não lançado (main)
+
+### Central Web: animações e tela de acesso (#50, PR #54)
+- Animações curtas (120–220 ms) em botões, campos, navegação, views, abas, cards, toasts e modais (entrada, saída e troca de conteúdo), spinner em ações assíncronas e destaque das linhas que mudam em tempo real. `prefers-reduced-motion` desliga tudo.
+- Tela de acesso com gradientes em camadas, grade em CSS, lista de recursos e prévia decorativa da frota, responsiva e sem estilo ou script inline.
+
+### Central de Contas (#51)
+- Cadastro público opcional (`ALLOW_PUBLIC_SIGNUP=true`) com escolha de conta Pessoal (PF) ou Empresarial (PJ). A conta nasce sem acesso a dados até um administrador vinculá-la a uma organização.
+- **Minha conta** (clique no nome no topo): perfil PF (nome, CPF, telefone, cargo) ou PJ (razão social, nome fantasia, CNPJ inclusive alfanumérico, e-mails financeiro/técnico, endereço, UF, telefone, organização vinculada), foto de perfil, troca de senha e sessões ativas com encerramento individual ou em massa.
+- Foto de perfil: PNG, JPEG ou WebP até 512 KB e 4096 px; assinatura conferida com o tipo declarado, metadados (EXIF/XMP/texto) e bytes após o fim da imagem removidos, SVG recusado; servida autenticada com `nosniff` e CSP `sandbox`.
+- Novas rotas `/api/v1/account*` e `/api/v1/auth/options`; migration `004_account_center` (aplicada automaticamente no deploy de produção da Vercel e no Docker).
+- `?v=central-web-10`.
+
+### Administração da plataforma (ajuste do #51)
+- Cadastro público continua desligado. Em **Criar conta**, a tela de login mostra **Fale com o administrador**, com o QR Code e o botão do WhatsApp do dono (link `wa.me/qr`, sem expor o número no código). O mesmo contato vale para renovar o acesso e redefinir a senha.
+- Botão **Administrador** no topo (somente `platform_owner`): lista de usuários com busca e filtro por situação (ativos, expiram em 7 dias, expirados, inativos); criação de contas PF/PJ com senha inicial gerada, organização e papel; edição; **Inativar/Reativar**; data **Acesso liberado até** com atalhos +30 dias, +1 ano e sem limite; redefinição de senha.
+- Login recusado (`ACCOUNT_INACTIVE` / `ACCOUNT_EXPIRED`) quando a conta está inativa ou a data passou. Sessões abertas caem na próxima requisição (REST, GraphQL e tempo real). O administrador da plataforma nunca é bloqueado.
+- Novas rotas `/api/v1/admin/users*`; migration `005_platform_admin`; **Minha conta** mostra "Acesso até".
+- `?v=central-web-14`.
+
 ## 3.5.4
 
 Correções no Remote Agent, geração `.jobx`, exportação de diagnóstico no OneDrive, fluxo de atualização e UX da Central Web (`PR #52`):

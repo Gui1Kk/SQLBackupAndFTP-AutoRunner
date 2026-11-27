@@ -7,7 +7,7 @@
   <title>Central AutoRunner</title>
   <link rel="icon" href="/assets/AutoRunner.png">
   <script src="/docs-theme.js?v=central-web-2"></script>
-  <link rel="stylesheet" href="/app.css?v=central-web-9">
+  <link rel="stylesheet" href="/app.css?v=central-web-15">
 </head>
 <body>
   <a class="skip-link" href="#main">Pular para o conteúdo</a>
@@ -20,6 +20,17 @@
       <div class="auth-heading">
         <h1>Central de backups</h1>
         <p>Monitore os agentes, acompanhe execuções e gerencie os backups dos seus clientes.</p>
+        <ul class="auth-features" aria-label="Recursos da Central">
+          <li><strong>Execução no boot</strong><span>Jobs rodam como SYSTEM pelo Agendador de Tarefas, sem login.</span></li>
+          <li><strong>Agente seguro</strong><span>Conexão de saída cifrada, sem portas abertas no cliente.</span></li>
+          <li><strong>Tempo real</strong><span>Falhas, execuções e presença dos agentes na hora.</span></li>
+          <li><strong>Integrações</strong><span>Webhooks assinados e API com chaves por organização.</span></li>
+        </ul>
+      </div>
+      <div class="auth-preview" aria-hidden="true">
+        <div class="auth-preview-row"><span class="auth-preview-dot online"></span><b>SRV-CLIENTE-01</b><span class="status succeeded">Concluído</span></div>
+        <div class="auth-preview-row"><span class="auth-preview-dot online"></span><b>ERP-MATRIZ</b><span class="status running">Executando</span></div>
+        <div class="auth-preview-row"><span class="auth-preview-dot"></span><b>FILIAL-SUL</b><span class="status queued">Em fila</span></div>
       </div>
     </div>
     <div class="auth-content">
@@ -29,11 +40,42 @@
         <label>Senha<input id="password" type="password" autocomplete="current-password" required></label>
         <button type="submit" class="primary">Entrar</button>
         <div id="loginError" class="error" role="alert"></div>
+        <p class="auth-hint muted">Esqueceu a senha? Fale com o administrador da Central para redefini-la.</p>
+        <p id="signupSwitch" class="auth-switch">Ainda não tem conta? <button type="button" class="text-button" data-auth-mode="signup">Criar conta</button></p>
         <div class="auth-download">
           <a href="/download/windows">Baixar AutoRunner para Windows</a>
           <span class="muted" data-installer-meta>Instalador .exe · x64</span>
         </div>
       </form>
+      <form id="signupForm" class="auth-card hidden">
+        <h2>Criar conta</h2>
+        <fieldset class="account-type-toggle">
+          <legend>Tipo de conta</legend>
+          <label class="check-row"><input type="radio" name="signupType" value="personal" checked> Pessoal (PF)</label>
+          <label class="check-row"><input type="radio" name="signupType" value="business"> Empresarial (PJ)</label>
+        </fieldset>
+        <label><span id="signupNameLabel">Nome completo</span><input id="signupName" autocomplete="name" minlength="2" maxlength="160" required></label>
+        <label>E-mail<input id="signupEmail" type="email" autocomplete="email" required></label>
+        <label>Senha<input id="signupPassword" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
+        <label>Confirmar senha<input id="signupConfirm" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
+        <p class="auth-hint muted">Mínimo de 12 caracteres. A conta só acessa dados de clientes depois que um administrador vinculá-la a uma organização.</p>
+        <button type="submit" class="primary">Criar conta</button>
+        <div id="signupError" class="error" role="alert"></div>
+        <p class="auth-switch">Já tem conta? <button type="button" class="text-button" data-auth-mode="login">Entrar</button></p>
+      </form>
+      <section id="contactCard" class="auth-card hidden" aria-labelledby="contactTitle">
+        <h2 id="contactTitle" tabindex="-1">Fale com o administrador</h2>
+        <p>As contas da Central são criadas pelo administrador. Converse com ele para conhecer os planos e os preços; depois do acerto, ele cadastra seu acesso e envia os dados de login.</p>
+        <div class="contact-whatsapp">
+          <img class="contact-qr" src="data:image/png;base64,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" width="168" height="168" alt="QR Code do WhatsApp de Guilherme Dalanhol">
+          <div>
+            <p class="muted">Escaneie com a câmera do celular ou toque no botão.</p>
+            <a class="button-link primary" href="https://wa.me/qr/2IOYBOORFWC6D1?s=v" target="_blank" rel="noopener noreferrer">Falar no WhatsApp</a>
+          </div>
+        </div>
+        <p class="auth-hint muted">O mesmo contato vale para renovar o acesso ou redefinir a senha.</p>
+        <p class="auth-switch">Já tem conta? <button type="button" class="text-button" data-auth-mode="login">Entrar</button></p>
+      </section>
     </div>
   </section>
 
@@ -60,7 +102,8 @@
 
     <main id="main" tabindex="-1">
       <div class="topbar">
-        <span id="userBadge" class="account"></span>
+        <button type="button" id="adminButton" class="ghost hidden" data-open-view="admin">Administrador</button>
+        <button type="button" id="accountButton" class="account-button ghost" aria-haspopup="dialog" title="Minha conta"><span id="userAvatar" class="avatar" aria-hidden="true"></span><span id="userBadge" class="account"></span></button>
         <button id="themeToggle" class="ghost" type="button" aria-pressed="false">Modo escuro</button>
         <button type="button" id="refresh" class="ghost">Atualizar painel</button>
       </div>
@@ -158,12 +201,28 @@
           </div>
         </div>
       </section>
+      <section id="adminView" class="view hidden" aria-label="Administrador">
+        <div class="panel"><div class="panel-title">
+          <h2>Usuários e acessos</h2>
+          <button type="button" id="newAdminUser" class="primary small">Novo usuário</button>
+        </div><div class="list-tools">
+          <label class="search-label">Buscar usuário<input id="adminUserFilter" type="search" placeholder="Nome, e-mail, documento ou organização"></label>
+          <label>Situação<select id="adminUserState">
+            <option value="">Todas</option>
+            <option value="active">Ativos</option>
+            <option value="soon">Expiram em 7 dias</option>
+            <option value="expired">Expirados</option>
+            <option value="inactive">Inativos</option>
+          </select></label>
+          <p id="adminUserCount" class="muted" aria-live="polite"></p>
+        </div><div id="adminUsersTable"></div></div>
+      </section>
     </main>
   </div>
   <div id="modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
     <div id="modalCard" class="modal-card"><button type="button" id="modalClose" class="modal-x" aria-label="Fechar">×</button><div id="modalBody"></div></div>
   </div>
   <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
-  <script type="module" src="/app.js?v=central-web-9"></script>
+  <script type="module" src="/app.js?v=central-web-15"></script>
 </body>
 </html>

@@ -1,7 +1,7 @@
 const $ = (q) => document.querySelector(q);
 const $$ = (q) => [...document.querySelectorAll(q)];
 
-const VALID_VIEWS = new Set(['dashboard', 'organizations', 'clients', 'machines', 'commands', 'enrollment', 'webhooks']);
+const VALID_VIEWS = new Set(['dashboard', 'organizations', 'clients', 'machines', 'commands', 'enrollment', 'webhooks', 'admin']);
 
 const ROLE_PERMISSIONS = {
   platform_owner: ['*'],
@@ -23,6 +23,8 @@ const ROLE_PERMISSIONS = {
 
 const state = {
   me: null,
+  account: null,
+  adminUsers: [],
   principal: null,
   summary: null,
   organizations: [],
@@ -62,6 +64,7 @@ const statusNames = {
   accepted: 'Aceito',
   cancelled: 'Cancelado',
   expired: 'Expirado',
+  soon: 'Expira em breve',
   revoked: 'Revogado',
   dead_letter: 'Falha definitiva',
   unknown: 'Desconhecido',
@@ -106,6 +109,32 @@ function toast(message, ms = 3500, { error } = {}) {
   el.classList.add('visible');
   clearTimeout(toast.timer);
   toast.timer = setTimeout(() => el.classList.remove('visible'), ms);
+}
+
+function setBusy(button, busy) {
+  if (!button) return;
+  if (busy) button.setAttribute('aria-busy', 'true');
+  else button.removeAttribute('aria-busy');
+}
+
+// Remembers a per-table signature of each row so realtime refreshes can highlight only rows that changed.
+const rowSignatures = new Map();
+function flashChangedRows(container, scope) {
+  if (!container) return;
+  let seen = rowSignatures.get(scope);
+  const firstRender = !seen;
+  if (!seen) rowSignatures.set(scope, (seen = new Map()));
+  container.querySelectorAll('tr[data-row-key]').forEach((row) => {
+    const key = row.dataset.rowKey;
+    const signature = row.dataset.rowSig || '';
+    if (!firstRender && seen.get(key) !== signature) row.classList.add('row-updated');
+    seen.set(key, signature);
+  });
+}
+
+function machineRowAttrs(m) {
+  const sig = [machineStatus(m), m.lastExecution?.id, m.lastExecution?.status, visibleMachineJobs(m).length, m.agent?.version].join('|');
+  return `data-row-key="${esc(m.id)}" data-row-sig="${esc(sig)}"`;
 }
 
 function debounce(fn, ms = 180) {
@@ -178,7 +207,11 @@ function handleUnauthorized(message = 'Sua sessão expirou. Faça login novament
   state.executionsPageInfo = { hasNextPage: false, endCursor: null };
   state.enrollmentToken = '';
 
+  state.account = null;
+  state.adminUsers = [];
+  $('#adminUsersTable').replaceChildren();
   $('#userBadge').textContent = '';
+  $('#userAvatar').replaceChildren();
   $('#summary').replaceChildren();
   $('#dashboardMachines').replaceChildren();
   $('#failures').replaceChildren();
@@ -212,7 +245,7 @@ async function json(url, options = {}) {
     error.body = body;
     const isSessionLoss = response.status === 401 || (response.status === 403 && body?.code !== 'FORBIDDEN_SCOPE');
     if (!skipUnauthorizedHandler && isSessionLoss) {
-      handleUnauthorized();
+      handleUnauthorized(String(body?.code || '').startsWith('ACCOUNT_') ? detail : undefined);
     }
     throw error;
   }
@@ -280,12 +313,607 @@ function formatDate(value) {
   return date.toLocaleString('pt-BR');
 }
 
+// ---- Central de Contas (#51) ----
+const ACCOUNT_TABS = [['perfil', 'Perfil'], ['foto', 'Foto'], ['seguranca', 'Segurança'], ['sessoes', 'Sessões']];
+const BRAZIL_UF = ['AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MT', 'MS', 'MG', 'PA', 'PB', 'PR', 'PE', 'PI', 'RJ', 'RN', 'RS', 'RO', 'RR', 'SC', 'SP', 'SE', 'TO'];
+const MAX_AVATAR_BYTES = 512 * 1024;
+const authOptions = { signUpEnabled: false, passwordMinLength: 12 };
+
+function initials(value) {
+  const parts = String(value || '').trim().split(/[\s@._-]+/).filter(Boolean);
+  return (parts.slice(0, 2).map((part) => part[0]).join('') || '?').toUpperCase();
+}
+
+function avatarMarkup(account, size = '') {
+  const user = account?.user || state.me?.user || {};
+  const cls = `avatar ${size}`.trim();
+  if (account?.avatar?.url) return `<span class="${cls}" aria-hidden="true"><img src="${esc(account.avatar.url)}" alt="" width="72" height="72"></span>`;
+  return `<span class="${cls}" aria-hidden="true">${esc(initials(user.name || user.email))}</span>`;
+}
+
+function renderAccountBadge() {
+  const user = state.account?.user || state.me?.user || {};
+  $('#userBadge').textContent = user.name || user.email || '';
+  const holder = $('#userAvatar');
+  if (state.account?.avatar?.url) {
+    const img = document.createElement('img');
+    img.src = state.account.avatar.url;
+    img.alt = '';
+    img.width = 28;
+    img.height = 28;
+    holder.replaceChildren(img);
+  } else {
+    holder.textContent = initials(user.name || user.email);
+  }
+}
+
+async function loadAccount() {
+  try {
+    state.account = await json('/api/v1/account', { method: 'GET' });
+  } catch (error) {
+    if (error.status !== 401) state.account = null;
+    throw error;
+  } finally {
+    renderAccountBadge();
+  }
+  return state.account;
+}
+
+async function loadAuthOptions() {
+  try {
+    Object.assign(authOptions, await json('/api/v1/auth/options', { method: 'GET', skipUnauthorizedHandler: true }));
+  } catch {}
+}
+
+// With public sign-up off (the default), "Criar conta" leads to the administrator's contact instead of a form.
+function setAuthMode(mode) {
+  const signup = mode === 'signup' && authOptions.signUpEnabled;
+  const contact = mode === 'signup' && !authOptions.signUpEnabled;
+  $('#loginForm').classList.toggle('hidden', signup || contact);
+  $('#signupForm').classList.toggle('hidden', !signup);
+  $('#contactCard').classList.toggle('hidden', !contact);
+  $('#loginError').textContent = '';
+  $('#signupError').textContent = '';
+  (signup ? $('#signupName') : contact ? $('#contactTitle') : $('#email')).focus();
+}
+
+function syncSignupType() {
+  const business = $('#signupForm').querySelector('input[name="signupType"]:checked')?.value === 'business';
+  $('#signupNameLabel').textContent = business ? 'Razão social' : 'Nome completo';
+  $('#signupName').autocomplete = business ? 'organization' : 'name';
+}
+
+function authErrorMessage(error) {
+  const code = error?.body?.code || '';
+  const known = {
+    USER_ALREADY_EXISTS: 'Já existe uma conta com este e-mail.',
+    USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL: 'Já existe uma conta com este e-mail.',
+    PASSWORD_TOO_SHORT: `A senha deve ter pelo menos ${authOptions.passwordMinLength} caracteres.`,
+    PASSWORD_TOO_LONG: 'A senha é longa demais.',
+    INVALID_PASSWORD: 'Senha atual incorreta.',
+    INVALID_EMAIL: 'E-mail inválido.',
+    INVALID_EMAIL_OR_PASSWORD: 'E-mail ou senha inválidos.',
+    EMAIL_AND_PASSWORD_SIGN_UP_IS_NOT_ENABLED: 'O cadastro público está desativado.',
+  };
+  return known[code] || error?.message || 'Não foi possível concluir a operação.';
+}
+
+async function signup(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = form.querySelector('button[type="submit"]');
+  if (button.disabled) return;
+  const errorEl = $('#signupError');
+  errorEl.textContent = '';
+  if ($('#signupPassword').value !== $('#signupConfirm').value) {
+    errorEl.textContent = 'As senhas não conferem.';
+    return;
+  }
+  const accountType = form.querySelector('input[name="signupType"]:checked')?.value === 'business' ? 'business' : 'personal';
+  const name = $('#signupName').value.trim();
+  button.disabled = true;
+  setBusy(button, true);
+  try {
+    await json('/api/auth/sign-up/email', {
+      method: 'POST',
+      skipUnauthorizedHandler: true,
+      body: JSON.stringify({ name, email: $('#signupEmail').value.trim(), password: $('#signupPassword').value }),
+    });
+    $('#signupPassword').value = '';
+    $('#signupConfirm').value = '';
+    try {
+      await json('/api/v1/account', {
+        method: 'PATCH',
+        skipUnauthorizedHandler: true,
+        body: JSON.stringify(accountType === 'business' ? { accountType, legalName: name } : { accountType, fullName: name }),
+      });
+    } catch {}
+    form.reset();
+    syncSignupType();
+    setAuthMode('login');
+    await boot();
+  } catch (error) {
+    errorEl.textContent = authErrorMessage(error);
+  } finally {
+    button.disabled = false;
+    setBusy(button, false);
+  }
+}
+
+function showNoAccessState() {
+  $('#summary').innerHTML = `<div class="empty no-access"><strong>Sua conta ainda não tem acesso a uma organização.</strong>
+    <span>Peça ao administrador da Central para vincular seu usuário. Enquanto isso, complete seu perfil em <button type="button" class="text-button" data-open-account>Minha conta</button>.</span></div>`;
+  $('#summary').querySelector('[data-open-account]').onclick = () => openAccountCenter();
+  $('#dashboardMachines').replaceChildren();
+  $('#failures').replaceChildren();
+  setConnection('Sem organização');
+}
+
+function accountField(label, name, value, { type = 'text', max = 200, auto = 'off', placeholder = '', inputmode = '' } = {}) {
+  return `<label>${esc(label)}<input name="${esc(name)}" type="${esc(type)}" value="${esc(value ?? '')}" maxlength="${max}" autocomplete="${esc(auto)}"${placeholder ? ` placeholder="${esc(placeholder)}"` : ''}${inputmode ? ` inputmode="${esc(inputmode)}"` : ''}></label>`;
+}
+
+function formatCpf(value) {
+  const d = String(value || '');
+  return d.length === 11 ? `${d.slice(0, 3)}.${d.slice(3, 6)}.${d.slice(6, 9)}-${d.slice(9)}` : d;
+}
+
+function formatCnpj(value) {
+  const c = String(value || '');
+  return c.length === 14 ? `${c.slice(0, 2)}.${c.slice(2, 5)}.${c.slice(5, 8)}/${c.slice(8, 12)}-${c.slice(12)}` : c;
+}
+
+function describeUserAgent(ua) {
+  const text = String(ua || '');
+  if (!text) return 'Dispositivo desconhecido';
+  const browser = /Edg\//.test(text) ? 'Edge' : /OPR\//.test(text) ? 'Opera' : /Firefox\//.test(text) ? 'Firefox' : /Chrome\//.test(text) ? 'Chrome' : /Safari\//.test(text) ? 'Safari' : 'Navegador';
+  const os = /Windows/.test(text) ? 'Windows' : /Android/.test(text) ? 'Android' : /iPhone|iPad/.test(text) ? 'iOS' : /Mac OS X/.test(text) ? 'macOS' : /Linux/.test(text) ? 'Linux' : '';
+  return os ? `${browser} · ${os}` : browser;
+}
+
+function accountProfilePanel(account) {
+  const p = account.profile;
+  const business = p.accountType === 'business';
+  const orgOptions = ['<option value="">Nenhuma</option>', ...account.organizations.map((org) => `<option value="${esc(org.id)}" ${org.id === p.organizationId ? 'selected' : ''}>${esc(org.name)}</option>`)].join('');
+  const ufOptions = ['<option value="">—</option>', ...BRAZIL_UF.map((uf) => `<option value="${uf}" ${uf === p.stateUf ? 'selected' : ''}>${uf}</option>`)].join('');
+  return `<form id="accountProfileForm" class="tab-panel">
+    <div class="form-grid">
+      ${accountField('Nome de exibição', 'name', account.user.name, { max: 120, auto: 'nickname' })}
+      <label>Tipo de conta<select name="accountType"><option value="personal" ${business ? '' : 'selected'}>Pessoal (Pessoa Física)</option><option value="business" ${business ? 'selected' : ''}>Empresarial (Pessoa Jurídica)</option></select></label>
+    </div>
+    <div class="sub-panel${business ? ' hidden' : ''}" data-kind="personal">
+      <div class="form-grid">
+        ${accountField('Nome completo', 'fullName', p.fullName, { max: 160, auto: 'name' })}
+        ${accountField('CPF', 'cpf', formatCpf(p.cpf), { max: 20, placeholder: '000.000.000-00', inputmode: 'numeric' })}
+        ${accountField('Telefone / WhatsApp', 'phone', p.phone, { type: 'tel', max: 30, auto: 'tel', placeholder: '(11) 91234-5678' })}
+        ${accountField('Cargo / observação', 'jobTitle', p.jobTitle, { max: 120, auto: 'organization-title' })}
+      </div>
+    </div>
+    <div class="sub-panel${business ? '' : ' hidden'}" data-kind="business">
+      <div class="form-grid">
+        ${accountField('Razão social', 'legalName', p.legalName, { auto: 'organization' })}
+        ${accountField('Nome fantasia', 'tradeName', p.tradeName)}
+        ${accountField('CNPJ', 'cnpj', formatCnpj(p.cnpj), { max: 24, placeholder: '00.000.000/0000-00' })}
+        ${accountField('Telefone de contato', 'contactPhone', p.contactPhone, { type: 'tel', max: 30, auto: 'tel' })}
+        ${accountField('E-mail financeiro', 'billingEmail', p.billingEmail, { type: 'email', max: 254, auto: 'email' })}
+        ${accountField('E-mail técnico', 'technicalEmail', p.technicalEmail, { type: 'email', max: 254, auto: 'email' })}
+        ${accountField('Endereço', 'addressLine', p.addressLine, { max: 240, auto: 'street-address' })}
+        ${accountField('Cidade', 'city', p.city, { max: 120, auto: 'address-level2' })}
+        <label>UF<select name="stateUf">${ufOptions}</select></label>
+        <label>Organização vinculada<select name="organizationId">${orgOptions}</select></label>
+      </div>
+    </div>
+    <div class="inline-actions"><button type="submit" class="primary">Salvar perfil</button></div>
+  </form>`;
+}
+
+function accountPhotoPanel(account) {
+  return `<div class="tab-panel account-photo">
+    ${avatarMarkup(account, 'avatar-xl')}
+    <div class="account-photo-actions">
+      <label>Nova foto (PNG, JPEG ou WebP, até 512 KB)<input id="avatarFile" type="file" accept="image/png,image/jpeg,image/webp"></label>
+      <p class="muted">A imagem é validada no servidor e os metadados (EXIF, localização, comentários) são removidos.</p>
+      <div class="inline-actions">
+        <button type="button" id="avatarUpload" class="primary" disabled>Enviar foto</button>
+        ${account.avatar ? '<button type="button" id="avatarRemove" class="ghost danger-text">Remover foto</button>' : ''}
+      </div>
+    </div>
+  </div>`;
+}
+
+function accountSecurityPanel() {
+  return `<form id="accountPasswordForm" class="tab-panel">
+    <h3>Alterar senha</h3>
+    <div class="form-grid">
+      <label>Senha atual<input name="currentPassword" type="password" autocomplete="current-password" required></label>
+      <span></span>
+      <label>Nova senha<input name="newPassword" type="password" autocomplete="new-password" minlength="${authOptions.passwordMinLength}" maxlength="128" required></label>
+      <label>Confirmar nova senha<input name="confirmPassword" type="password" autocomplete="new-password" minlength="${authOptions.passwordMinLength}" maxlength="128" required></label>
+    </div>
+    <label class="check-row"><input type="checkbox" name="revokeOtherSessions" class="check-inline" checked> Encerrar as outras sessões abertas</label>
+    <p class="muted">Mínimo de ${authOptions.passwordMinLength} caracteres. A redefinição por e-mail ("esqueci minha senha") ainda não está disponível.</p>
+    <div class="inline-actions"><button type="submit" class="primary">Alterar senha</button></div>
+  </form>`;
+}
+
+async function renderAccountSessions(panel) {
+  panel.innerHTML = '<div class="loading-box">Carregando sessões…</div>';
+  const data = await json('/api/v1/account/sessions', { method: 'GET', signal: modalAbort?.signal });
+  const items = data?.items || [];
+  const rows = items.map((s) => `<tr><td>${esc(describeUserAgent(s.userAgent))}${s.current ? ' <span class="status active">Esta sessão</span>' : ''}</td><td>${esc(s.ipAddress || '—')}</td><td>${esc(formatDate(s.lastActiveAt))}</td><td>${esc(formatDate(s.expiresAt))}</td><td>${s.current ? '—' : `<button type="button" class="ghost small" data-revoke-session="${esc(s.id)}">Encerrar</button>`}</td></tr>`);
+  panel.innerHTML = `<div class="panel-title"><h3>Sessões ativas</h3>${items.some((s) => !s.current) ? '<button type="button" id="revokeOtherSessions" class="ghost small danger-text">Encerrar todas as outras</button>' : ''}</div>
+    ${table(['Dispositivo', 'IP', 'Último acesso', 'Expira em', 'Ações'], rows, { compact: true, empty: 'Nenhuma sessão ativa.' })}`;
+  panel.querySelectorAll('[data-revoke-session]').forEach((button) => {
+    button.onclick = async () => {
+      if (button.disabled) return;
+      button.disabled = true;
+      setBusy(button, true);
+      try {
+        await json(`/api/v1/account/sessions/${encodeURIComponent(button.dataset.revokeSession)}`, { method: 'DELETE' });
+        toast('Sessão encerrada.');
+        await renderAccountSessions(panel);
+      } catch (error) {
+        if (!isAbortError(error)) toast(error.message, 6000, { error: true });
+        if (button.isConnected) { button.disabled = false; setBusy(button, false); }
+      }
+    };
+  });
+  const revokeAll = panel.querySelector('#revokeOtherSessions');
+  if (revokeAll) {
+    revokeAll.onclick = async () => {
+      if (revokeAll.disabled) return;
+      revokeAll.disabled = true;
+      setBusy(revokeAll, true);
+      try {
+        const result = await json('/api/v1/account/sessions/revoke-others', { method: 'POST', body: '{}' });
+        toast(`${number.format(result?.revoked ?? 0)} sessão(ões) encerrada(s).`);
+        await renderAccountSessions(panel);
+      } catch (error) {
+        if (!isAbortError(error)) toast(error.message, 6000, { error: true });
+        if (revokeAll.isConnected) { revokeAll.disabled = false; setBusy(revokeAll, false); }
+      }
+    };
+  }
+}
+
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).replace(/^data:[^,]*,/, ''));
+    reader.onerror = () => reject(new Error('Não foi possível ler o arquivo.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function bindAccountPanel(tab, panel) {
+  if (tab === 'perfil') {
+    const form = panel.querySelector('#accountProfileForm') || panel;
+    const typeSelect = form.querySelector('select[name="accountType"]');
+    typeSelect.onchange = () => {
+      form.querySelectorAll('[data-kind]').forEach((group) => group.classList.toggle('hidden', group.dataset.kind !== typeSelect.value));
+    };
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      const submit = form.querySelector('[type="submit"]');
+      if (submit.disabled) return;
+      const data = new FormData(form);
+      const value = (key) => { const v = String(data.get(key) ?? '').trim(); return v || null; };
+      const accountType = value('accountType');
+      const keys = accountType === 'business'
+        ? ['legalName', 'tradeName', 'cnpj', 'contactPhone', 'billingEmail', 'technicalEmail', 'addressLine', 'city', 'stateUf', 'organizationId']
+        : ['fullName', 'cpf', 'phone', 'jobTitle'];
+      const payload = { accountType, ...Object.fromEntries(keys.map((key) => [key, value(key)])) };
+      if (value('name')) payload.name = value('name');
+      submit.disabled = true;
+      setBusy(submit, true);
+      try {
+        state.account = await json('/api/v1/account', { method: 'PATCH', body: JSON.stringify(payload) });
+        renderAccountBadge();
+        toast('Perfil atualizado.');
+        renderAccountCenter('perfil');
+      } catch (error) {
+        if (!isAbortError(error)) toast(error.message, 6000, { error: true });
+      } finally {
+        if (submit.isConnected) { submit.disabled = false; setBusy(submit, false); }
+      }
+    };
+  } else if (tab === 'foto') {
+    const input = panel.querySelector('#avatarFile');
+    const upload = panel.querySelector('#avatarUpload');
+    input.onchange = () => { upload.disabled = !input.files?.length; };
+    upload.onclick = async () => {
+      const file = input.files?.[0];
+      if (!file || upload.disabled) return;
+      if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) return toast('Use uma imagem PNG, JPEG ou WebP.', 6000, { error: true });
+      if (file.size > MAX_AVATAR_BYTES) return toast('A imagem deve ter no máximo 512 KB.', 6000, { error: true });
+      upload.disabled = true;
+      setBusy(upload, true);
+      try {
+        const data = await readFileAsBase64(file);
+        state.account = await json('/api/v1/account/avatar', { method: 'PUT', body: JSON.stringify({ contentType: file.type, data }) });
+        renderAccountBadge();
+        toast('Foto de perfil atualizada.');
+        renderAccountCenter('foto');
+      } catch (error) {
+        if (!isAbortError(error)) toast(error.message, 6000, { error: true });
+        if (upload.isConnected) { upload.disabled = false; setBusy(upload, false); }
+      }
+    };
+    const remove = panel.querySelector('#avatarRemove');
+    if (remove) {
+      remove.onclick = async () => {
+        if (remove.disabled) return;
+        remove.disabled = true;
+        setBusy(remove, true);
+        try {
+          state.account = await json('/api/v1/account/avatar', { method: 'DELETE' });
+          renderAccountBadge();
+          toast('Foto removida.');
+          renderAccountCenter('foto');
+        } catch (error) {
+          if (!isAbortError(error)) toast(error.message, 6000, { error: true });
+          if (remove.isConnected) { remove.disabled = false; setBusy(remove, false); }
+        }
+      };
+    }
+  } else if (tab === 'seguranca') {
+    const form = panel.querySelector('#accountPasswordForm') || panel;
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      const submit = form.querySelector('[type="submit"]');
+      if (submit.disabled) return;
+      const data = new FormData(form);
+      if (data.get('newPassword') !== data.get('confirmPassword')) return toast('As novas senhas não conferem.', 6000, { error: true });
+      submit.disabled = true;
+      setBusy(submit, true);
+      try {
+        await json('/api/auth/change-password', {
+          method: 'POST',
+          skipUnauthorizedHandler: true,
+          body: JSON.stringify({
+            currentPassword: data.get('currentPassword'),
+            newPassword: data.get('newPassword'),
+            revokeOtherSessions: data.get('revokeOtherSessions') === 'on',
+          }),
+        });
+        form.reset();
+        toast('Senha alterada.');
+      } catch (error) {
+        toast(authErrorMessage(error), 6000, { error: true });
+      } finally {
+        if (submit.isConnected) { submit.disabled = false; setBusy(submit, false); }
+      }
+    };
+  } else if (tab === 'sessoes') {
+    renderAccountSessions(panel).catch((error) => {
+      if (!isAbortError(error)) panel.innerHTML = `<div class="info-banner err">${esc(error.message)}</div>`;
+    });
+  }
+}
+
+function renderAccountCenter(tab = 'perfil') {
+  const account = state.account;
+  const active = ACCOUNT_TABS.some(([id]) => id === tab) ? tab : 'perfil';
+  const user = account.user;
+  const kind = account.profile.accountType === 'business' ? 'Conta empresarial' : 'Conta pessoal';
+  const until = account.access?.expiresAt ? ` · Acesso até ${formatDay(account.access.expiresAt)}` : '';
+  $('#modalBody').innerHTML = `<h2 id="modalTitle" tabindex="-1">Minha conta</h2>
+    <div class="account-head">${avatarMarkup(account, 'avatar-lg')}<div><strong>${esc(user.name || user.email)}</strong><p class="muted">${esc(user.email)} · ${esc(kind)}${esc(until)}</p></div></div>
+    <div class="section-tabs" role="tablist" aria-label="Seções da conta">${ACCOUNT_TABS.map(([id, label]) => `<button type="button" role="tab" class="tab-btn ${id === active ? 'active' : ''}" aria-selected="${id === active}" data-account-tab="${id}">${esc(label)}</button>`).join('')}</div>
+    <div id="accountPanel"></div>`;
+  const panel = $('#accountPanel');
+  panel.innerHTML = active === 'perfil' ? accountProfilePanel(account)
+    : active === 'foto' ? accountPhotoPanel(account)
+      : active === 'seguranca' ? accountSecurityPanel()
+        : '<div class="tab-panel"></div>';
+  bindAccountPanel(active, active === 'sessoes' ? panel.firstElementChild : panel);
+  $$('#modalBody [data-account-tab]').forEach((button) => {
+    button.onclick = () => renderAccountCenter(button.dataset.accountTab);
+  });
+  openModal($(`#modalBody [data-account-tab="${active}"]`));
+}
+
+async function openAccountCenter(tab = 'perfil') {
+  resetModalAbort();
+  $('#modalCard').classList.add('wide');
+  $('#modalBody').innerHTML = '<h2 id="modalTitle" tabindex="-1">Minha conta</h2><div class="loading-box">Carregando…</div>';
+  openModal();
+  try {
+    await loadAccount();
+    if (!$('#modal').classList.contains('hidden') && !isModalClosing()) renderAccountCenter(tab);
+  } catch (error) {
+    if (!isAbortError(error)) $('#modalBody').innerHTML = `<h2 id="modalTitle" tabindex="-1">Minha conta</h2><div class="info-banner err">${esc(error.message)}</div>`;
+  }
+}
+
+// ---- Administrador da plataforma ----
+const ORG_ROLE_LABELS = { support_admin: 'Administrador do cliente', support_operator: 'Operador', viewer: 'Somente leitura', auditor: 'Auditor' };
+const BR_TZ = 'America/Sao_Paulo';
+const DAY_MS = 86400000;
+
+function dateInputValue(value) {
+  return value ? new Date(value).toLocaleDateString('sv-SE', { timeZone: BR_TZ }) : '';
+}
+
+function formatDay(value) {
+  return value ? new Date(value).toLocaleDateString('pt-BR', { timeZone: BR_TZ }) : 'Sem limite';
+}
+
+// Access lasts through the chosen day in Brasília time (UTC-3, no daylight saving since 2019).
+function accessExpiry(day) {
+  return day ? `${day}T23:59:59-03:00` : null;
+}
+
+function accessEnded(user) {
+  return Boolean(user.access.expiresAt) && new Date(user.access.expiresAt).getTime() <= Date.now();
+}
+
+function adminAccessState(user) {
+  const current = user.access.state;
+  if (current === 'active' && user.access.expiresAt && new Date(user.access.expiresAt).getTime() - Date.now() <= 7 * DAY_MS) return 'soon';
+  return current;
+}
+
+function randomPassword() {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+  return Array.from(crypto.getRandomValues(new Uint32Array(16)), (n) => alphabet[n % alphabet.length]).join('');
+}
+
+async function loadAdminUsers() {
+  if (!isPlatformOwner()) return false;
+  const container = $('#adminUsersTable');
+  if (!state.adminUsers.length) container.innerHTML = '<div class="loading-box">Carregando usuários…</div>';
+  try {
+    const data = await json('/api/v1/admin/users', { method: 'GET' });
+    state.adminUsers = data?.items || [];
+    renderAdminUsers();
+  } catch (error) {
+    if (!isAbortError(error)) container.innerHTML = `<div class="info-banner err">${esc(error.message)}</div>`;
+  }
+  return true;
+}
+
+function renderAdminUsers() {
+  const container = $('#adminUsersTable');
+  const filter = searchText($('#adminUserFilter').value);
+  const wanted = $('#adminUserState').value;
+  const users = state.adminUsers.filter((user) => {
+    const current = adminAccessState(user);
+    const matches = current === wanted || (wanted === 'active' && current === 'soon') || (wanted === 'expired' && accessEnded(user));
+    if (wanted && !matches) return false;
+    if (!filter) return true;
+    return searchText([user.name, user.email, user.fullName, user.legalName, user.cpf, user.cnpj, user.organization?.name].join(' ')).includes(filter);
+  });
+  $('#adminUserCount').textContent = `${number.format(users.length)} de ${number.format(state.adminUsers.length)} usuários`;
+  const rows = users.map((user) => {
+    const current = adminAccessState(user);
+    const doc = user.accountType === 'business' ? (user.cnpj ? `CNPJ ${formatCnpj(user.cnpj)}` : 'PJ') : (user.cpf ? `CPF ${formatCpf(user.cpf)}` : 'PF');
+    const org = user.platformAdmin ? 'Plataforma (todas)' : user.organization ? `${user.organization.name} · ${ORG_ROLE_LABELS[user.organization.role] || user.organization.role}` : 'Sem organização';
+    const actions = [`<button type="button" class="small ghost" data-admin-edit="${esc(user.id)}">Editar</button>`];
+    if (user.id !== state.principal?.userId) actions.push(`<button type="button" class="small ghost" data-admin-password="${esc(user.id)}">Senha</button>`);
+    if (!user.platformAdmin) {
+      actions.push(user.access.status === 'inactive'
+        ? `<button type="button" class="small ghost" data-admin-toggle="${esc(user.id)}">Reativar</button>`
+        : `<button type="button" class="small ghost danger-text" data-admin-toggle="${esc(user.id)}">Inativar</button>`);
+    }
+    return `<tr data-row-key="${esc(user.id)}" data-row-sig="${esc(`${current}|${user.access.expiresAt}|${user.organization?.id}`)}">
+      <td>${esc(user.name)}<br><span class="muted">${esc(user.email)}</span></td>
+      <td>${esc(doc)}</td>
+      <td>${esc(org)}</td>
+      <td>${user.platformAdmin ? '<span class="status active">Administrador</span>' : `${status(current)}<br><span class="muted">${esc(!user.access.expiresAt ? 'sem limite' : `${accessEnded(user) ? 'expirou em' : 'até'} ${formatDay(user.access.expiresAt)}`)}</span>`}</td>
+      <td>${esc(user.lastActiveAt ? formatDate(user.lastActiveAt) : 'Nunca')}</td>
+      <td><div class="inline-actions">${actions.join('')}</div></td></tr>`;
+  });
+  container.innerHTML = table(['Usuário', 'Documento', 'Organização', 'Acesso', 'Último acesso', 'Ações'], rows, { empty: 'Nenhum usuário encontrado.' });
+  flashChangedRows(container, 'admin-users');
+  const byId = (id) => state.adminUsers.find((user) => user.id === id);
+  container.querySelectorAll('[data-admin-edit]').forEach((button) => { button.onclick = () => openAdminUserForm(byId(button.dataset.adminEdit)); });
+  container.querySelectorAll('[data-admin-password]').forEach((button) => { button.onclick = () => openAdminPassword(byId(button.dataset.adminPassword)); });
+  container.querySelectorAll('[data-admin-toggle]').forEach((button) => { button.onclick = () => toggleAdminUser(button, byId(button.dataset.adminToggle)); });
+}
+
+async function toggleAdminUser(button, user) {
+  if (!user || button.disabled) return;
+  const accessStatus = user.access.status === 'inactive' ? 'active' : 'inactive';
+  button.disabled = true;
+  setBusy(button, true);
+  try {
+    await json(`/api/v1/admin/users/${encodeURIComponent(user.id)}`, { method: 'PATCH', body: JSON.stringify({ accessStatus }) });
+    toast(accessStatus === 'inactive' ? 'Usuário inativado e sessões encerradas.' : 'Usuário reativado.');
+    await loadAdminUsers();
+  } catch (error) {
+    if (!isAbortError(error)) toast(error.message, 6000, { error: true });
+    if (button.isConnected) { button.disabled = false; setBusy(button, false); }
+  }
+}
+
+function openAdminUserForm(user) {
+  const editing = Boolean(user);
+  const u = user || { accountType: 'business', access: { status: 'active', expiresAt: null }, organization: null };
+  const business = u.accountType === 'business';
+  const orgOptions = ['<option value="">Sem organização</option>', ...state.organizations.map((org) => `<option value="${esc(org.id)}" ${org.id === u.organization?.id ? 'selected' : ''}>${esc(org.name)}</option>`)].join('');
+  const roleOptions = Object.entries(ORG_ROLE_LABELS).map(([role, label]) => `<option value="${role}" ${role === (u.organization?.role || 'support_admin') ? 'selected' : ''}>${esc(label)}</option>`).join('');
+  const access = u.platformAdmin ? '<p class="muted">A conta do administrador da plataforma não expira e não pode ser inativada.</p>' : `
+    <div class="form-grid">
+      <label>Acesso liberado até<input name="accessUntil" type="date" value="${esc(dateInputValue(u.access.expiresAt))}"></label>
+      <label>Situação<select name="accessStatus"><option value="active" ${u.access.status === 'inactive' ? '' : 'selected'}>Ativo</option><option value="inactive" ${u.access.status === 'inactive' ? 'selected' : ''}>Inativo</option></select></label>
+    </div>
+    <div class="inline-actions"><button type="button" class="small ghost" data-extend="30">+30 dias</button><button type="button" class="small ghost" data-extend="365">+1 ano</button><button type="button" class="small ghost" data-extend="0">Sem limite</button></div>
+    <p class="muted">Depois dessa data o login é recusado e as sessões abertas são encerradas. Em branco, o acesso não tem limite.</p>`;
+  formModal(editing ? `Editar ${u.name}` : 'Novo usuário', `
+    <div class="form-grid">
+      <label>Tipo de conta<select name="accountType"><option value="business" ${business ? 'selected' : ''}>Empresarial (PJ)</option><option value="personal" ${business ? '' : 'selected'}>Pessoal (PF)</option></select></label>
+      ${textInput('Nome de exibição', 'name', u.name || '', { min: 2, max: 120 })}
+      <label><span data-holder-label>${business ? 'Razão social' : 'Nome completo'}</span><input name="holder" value="${esc((business ? u.legalName : u.fullName) || '')}" maxlength="200"></label>
+      <label><span data-doc-label>${business ? 'CNPJ' : 'CPF'}</span><input name="document" value="${esc(business ? formatCnpj(u.cnpj) : formatCpf(u.cpf))}" maxlength="24"></label>
+      <label>E-mail de login<input name="email" type="email" value="${esc(u.email || '')}" maxlength="254" autocomplete="off" required></label>
+      <label>Telefone / WhatsApp<input name="phone" type="tel" value="${esc(u.phone || '')}" maxlength="30" placeholder="(11) 91234-5678"></label>
+      ${editing ? '' : `<label>Senha inicial<input name="password" type="text" minlength="12" maxlength="128" autocomplete="off" spellcheck="false" required value="${esc(randomPassword())}"></label><p class="muted">Envie a senha ao cliente; ele pode trocá-la em Minha conta.</p>`}
+      ${u.platformAdmin ? '' : `<label>Organização<select name="organizationId">${orgOptions}</select></label><label>Papel na organização<select name="role">${roleOptions}</select></label>`}
+    </div>
+    ${access}`, async (fd) => {
+    const value = (key) => { const v = String(fd.get(key) ?? '').trim(); return v || null; };
+    const accountType = value('accountType');
+    const payload = {
+      accountType,
+      name: value('name'),
+      email: value('email'),
+      phone: value('phone'),
+      [accountType === 'business' ? 'legalName' : 'fullName']: value('holder'),
+      [accountType === 'business' ? 'cnpj' : 'cpf']: value('document'),
+    };
+    if (!u.platformAdmin) {
+      payload.organizationId = value('organizationId');
+      if (payload.organizationId) payload.role = value('role');
+      payload.accessStatus = value('accessStatus');
+      payload.accessExpiresAt = accessExpiry(value('accessUntil'));
+    }
+    if (editing) {
+      await json(`/api/v1/admin/users/${encodeURIComponent(u.id)}`, { method: 'PATCH', body: JSON.stringify(payload) });
+      toast('Usuário atualizado.');
+    } else {
+      payload.password = value('password');
+      await json('/api/v1/admin/users', { method: 'POST', body: JSON.stringify(payload) });
+      toast('Usuário criado. Envie o e-mail e a senha inicial ao cliente.', 6000);
+    }
+  }, { submitLabel: editing ? 'Salvar' : 'Criar usuário', refresh: loadAdminUsers });
+  const form = $('#dynamicForm');
+  const type = form.querySelector('select[name="accountType"]');
+  type.onchange = () => {
+    const isBusiness = type.value === 'business';
+    form.querySelector('[data-holder-label]').textContent = isBusiness ? 'Razão social' : 'Nome completo';
+    form.querySelector('[data-doc-label]').textContent = isBusiness ? 'CNPJ' : 'CPF';
+  };
+  form.querySelectorAll('[data-extend]').forEach((button) => {
+    button.onclick = () => {
+      const input = form.querySelector('input[name="accessUntil"]');
+      const days = Number(button.dataset.extend);
+      if (!days) { input.value = ''; return; }
+      // Renewals add to the current end date when it is still in the future.
+      const today = dateInputValue(new Date());
+      const base = input.value && input.value > today ? input.value : today;
+      input.value = dateInputValue(new Date(`${base}T12:00:00-03:00`).getTime() + days * DAY_MS);
+    };
+  });
+}
+
+function openAdminPassword(user) {
+  if (!user) return;
+  formModal(`Nova senha para ${user.name}`, `
+    <label>Nova senha<input name="password" type="text" minlength="12" maxlength="128" autocomplete="off" spellcheck="false" required value="${esc(randomPassword())}"></label>
+    <p class="muted">As sessões abertas desse usuário serão encerradas. Envie a nova senha ao cliente.</p>`, async (fd) => {
+    await json(`/api/v1/admin/users/${encodeURIComponent(user.id)}/password`, { method: 'POST', body: JSON.stringify({ password: fd.get('password') }) });
+    toast('Senha redefinida.');
+  }, { submitLabel: 'Redefinir senha', refresh: loadAdminUsers });
+}
+
 async function login(event) {
   event.preventDefault();
   const form = event.currentTarget;
   const button = form.querySelector('button[type="submit"]');
   if (button.disabled) return;
   button.disabled = true;
+  setBusy(button, true);
   $('#loginError').textContent = '';
   try {
     await json('/api/auth/sign-in/email', {
@@ -299,6 +927,7 @@ async function login(event) {
     $('#loginError').textContent = error.message;
   } finally {
     button.disabled = false;
+    setBusy(button, false);
   }
 }
 
@@ -328,6 +957,7 @@ function applyPermissions() {
   const canViewIntegrations = canViewWebhooks || canManageIntegrations;
 
   $$('[data-new-organization]').forEach((btn) => btn.classList.toggle('hidden', !isPlatformOwner()));
+  $('#adminButton').classList.toggle('hidden', !isPlatformOwner());
   $('#newClient').classList.toggle('hidden', !can('clients:manage'));
   $$('[data-open-view="enrollment"]').forEach((btn) => btn.classList.toggle('hidden', !canEnroll));
   $$('[data-view="enrollment"]').forEach((btn) => btn.classList.toggle('hidden', !canEnroll));
@@ -344,7 +974,7 @@ function applyPermissions() {
 }
 
 async function view(name, { updateHash = true } = {}) {
-  const target = VALID_VIEWS.has(name) ? name : 'dashboard';
+  const target = VALID_VIEWS.has(name) && (name !== 'admin' || isPlatformOwner()) ? name : 'dashboard';
   state.view = target;
   if (target !== 'commands') {
     state.executionDeleteMode = false;
@@ -368,9 +998,12 @@ async function view(name, { updateHash = true } = {}) {
     commands: ['Execuções', 'Acompanhe resultados de backup e comandos remotos.'],
     enrollment: ['Matrículas', 'Vincule um AutoRunner ao cliente correto.'],
     webhooks: ['Integrações', 'Gerencie webhooks e chaves de API.'],
+    admin: ['Administrador', 'Crie contas, defina até quando cada cliente acessa e inative cadastros.'],
   };
   $('#title').textContent = map[target]?.[0] || target;
   $('#subtitle').textContent = map[target]?.[1] || '';
+  $('#adminButton').toggleAttribute('aria-current', target === 'admin');
+  if (target === 'admin') return loadAdminUsers();
   if (target === 'commands') return loadCommands();
   if (target === 'webhooks') return loadIntegrations();
   return true;
@@ -428,7 +1061,13 @@ function machineButton(machine) {
 
 function render() {
   const s = state.summary || {};
-  $('#summary').innerHTML = [
+  const summaryEl = $('#summary');
+  if (!render.introDone) {
+    render.introDone = true;
+    summaryEl.classList.add('intro');
+    setTimeout(() => summaryEl.classList.remove('intro'), 700);
+  }
+  summaryEl.innerHTML = [
     ['Agentes online', s.agentsOnline, (s.agentsOnline ?? 0) > 0 ? 'online' : ''],
     ['Falhas nas últimas 24 h', s.failures24h, (s.failures24h ?? 0) > 0 ? 'alert' : ''],
     ['Máquinas', s.machines, ''],
@@ -442,17 +1081,19 @@ function render() {
   renderClients();
   renderMachines();
   const dashboardContainer = $('#dashboardMachines');
-  const rows = state.machines.slice(0, 10).map((m) => `<tr class="clickable" data-machine="${esc(m.id)}"><td>${machineButton(m)}</td><td>${esc(m.hostname)}</td><td>${status(machineStatus(m))}</td><td>${m.sqlBackup?.present ? 'Sim' : 'Não'}</td><td>${visibleMachineJobs(m).length}</td></tr>`);
+  const rows = state.machines.slice(0, 10).map((m) => `<tr class="clickable" data-machine="${esc(m.id)}" ${machineRowAttrs(m)}><td>${machineButton(m)}</td><td>${esc(m.hostname)}</td><td>${status(machineStatus(m))}</td><td>${m.sqlBackup?.present ? 'Sim' : 'Não'}</td><td>${visibleMachineJobs(m).length}</td></tr>`);
   dashboardContainer.innerHTML = table(['Máquina', 'Host', 'Agente', 'SQLBackup', 'Jobs'], rows, { compact: true, empty: 'Nenhuma máquina cadastrada. Use Matricular máquina para começar.' });
   const failuresContainer = $('#failures');
   const failures = state.machines.filter((m) => m.lastExecution?.status === 'failed').map((m) => {
     const jName = m.jobs.find((j) => j.id === m.lastExecution?.jobId)?.name || '';
     const shortSum = shortExecutionSummary(m.lastExecution, jName);
-    return `<tr class="clickable" data-machine="${esc(m.id)}"><td>${machineButton(m)}</td><td>${status('failed')}</td><td class="summary-ellipsis" title="${esc(shortSum)}">${esc(shortSum)}</td></tr>`;
+    return `<tr class="clickable" data-machine="${esc(m.id)}" ${machineRowAttrs(m)}><td>${machineButton(m)}</td><td>${status('failed')}</td><td class="summary-ellipsis" title="${esc(shortSum)}">${esc(shortSum)}</td></tr>`;
   });
   failuresContainer.innerHTML = table(['Máquina', 'Status', 'Resumo'], failures.slice(0, 20), { compact: true, empty: 'Nenhuma falha na última execução das máquinas listadas.' });
   bindMachineRows(dashboardContainer);
   bindMachineRows(failuresContainer);
+  flashChangedRows(dashboardContainer, 'dashboardMachines');
+  flashChangedRows(failuresContainer, 'failures');
 }
 
 function orgName(id) { return state.organizations.find((x) => x.id === id)?.name || id; }
@@ -787,7 +1428,7 @@ function renderMachines() {
     if (selectionMode) {
       return `<tr class="clickable" data-select-machine-row="${esc(m.id)}"><td class="checkbox-cell"><input type="checkbox" class="machine-select-cb" data-select-machine="${esc(m.id)}" aria-label="Selecionar máquina ${esc(m.displayName)}" ${checked}></td><td>${esc(machineOrg(m))}</td><td>${esc(clientName(m.clientId))}</td><td>${esc(m.displayName)}</td><td>${esc(m.hostname || '')}</td><td>${status(machineStatus(m))}</td><td>${esc(formatDate(m.agent?.lastSeenAt))}</td><td>${esc(m.agent?.version || '')}</td><td>${m.sqlBackup?.present ? esc(m.sqlBackup.appVersion || 'Detectado') : 'Não detectado'}</td><td>${visibleMachineJobs(m).length}</td><td>${m.lastExecution ? status(m.lastExecution.status) : '-'}</td></tr>`;
     }
-    return `<tr class="clickable" data-machine="${esc(m.id)}"><td>${esc(machineOrg(m))}</td><td>${esc(clientName(m.clientId))}</td><td>${machineButton(m)}</td><td>${esc(m.hostname || '')}</td><td>${status(machineStatus(m))}</td><td>${esc(formatDate(m.agent?.lastSeenAt))}</td><td>${esc(m.agent?.version || '')}</td><td>${m.sqlBackup?.present ? esc(m.sqlBackup.appVersion || 'Detectado') : 'Não detectado'}</td><td>${visibleMachineJobs(m).length}</td><td>${m.lastExecution ? status(m.lastExecution.status) : '-'}</td><td>${rowActions('machine', m.id, allowManage) || '—'}</td></tr>`;
+    return `<tr class="clickable" data-machine="${esc(m.id)}" ${machineRowAttrs(m)}><td>${esc(machineOrg(m))}</td><td>${esc(clientName(m.clientId))}</td><td>${machineButton(m)}</td><td>${esc(m.hostname || '')}</td><td>${status(machineStatus(m))}</td><td>${esc(formatDate(m.agent?.lastSeenAt))}</td><td>${esc(m.agent?.version || '')}</td><td>${m.sqlBackup?.present ? esc(m.sqlBackup.appVersion || 'Detectado') : 'Não detectado'}</td><td>${visibleMachineJobs(m).length}</td><td>${m.lastExecution ? status(m.lastExecution.status) : '-'}</td><td>${rowActions('machine', m.id, allowManage) || '—'}</td></tr>`;
   });
   const headers = selectionMode
     ? [{ selectAllId: 'selectAllMachines', label: 'Selecionar todas as máquinas visíveis' }, ...machineColumns]
@@ -842,6 +1483,7 @@ function renderMachines() {
     });
   } else {
     bindMachineRows(container);
+    flashChangedRows(container, 'machines');
     if (allowManage) {
       bindRowAction(container, 'edit-machine', machines, editMachine);
       bindRowAction(container, 'delete-machine', machines, removeMachine);
@@ -1491,7 +2133,7 @@ async function openMachine(id) {
 }
 
 function refreshOpenMachinePresence() {
-  const details = $('#modal:not(.hidden) [data-machine-details]');
+  const details = $('#modal:not(.hidden):not(.closing) [data-machine-details]');
   if (!details) return;
   const machine = state.machines.find((item) => item.id === details.dataset.machineDetails);
   if (!machine) {
@@ -2745,7 +3387,7 @@ function renderExecutions() {
     const checkCol = selectionMode
       ? `<td class="checkbox-cell"><input type="checkbox" class="exec-select-cb" data-select-execution="${esc(e.id)}" aria-label="Selecionar execução ${esc(executionJobName(e) || e.id)}" ${checked}></td>`
       : '';
-    return `<tr>
+    return `<tr data-row-key="${esc(e.id)}" data-row-sig="${esc([e.status, e.exitCode, e.summary].join('|'))}">
       ${checkCol}
       <td>${esc(executionOrgName(e))}</td>
       <td>${esc(executionClientName(e))}</td>
@@ -2767,6 +3409,7 @@ function renderExecutions() {
     : '';
   container.innerHTML = table(headers, rows, { sort: state.executionOrder, empty: hasFilter ? 'Nenhuma execução corresponde aos filtros.' : 'Nenhuma execução registrada.' }) + loadMore;
   bindSort(container, state.executionOrder, renderExecutions);
+  flashChangedRows(container, 'executions');
   bindRowAction(container, 'view-execution-log', executions, (e) => { void openExecutionLog(e.id); });
 
   if (selectionMode) {
@@ -2918,6 +3561,23 @@ function getFocusableInModal() {
     .filter((el) => el.offsetParent !== null || el === document.activeElement);
 }
 
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+let modalCloseTimer;
+
+function isModalClosing() {
+  return modalCloseTimer !== undefined;
+}
+
+function finishModalClose() {
+  clearTimeout(modalCloseTimer);
+  modalCloseTimer = undefined;
+  const modal = $('#modal');
+  modal.classList.remove('closing');
+  modal.classList.add('hidden');
+  $('#modalCard').classList.remove('wide');
+  $('#modalBody').replaceChildren();
+}
+
 let modalPointerDownOnBackdrop = false;
 let lastModalBackdropClickAt = 0;
 
@@ -2925,8 +3585,15 @@ function openModal(focusTarget = null) {
   modalPointerDownOnBackdrop = false;
   lastModalBackdropClickAt = 0;
   const modal = $('#modal');
+  if (isModalClosing()) {
+    // Reopened during the exit animation: keep the new content and cancel the deferred cleanup.
+    clearTimeout(modalCloseTimer);
+    modalCloseTimer = undefined;
+    modal.classList.remove('closing');
+  }
   if (modal.classList.contains('hidden')) {
     previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    modalFreshOpen = true;
   }
   modal.classList.remove('hidden');
   $('#app').inert = true;
@@ -2939,12 +3606,16 @@ function closeModal() {
   modalPointerDownOnBackdrop = false;
   lastModalBackdropClickAt = 0;
   if (modalAbort) { try { modalAbort.abort(); } catch {} modalAbort = null; }
-  $('#modalCard').classList.remove('wide');
   const modal = $('#modal');
-  modal.classList.add('hidden');
+  if (modal.classList.contains('hidden') || isModalClosing()) return;
+  if (reducedMotion.matches) {
+    finishModalClose();
+  } else {
+    modal.classList.add('closing');
+    modalCloseTimer = setTimeout(finishModalClose, 140);
+  }
   $('#modalClose').disabled = false;
   $('#app').inert = false;
-  $('#modalBody').replaceChildren();
   activeCommandKeys.clear();
   if (previousFocus && previousFocus.isConnected) {
     previousFocus.focus();
@@ -2963,6 +3634,7 @@ function formModal(title, html, onSubmit, { submitLabel = 'Salvar', danger = fal
     const submit = form.querySelector('[type="submit"]');
     if (submit.disabled) return;
     submit.disabled = true;
+    setBusy(submit, true);
     const cancel = $('#dynamicCancel');
     cancel.disabled = true;
     $('#modalClose').disabled = true;
@@ -2973,7 +3645,7 @@ function formModal(title, html, onSubmit, { submitLabel = 'Salvar', danger = fal
     } catch (error) {
       if (!isAbortError(error)) toast(error.message, 6000, { error: true });
     } finally {
-      if (submit.isConnected) submit.disabled = false;
+      if (submit.isConnected) { submit.disabled = false; setBusy(submit, false); }
       if (cancel.isConnected) cancel.disabled = false;
       $('#modalClose').disabled = false;
     }
@@ -3327,7 +3999,8 @@ async function boot() {
   $('#loginError').textContent = '';
   $('#login').classList.add('hidden');
   $('#app').classList.remove('hidden');
-  $('#userBadge').textContent = s.user.email || s.user.name;
+  renderAccountBadge();
+  void loadAccount().catch(() => {});
 
   const mainEl = $('#main');
   mainEl.setAttribute('aria-busy', 'true');
@@ -3337,6 +4010,14 @@ async function boot() {
     const meData = await json('/api/v1/me', { method: 'GET' });
     state.principal = meData?.principal || null;
   } catch (error) {
+    if (error.status === 403 && error.body?.code === 'FORBIDDEN_SCOPE') {
+      // Signed in but not yet linked to an organization (e.g. public sign-up): only the Account Center works.
+      state.principal = null;
+      applyPermissions();
+      showNoAccessState();
+      mainEl.removeAttribute('aria-busy');
+      return;
+    }
     if (error.status === 401 || error.status === 403) return;
     toast(error.message, 6000, { error: true });
   }
@@ -3362,6 +4043,13 @@ async function boot() {
 }
 
 $('#loginForm').addEventListener('submit', login);
+$('#signupForm').addEventListener('submit', signup);
+$$('[data-auth-mode]').forEach((button) => { button.onclick = () => setAuthMode(button.dataset.authMode); });
+$$('#signupForm input[name="signupType"]').forEach((radio) => { radio.onchange = syncSignupType; });
+$('#accountButton').onclick = () => { void openAccountCenter(); };
+$('#newAdminUser').onclick = () => openAdminUserForm(null);
+$('#adminUserFilter').addEventListener('input', debounce(renderAdminUsers, 180));
+$('#adminUserState').onchange = renderAdminUsers;
 $('#logout').onclick = logout;
 
 function setTheme(dark) {
@@ -3384,6 +4072,7 @@ $('#refresh').onclick = async () => {
   const button = $('#refresh');
   if (button.disabled) return;
   button.disabled = true;
+  setBusy(button, true);
   try {
     const loaded = await load();
     if (!loaded) return;
@@ -3393,10 +4082,20 @@ $('#refresh').onclick = async () => {
     if (!isAbortError(error)) toast(error.message, 6000, { error: true });
   } finally {
     button.disabled = false;
+    setBusy(button, false);
   }
 };
 
 $('#modalClose').onclick = closeModal;
+let modalFreshOpen = false;
+new MutationObserver(() => {
+  const body = $('#modalBody');
+  if (modalFreshOpen) { modalFreshOpen = false; return; }
+  if ($('#modal').classList.contains('hidden') || isModalClosing() || !body.childElementCount || reducedMotion.matches) return;
+  body.classList.remove('swap');
+  void body.offsetWidth;
+  body.classList.add('swap');
+}).observe($('#modalBody'), { childList: true });
 const modalBackdrop = $('#modal');
 modalBackdrop.addEventListener('pointerdown', (event) => {
   modalPointerDownOnBackdrop = (event.target === modalBackdrop);
@@ -3417,7 +4116,7 @@ modalBackdrop.onclick = (event) => {
 
 document.addEventListener('keydown', (event) => {
   const modal = $('#modal');
-  if (modal.classList.contains('hidden')) return;
+  if (modal.classList.contains('hidden') || isModalClosing()) return;
   if (event.key === 'Escape') {
     if (!$('#modalClose').disabled) $('#modalClose').click();
     return;
@@ -3497,4 +4196,5 @@ $('#newApiKey').onclick = openNewApiKey;
 $$('.nav,[data-open-view]').forEach((button) => { button.onclick = () => view(button.dataset.view || button.dataset.openView); });
 
 void loadVersion();
+void loadAuthOptions();
 boot().catch((error) => toast(error.message, 6000, { error: true }));
