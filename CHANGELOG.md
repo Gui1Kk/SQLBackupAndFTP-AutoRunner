@@ -18,7 +18,7 @@
 - Botão **Administrador** no topo (somente `platform_owner`): lista de usuários com busca e filtro por situação (ativos, expiram em 7 dias, expirados, inativos); criação de contas PF/PJ com senha inicial gerada, organização e papel; edição; **Inativar/Reativar**; data **Acesso liberado até** com atalhos +30 dias, +1 ano e sem limite; redefinição de senha.
 - Login recusado (`ACCOUNT_INACTIVE` / `ACCOUNT_EXPIRED`) quando a conta está inativa ou a data passou. Sessões abertas caem na próxima requisição (REST, GraphQL e tempo real). O administrador da plataforma nunca é bloqueado.
 - Novas rotas `/api/v1/admin/users*`; migration `005_platform_admin`; **Minha conta** mostra "Acesso até".
-- `?v=central-web-13`.
+- `?v=central-web-14`.
 
 ## 3.5.4
 
