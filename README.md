@@ -6,12 +6,12 @@
   <img alt="Windows Agent" src="https://img.shields.io/badge/Agent-Windows%20x64-0078D4">
   <img alt="Control Plane" src="https://img.shields.io/badge/Control%20Plane-Docker-2496ED">
   <img alt="Node" src="https://img.shields.io/badge/Node-24%20LTS-339933">
-  <img alt="Version" src="https://img.shields.io/badge/version-3.6.0-1F6FEB">
+  <img alt="Version" src="https://img.shields.io/badge/version-3.6.1-1F6FEB">
 </p>
 
 ## Instalar no Windows
 
-Baixe o [instalador 3.6.0 para Windows x64](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/download/v3.6.0/SQLBackupAndFTP-AutoRunner-Setup-v3.6.0.exe), acesse `/download/windows` na Central (que redireciona dinamicamente para o instalador mais recente no GitHub Releases) ou consulte os pacotes e checksums na [relação de releases](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/latest).
+Baixe o [instalador 3.6.1 para Windows x64](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/download/v3.6.1/SQLBackupAndFTP-AutoRunner-Setup-v3.6.1.exe), acesse `/download/windows` na Central (que redireciona dinamicamente para o instalador mais recente no GitHub Releases) ou consulte os pacotes e checksums na [relação de releases](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/latest).
 
 1. Execute o instalador e abra o AutoRunner.
 2. Use **Instalar automação** para selecionar os jobs existentes do SQLBackupAndFTP que devem rodar na inicialização do Windows.
@@ -22,11 +22,9 @@ Baixe o [instalador 3.6.0 para Windows x64](https://github.com/Gui1Kk/SQLBackupA
 
 ## O que há na 3.6
 
-A versão **3.6.0 (Stable)** conclui a gestão remota completa pela Central Web (`#47`, `PR #65`), integra animações + Central de Contas/Admin (`#50`, `#51`) e corrige em definitivo a exportação de diagnóstico no OneDrive Desktop e o upgrade in-place preservando configurações e chave da Central:
-
-- **Automação remota no boot (`#47` / `PR #65`)**: instale, reconfigure, repare, valide e remova a automação agendada no boot diretamente pela aba **Máquinas** da Central Web (como `SYSTEM`, com seleção de jobs de backup, bloqueio de jobs `Restore` e modo avançado opt-in).
-- **Diagnóstico remoto (.zip) + logs locais em `ProgramData\logs`**: solicite e baixe diretamente o pacote `.zip` de diagnóstico na Central Web e liste, baixe múltiplos arquivos (inclusive de `logs\jobs\`) ou apague logs locais pela interface (`?v=central-web-15`).
-- **Correções OneDrive Desktop e Upgrade in-place (`3.6.0`)**: `-AllowCloudFilesReparsePoint` também na checagem final do destino em `Export-AutoRunnerDiagnostics`, liberação de locks/CWD no updater e tarefas agendadas, suspensão preventiva de tarefas durante a troca e fallback transacional preservando `HKLM\...\RemoteAgent`, `ProgramData` e configurações.
+- **Hotfix de segurança de caminho em subpastas ADR-003 (`3.6.1`)**: `Test-AutoRunnerExecutionPathSecurity` aceita `-ProductRootPath` quando `-AllowProductFullControlPolicy` está ativo, validando conformidade ADR-003 a partir da raiz do produto (inclusive para scripts em `scripts\`) e iniciando a auditoria estrita de ancestrais acima dela (`C:\Program Files\Alpha Software` → `C:\Program Files`), desbloqueando automação remota e auto-update sem relaxar a proteção contra terceiros ou *reparse points*.
+- **Gestão remota completa pela Central Web (`3.6.0` / `#47` / `PR #65`)**: instale, reconfigure, repare, valide e remova a automação agendada no boot diretamente pela aba **Máquinas** (como `SYSTEM`, bloqueando jobs `Restore`), baixe diagnósticos `.zip` pela Central e liste/baixe/apague logs locais em `ProgramData\SQLBackupAndFTPAuto\logs` (`?v=central-web-15`).
+- **Correções OneDrive Desktop e Upgrade in-place**: `-AllowCloudFilesReparsePoint` também na checagem final do destino em `Export-AutoRunnerDiagnostics`, liberação de locks/CWD no updater e tarefas agendadas, suspensão preventiva de tarefas e fallback transacional preservando `HKLM\...\RemoteAgent` e configurações.
 - **Central de Contas, Administração e UI animada (`#50`, `#51`)**: animações curtas com suporte a `prefers-reduced-motion`, tela de login renovada, perfis PF/PJ com foto sanitizada e painel de usuários para `platform_owner`.
 
 - **Correções Remote Agent, `.jobx`, OneDrive e Updater (`3.5.4` / `PR #52`)**: helpers de cache no escopo do módulo em `Start-AsyncJobCommandTask`, conversão UTC ↔ horário local no agendamento e normalização `/` → `\` na Central e em `AutoRunner.Core.psm1`, permissão exclusiva para Cloud Files (`0x9000001A`) no destino de `Export-AutoRunnerDiagnostics` (mantendo bloqueio a junctions/symlinks), seleção em lote em **Máquinas** e **Clientes** (`?v=central-web-8`) e confirmação em 2 cliques para fechar modais no backdrop.
@@ -68,12 +66,12 @@ REST   GraphQL   WSS
 
 PostgreSQL é a fonte de verdade de comandos, inventário, auditoria e outbox. A entrega ao agente é assíncrona e tolera reconexão.
 
-## Artefatos 3.6.0
+## Artefatos 3.6.1
 
-- `SQLBackupAndFTP-AutoRunner-Setup-v3.6.0.exe` para instalação, atualização e reparo no Windows x64.
-- `SQLBackupAndFTP-AutoRunner-v3.6.0-Portable.zip` para uso portátil.
-- `SQLBackupAndFTP-AutoRunner-v3.6.0-Source.zip` com o código-fonte empacotado (incluindo `deploy/docker` e `deploy/windows` para deploy independente com Docker).
-- `SQLBackupAndFTP-AutoRunner-v3.6.0-ControlPlane.zip` com o pacote pronto de deploy do Control Plane e da Central Web.
+- `SQLBackupAndFTP-AutoRunner-Setup-v3.6.1.exe` para instalação, atualização e reparo no Windows x64.
+- `SQLBackupAndFTP-AutoRunner-v3.6.1-Portable.zip` para uso portátil.
+- `SQLBackupAndFTP-AutoRunner-v3.6.1-Source.zip` com o código-fonte empacotado (incluindo `deploy/docker` e `deploy/windows` para deploy independente com Docker).
+- `SQLBackupAndFTP-AutoRunner-v3.6.1-ControlPlane.zip` com o pacote pronto de deploy do Control Plane e da Central Web.
 - `RELEASE-MANIFEST.json`, `SHA256SUMS.txt` e arquivos `*.sha256.txt` para conferir a integridade dos binários antes de executá-los.
 
 ## Control Plane

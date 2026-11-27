@@ -122,3 +122,13 @@
     - `SQLBackupAndFTP-AutoRunner-v3.6.0-Portable.zip` (`SHA-256: EF10700690DAA0A1B99570BFE478998AFF07356E3F81AAA3861EDD942E7AB8E3`)
     - `SQLBackupAndFTP-AutoRunner-v3.6.0-Source.zip` (`SHA-256: 1579EF58A8645CF8EAF505B91102CC5F6E8D5780BEC55518686C3D9DFC02B834`)
   - Correções críticas mantidas e validadas sem full QA: destino Cloud Files OneDrive Desktop em `Export-AutoRunnerDiagnostics` (`-AllowCloudFilesReparsePoint`), suspensão preventiva de tarefas agendadas (`Remote Agent` e `AutoUpdate`), troca de CWD fora da pasta instalada e fallback transacional `Sync-ApplicationDirectoryInPlace` preservando registro `HKLM\...\RemoteAgent`, `ProgramData` e conexão com a Central.
+
+- **`v3.6.1` Stable (`release/3.6.1`, hotfix ACL ADR-003 em subpastas)**:
+  - `modules/AutoRunner.Core.psm1`: `Test-AutoRunnerExecutionPathSecurity` recebeu `[string]$ProductRootPath = ''` para validar conformidade ADR-003 desde `$policyRoot` (`Test-AutoRunnerProductFullControlAcl -Path $policyRoot`) e iniciar a auditoria estrita de ancestrais em `Split-Path -Parent $policyRoot`, mantendo bloqueio a arquivos fora de `$ProductRootPath` e *reparse points*; chamadas de terceiros (`SqlBak.Job.Cli.exe`, `System.Data.SQLite.dll`) permanecem inalteradas.
+  - `agent/remote-control/AutoRunner.RemoteAgent.psm1`: as 4 validações internas em `Start-AsyncAutomationCommandTask` (`configureAutomation`, `repairAutomation`, `removeAutomation`) e `Start-AgentDetachedSelfUpdate` (`Update-AutoRunner.ps1`) passaram a informar `-AllowProductFullControlPolicy -ProductRootPath`.
+  - `tests/V301-Regression-QA.py`: adicionada asserção de regressão; probe ao vivo contra `C:\Program Files\Alpha Software\SQLBackupAndFTP AutoRunner\scripts\*.ps1` aprovou os 3 scripts com `-AllowProductFullControlPolicy -ProductRootPath` e recusou raiz inválida (`C:\Windows`) e chamada sem `-AllowProductFullControlPolicy`.
+  - Artefatos gerados em `dist\`:
+    - `SQLBackupAndFTP-AutoRunner-Setup-v3.6.1.exe` (`SHA-256: 1B8A5F78E4D6C5F0653D1F3101071991D93D390250761F1A9A4881F7887F5414`)
+    - `SQLBackupAndFTP-AutoRunner-v3.6.1-ControlPlane.zip` (`SHA-256: 71A11A85561C13844226B7B5AD3CC77F14A0952F2E36812156CD985B6A2387BD`)
+    - `SQLBackupAndFTP-AutoRunner-v3.6.1-Portable.zip` (`SHA-256: 122D2D6C03BD68C2FB0240C123856A5AE401DF2FACD47B0C1D33D7E5C53F5342`)
+    - `SQLBackupAndFTP-AutoRunner-v3.6.1-Source.zip` (`SHA-256: FB7EA4F06F2DA897EE41E732C15C40E3A2363338278B83C9619D4162169CCFF8`)

@@ -1,5 +1,9 @@
 # Histórico de versões
 
+## 3.6.1 — Stable
+
+Hotfix corrigindo o bloqueio por ACL ao executar scripts internos em subpastas (`scripts\Install-SQLBackupAndFTP-Auto.ps1`, `scripts\Uninstall-SQLBackupAndFTP-Auto.ps1`, `scripts\Update-AutoRunner.ps1`) pelo Remote Agent: `Test-AutoRunnerExecutionPathSecurity` passa a aceitar `-ProductRootPath` com `-AllowProductFullControlPolicy`, validando conformidade ADR-003 desde a raiz do produto e mantendo verificação estrita nos ancestrais acima dela e proteção contra reparse points.
+
 ## 3.6.0 — Stable
 
 Entrega completa da issue `#47` (`PR #65`) — instalação/reconfiguração/reparo/validação/remoção remota da automação no boot, download direto de diagnóstico `.zip` via Central Web e listagem/download/exclusão de logs locais (`ProgramData\logs` + `logs\jobs`) — junto à correção final do `Exportar diagnóstico` no OneDrive Desktop, endurecimento do upgrade in-place preservando configurações e chave da Central, animações (`#50`) e Central de Contas/Admin (`#51`, `?v=central-web-15`).

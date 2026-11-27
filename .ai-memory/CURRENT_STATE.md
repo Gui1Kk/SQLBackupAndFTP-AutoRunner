@@ -1,11 +1,11 @@
 # Estado atual
 
-Atualizado em 2026-11-26.
+Atualizado em 2026-11-27.
 
 ## Marco
 
-- Versão atual: **3.6.0** Stable (`tag v3.6.0`), com `PR #65` (fecha `#47`: automação remota no boot, download de diagnóstico `.zip`, gerenciador de logs locais em `ProgramData\logs`, correção OneDrive Desktop e upgrade in-place), `#50` (animações) e `#51` (Central de Contas/Admin).
-- Release publicada anteriormente: **3.5.4** Stable (`tag v3.5.4`).
+- Versão atual: **3.6.1** Stable (`tag v3.6.1`), hotfix sobre a `3.6.0` (`PR #65` / `PR #66`) corrigindo `Test-AutoRunnerExecutionPathSecurity` com `-AllowProductFullControlPolicy -ProductRootPath` para scripts internos do AutoRunner em subpastas (`scripts\Install-SQLBackupAndFTP-Auto.ps1`, `scripts\Uninstall-SQLBackupAndFTP-Auto.ps1`, `scripts\Update-AutoRunner.ps1`), validando ADR-003 a partir da raiz instalada e iniciando a checagem estrita de ancestrais acima dela.
+- Releases publicadas anteriormente: **3.6.0** Stable (`tag v3.6.0`), **3.5.4** Stable (`tag v3.5.4`).
 - Issues `#5` a `#19` fechadas pelos PRs `#20` a `#29`.
 - `PR #31` (`e0d7512`): corrigida paginação GraphQL `CURSOR_INVALID` para aceitar `timestamptz::text` do PostgreSQL mantendo precisão de microssegundos.
 - `PR #32` (`3b181ff`): bump para `3.5.0`, documentação, correções de build nativo CRT-free (`g_probe` estático contra `__chkstk` e `/O1` preservando literais UTF-16LE), correção de máscara ACE (`[uint32]` -> 64-bit) em `Get-AutoRunnerUnsafeAclEntries`, e QA completo local.
