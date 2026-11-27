@@ -449,7 +449,7 @@ a.button-link.primary { background: var(--accent); color: #fff; }
 a.button-link.primary:hover { background: var(--accent-hover); }
 .contact-whatsapp { display: grid; justify-items: center; gap: 10px; text-align: center; }
 .contact-whatsapp > div { display: grid; gap: 10px; width: 100%; }
-.contact-qr { width: 168px; height: 168px; padding: 6px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.contact-qr { width: 168px; height: 168px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
 #adminButton[aria-current] { border-color: var(--accent); color: var(--accent); }
 .status.expired { background: #fcebee; color: #932a39; }
 .status.soon { background: #fcf0d9; color: #674918; }
