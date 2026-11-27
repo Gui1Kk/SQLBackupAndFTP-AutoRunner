@@ -7,7 +7,7 @@
   <title>Central AutoRunner</title>
   <link rel="icon" href="/assets/AutoRunner.png">
   <script src="/docs-theme.js?v=central-web-2"></script>
-  <link rel="stylesheet" href="/app.css?v=central-web-9">
+  <link rel="stylesheet" href="/app.css?v=central-web-10">
 </head>
 <body>
   <a class="skip-link" href="#main">Pular para o conteúdo</a>
@@ -42,10 +42,29 @@
         <label>Senha<input id="password" type="password" autocomplete="current-password" required></label>
         <button type="submit" class="primary">Entrar</button>
         <div id="loginError" class="error" role="alert"></div>
+        <p class="auth-hint muted">Esqueceu a senha? Fale com o administrador da Central para redefini-la.</p>
+        <p id="signupSwitch" class="auth-switch hidden">Ainda não tem conta? <button type="button" class="text-button" data-auth-mode="signup">Criar conta</button></p>
         <div class="auth-download">
           <a href="/download/windows">Baixar AutoRunner para Windows</a>
           <span class="muted" data-installer-meta>Instalador .exe · x64</span>
         </div>
+      </form>
+      <form id="signupForm" class="auth-card hidden">
+        <p class="auth-card-kicker">Nova conta</p>
+        <h2>Criar conta</h2>
+        <fieldset class="account-type-toggle">
+          <legend>Tipo de conta</legend>
+          <label class="check-row"><input type="radio" name="signupType" value="personal" checked> Pessoal (PF)</label>
+          <label class="check-row"><input type="radio" name="signupType" value="business"> Empresarial (PJ)</label>
+        </fieldset>
+        <label><span id="signupNameLabel">Nome completo</span><input id="signupName" autocomplete="name" minlength="2" maxlength="160" required></label>
+        <label>E-mail<input id="signupEmail" type="email" autocomplete="email" required></label>
+        <label>Senha<input id="signupPassword" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
+        <label>Confirmar senha<input id="signupConfirm" type="password" autocomplete="new-password" minlength="12" maxlength="128" required></label>
+        <p class="auth-hint muted">Mínimo de 12 caracteres. A conta só acessa dados de clientes depois que um administrador vinculá-la a uma organização.</p>
+        <button type="submit" class="primary">Criar conta</button>
+        <div id="signupError" class="error" role="alert"></div>
+        <p class="auth-switch">Já tem conta? <button type="button" class="text-button" data-auth-mode="login">Entrar</button></p>
       </form>
     </div>
   </section>
@@ -73,7 +92,7 @@
 
     <main id="main" tabindex="-1">
       <div class="topbar">
-        <span id="userBadge" class="account"></span>
+        <button type="button" id="accountButton" class="account-button ghost" aria-haspopup="dialog" title="Minha conta"><span id="userAvatar" class="avatar" aria-hidden="true"></span><span id="userBadge" class="account"></span></button>
         <button id="themeToggle" class="ghost" type="button" aria-pressed="false">Modo escuro</button>
         <button type="button" id="refresh" class="ghost">Atualizar painel</button>
       </div>
@@ -177,6 +196,6 @@
     <div id="modalCard" class="modal-card"><button type="button" id="modalClose" class="modal-x" aria-label="Fechar">×</button><div id="modalBody"></div></div>
   </div>
   <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
-  <script type="module" src="/app.js?v=central-web-9"></script>
+  <script type="module" src="/app.js?v=central-web-10"></script>
 </body>
 </html>

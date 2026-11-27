@@ -16,6 +16,7 @@ security:
   - apiKey: []
 tags:
   - name: System
+  - name: Account
   - name: Organizations
   - name: Clients
   - name: Machines
@@ -123,6 +124,160 @@ paths:
       summary: Encerra a sessão atual
       responses:
         '200': {description: Sessão encerrada.}
+  /api/auth/sign-up/email:
+    post:
+      tags: [Authentication]
+      security: []
+      summary: Cria uma conta (somente com ALLOW_PUBLIC_SIGNUP=true)
+      description: A conta nasce sem papel em organizações; o acesso a dados exige vínculo feito por um administrador.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, password]
+              properties:
+                name: {type: string, minLength: 2, maxLength: 160}
+                email: {type: string, format: email}
+                password: {type: string, format: password, minLength: 12, maxLength: 128, writeOnly: true}
+      responses:
+        '200': {description: Conta criada e sessão iniciada.}
+        '400': {description: Dados inválidos, e-mail já cadastrado ou cadastro público desativado.}
+  /api/auth/change-password:
+    post:
+      tags: [Authentication]
+      security: [{sessionCookie: []}]
+      summary: Altera a senha do usuário autenticado
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currentPassword, newPassword]
+              properties:
+                currentPassword: {type: string, format: password, writeOnly: true}
+                newPassword: {type: string, format: password, minLength: 12, maxLength: 128, writeOnly: true}
+                revokeOtherSessions: {type: boolean}
+      responses:
+        '200': {description: Senha alterada.}
+        '400': {description: Senha atual incorreta ou nova senha fora da política.}
+  /api/v1/auth/options:
+    get:
+      tags: [Account]
+      security: []
+      summary: Opções públicas de autenticação da Central
+      responses:
+        '200':
+          description: Recursos de autenticação habilitados.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  signUpEnabled: {type: boolean}
+                  passwordMinLength: {type: integer}
+                  passwordMaxLength: {type: integer}
+                  passwordResetEnabled: {type: boolean}
+                  emailVerificationEnabled: {type: boolean}
+  /api/v1/account:
+    get:
+      tags: [Account]
+      security: [{sessionCookie: []}]
+      summary: Consulta a conta do usuário autenticado (Central de Contas)
+      responses:
+        '200':
+          description: Usuário, perfil PF/PJ, avatar e organizações vinculáveis.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Account'}
+        '401': {$ref: '#/components/responses/Problem'}
+    patch:
+      tags: [Account]
+      security: [{sessionCookie: []}]
+      summary: Atualiza nome de exibição e perfil PF/PJ
+      description: CPF e CNPJ (inclusive alfanumérico) são validados pelos dígitos verificadores. organizationId precisa ser uma organização em que o usuário tem papel ativo.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AccountProfileUpdate'}
+      responses:
+        '200':
+          description: Conta atualizada.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Account'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+  /api/v1/account/avatar:
+    get:
+      tags: [Account]
+      security: [{sessionCookie: []}]
+      summary: Baixa a foto de perfil sanitizada
+      responses:
+        '200': {description: Imagem PNG, JPEG ou WebP com ETag.}
+        '304': {description: Não modificada.}
+        '404': {$ref: '#/components/responses/Problem'}
+    put:
+      tags: [Account]
+      security: [{sessionCookie: []}]
+      summary: Envia ou troca a foto de perfil
+      description: Até 512 KB e 4096 px por lado. A assinatura do arquivo precisa bater com o tipo declarado; metadados e bytes após o fim da imagem são removidos. SVG não é aceito.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [contentType, data]
+              properties:
+                contentType: {type: string, enum: [image/png, image/jpeg, image/webp]}
+                data: {type: string, description: Conteúdo em base64, maxLength: 699052}
+      responses:
+        '200':
+          description: Conta atualizada com o novo avatar.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Account'}
+        '422': {$ref: '#/components/responses/Problem'}
+    delete:
+      tags: [Account]
+      security: [{sessionCookie: []}]
+      summary: Remove a foto de perfil
+      responses:
+        '200':
+          description: Conta atualizada sem avatar.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Account'}
+  /api/v1/account/sessions:
+    get:
+      tags: [Account]
+      security: [{sessionCookie: []}]
+      summary: Lista as sessões ativas do usuário (sem tokens)
+      responses:
+        '200': {description: Sessões com dispositivo, IP, último acesso e expiração.}
+  /api/v1/account/sessions/{sessionId}:
+    delete:
+      tags: [Account]
+      security: [{sessionCookie: []}]
+      summary: Encerra outra sessão do usuário
+      parameters:
+        - {name: sessionId, in: path, required: true, schema: {type: string, maxLength: 200}}
+      responses:
+        '204': {description: Sessão encerrada.}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409': {description: A sessão atual deve ser encerrada por sign-out.}
+  /api/v1/account/sessions/revoke-others:
+    post:
+      tags: [Account]
+      security: [{sessionCookie: []}]
+      summary: Encerra todas as outras sessões do usuário
+      responses:
+        '200': {description: Quantidade de sessões encerradas.}
   /graphql:
     post:
       tags: [GraphQL]
@@ -812,6 +967,72 @@ components:
             properties:
               name: {type: string, minLength: 1, maxLength: 100}
   schemas:
+    Account:
+      type: object
+      properties:
+        user:
+          type: object
+          properties:
+            id: {type: string}
+            name: {type: string}
+            email: {type: string, format: email}
+            emailVerified: {type: boolean}
+            createdAt: {type: string, format: date-time, nullable: true}
+        profile: {$ref: '#/components/schemas/AccountProfile'}
+        avatar:
+          type: object
+          nullable: true
+          properties:
+            url: {type: string}
+            width: {type: integer}
+            height: {type: integer}
+            updatedAt: {type: string, format: date-time}
+        organizations:
+          type: array
+          items:
+            type: object
+            properties:
+              id: {type: string, format: uuid}
+              name: {type: string}
+    AccountProfile:
+      type: object
+      properties:
+        accountType: {type: string, enum: [personal, business]}
+        fullName: {type: string, nullable: true}
+        cpf: {type: string, nullable: true, pattern: '^[0-9]{11}$'}
+        phone: {type: string, nullable: true}
+        jobTitle: {type: string, nullable: true}
+        legalName: {type: string, nullable: true}
+        tradeName: {type: string, nullable: true}
+        cnpj: {type: string, nullable: true, pattern: '^[0-9A-Z]{12}[0-9]{2}$'}
+        billingEmail: {type: string, nullable: true}
+        technicalEmail: {type: string, nullable: true}
+        addressLine: {type: string, nullable: true}
+        city: {type: string, nullable: true}
+        stateUf: {type: string, nullable: true}
+        contactPhone: {type: string, nullable: true}
+        organizationId: {type: string, format: uuid, nullable: true}
+    AccountProfileUpdate:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        name: {type: string, minLength: 2, maxLength: 120}
+        accountType: {type: string, enum: [personal, business]}
+        fullName: {type: string, nullable: true, maxLength: 160}
+        cpf: {type: string, nullable: true, maxLength: 20}
+        phone: {type: string, nullable: true, maxLength: 30}
+        jobTitle: {type: string, nullable: true, maxLength: 120}
+        legalName: {type: string, nullable: true, maxLength: 200}
+        tradeName: {type: string, nullable: true, maxLength: 200}
+        cnpj: {type: string, nullable: true, maxLength: 24}
+        billingEmail: {type: string, nullable: true, format: email}
+        technicalEmail: {type: string, nullable: true, format: email}
+        addressLine: {type: string, nullable: true, maxLength: 240}
+        city: {type: string, nullable: true, maxLength: 120}
+        stateUf: {type: string, nullable: true, minLength: 2, maxLength: 2}
+        contactPhone: {type: string, nullable: true, maxLength: 30}
+        organizationId: {type: string, nullable: true, format: uuid}
     Version:
       type: object
       required: [product, version, apiVersion]

@@ -1,5 +1,14 @@
 # Decisões
 
+## 2026-11-26 — Central de Contas (#51): escopo e armazenamento
+
+- **Escolha:** perfil PF/PJ em `ar_account_profiles` e avatar sanitizado em `ar_account_avatars` (`bytea` no PostgreSQL), sem FK para a tabela `"user"` do Better Auth porque o `auth migrate` roda depois dos scripts de init no Docker.
+- **Sanitização sem dependência nova:** o avatar não é re-encodado; o arquivo é reconstruído com allowlist de chunks/segmentos (PNG, JPEG, WebP), limite de 512 KB e 4096 px, e bytes após o fim da imagem descartados.
+- **Sessões:** listagem e revogação próprias (`/api/v1/account/sessions`) direto na tabela `"session"`, para nunca devolver tokens do Better Auth ao navegador.
+- **CNPJ:** aceita o formato alfanumérico (IN RFB 2.229/2024, emitido desde julho de 2026).
+- **Adiado:** redefinição de senha por e-mail, verificação de e-mail e convites dependem de um provedor de e-mail (decisão de produto pendente); 2FA/TOTP e gestão de usuários por organização ficaram para a parte 2 da issue.
+- **Evidência:** 20 checks de integração contra PostgreSQL 17 local, fluxo completo no navegador e testes unitários.
+
 ## 2026-11-26 — Religar o GitHub Actions
 
 - **Contexto:** o `qa.yml` estava desligado de propósito (`if: false`, apenas `workflow_call`), e os testes V301 exigiam isso.

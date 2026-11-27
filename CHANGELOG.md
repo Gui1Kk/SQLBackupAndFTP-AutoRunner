@@ -1,5 +1,18 @@
 # Changelog
 
+## Não lançado (main)
+
+### Central Web: animações e tela de acesso (#50, PR #54)
+- Animações curtas (120–220 ms) em botões, campos, navegação, views, abas, cards, toasts e modais (entrada, saída e troca de conteúdo), spinner em ações assíncronas e destaque das linhas que mudam em tempo real. `prefers-reduced-motion` desliga tudo.
+- Tela de acesso com gradientes em camadas, grade em CSS, lista de recursos e prévia decorativa da frota, responsiva e sem estilo ou script inline.
+
+### Central de Contas (#51)
+- Cadastro público opcional (`ALLOW_PUBLIC_SIGNUP=true`) com escolha de conta Pessoal (PF) ou Empresarial (PJ). A conta nasce sem acesso a dados até um administrador vinculá-la a uma organização.
+- **Minha conta** (clique no nome no topo): perfil PF (nome, CPF, telefone, cargo) ou PJ (razão social, nome fantasia, CNPJ inclusive alfanumérico, e-mails financeiro/técnico, endereço, UF, telefone, organização vinculada), foto de perfil, troca de senha e sessões ativas com encerramento individual ou em massa.
+- Foto de perfil: PNG, JPEG ou WebP até 512 KB e 4096 px; assinatura conferida com o tipo declarado, metadados (EXIF/XMP/texto) e bytes após o fim da imagem removidos, SVG recusado; servida autenticada com `nosniff` e CSP `sandbox`.
+- Novas rotas `/api/v1/account*` e `/api/v1/auth/options`; migration `004_account_center` (aplicada automaticamente no deploy de produção da Vercel e no Docker).
+- `?v=central-web-10`.
+
 ## 3.5.4
 
 Correções no Remote Agent, geração `.jobx`, exportação de diagnóstico no OneDrive, fluxo de atualização e UX da Central Web (`PR #52`):
