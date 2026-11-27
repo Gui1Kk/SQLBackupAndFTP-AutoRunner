@@ -2,15 +2,15 @@
 
 Os arquivos executáveis, instaladores e pacotes compactados oficiais são publicados na área [Releases](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases) do GitHub. Esta pasta documenta onde obter a versão recomendada e mantém apenas o arquivo histórico das compilações `2.1.0-RC` a `2.2.5`.
 
-## Versão recomendada: 3.5.4 (Stable)
+## Versão recomendada: 3.6.0 (Stable)
 
-Baixe a versão atual em [Release v3.5.4](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/tag/v3.5.4) (ou sempre a mais recente em [Releases / latest](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/latest)):
+Baixe a versão atual em [Release v3.6.0](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/tag/v3.6.0) (ou sempre a mais recente em [Releases / latest](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/latest)):
 
-- `SQLBackupAndFTP-AutoRunner-Setup-v3.5.4.exe` — instalador/atualizador para Windows x64 (`SHA-256: 8849861C775A7FF964D9CD4F9F9FB924086AD3A45AB70F4ADC6ECB97099D9274`);
-- `SQLBackupAndFTP-AutoRunner-v3.5.4-Portable.zip` — pacote portátil (`SHA-256: DEBA5F5E3837FA17D7CF24F3E87E4A6657A204C4CC136672C5E2DA6100C7A56F`);
-- `SQLBackupAndFTP-AutoRunner-v3.5.4-Source.zip` — código-fonte empacotado e auditável (`SHA-256: 2D4E4954F43BBEA3BA313E5DC05BE18A71E1F811F73A990107305A8080B14D15`);
-- `SQLBackupAndFTP-AutoRunner-v3.5.4-ControlPlane.zip` — pacote pronto de deploy do Control Plane e da Central Web (`SHA-256: 17D9B035DBB843080AD0792A46293F8009EB0A37F0586BB03052CF121F5E84A3`);
-- `SHA256SUMS.txt` e arquivos `*.sha256.txt` — inventário criptográfico oficial publicado na [página da release v3.5.4](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/download/v3.5.4/SHA256SUMS.txt).
+- `SQLBackupAndFTP-AutoRunner-Setup-v3.6.0.exe` — instalador/atualizador para Windows x64 (`SHA-256: FA333D1D1A30E915DDC9E2512BF7A5F5F81692A14D56C09762887D087CAB89E3`);
+- `SQLBackupAndFTP-AutoRunner-v3.6.0-Portable.zip` — pacote portátil (`SHA-256: EF10700690DAA0A1B99570BFE478998AFF07356E3F81AAA3861EDD942E7AB8E3`);
+- `SQLBackupAndFTP-AutoRunner-v3.6.0-Source.zip` — código-fonte empacotado e auditável (`SHA-256: 1579EF58A8645CF8EAF505B91102CC5F6E8D5780BEC55518686C3D9DFC02B834`);
+- `SQLBackupAndFTP-AutoRunner-v3.6.0-ControlPlane.zip` — pacote pronto de deploy do Control Plane e da Central Web (`SHA-256: ABA56EABE1AB23F9551FC321238D3D394BA093D8E06D761949AF0860D830699A`);
+- `SHA256SUMS.txt` e arquivos `*.sha256.txt` — inventário criptográfico oficial publicado na [página da release v3.6.0](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/download/v3.6.0/SHA256SUMS.txt).
 
 > [!IMPORTANT]
 > Confira sempre o SHA-256 do artefato baixado com o arquivo [`SHA256SUMS.txt`](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/download/v3.5.4/SHA256SUMS.txt) publicado diretamente na release `v3.5.4` no GitHub Releases. Os artefatos da `v3.5.4` não possuem assinatura Authenticode.

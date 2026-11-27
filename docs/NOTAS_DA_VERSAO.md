@@ -1,4 +1,17 @@
-# SQLBackupAndFTP AutoRunner 3.5.4
+# SQLBackupAndFTP AutoRunner 3.6.0
+
+## Canal
+
+**Stable**. A 3.6.0 sucede a 3.5.4 entregando a gestão remota completa da automação no boot, download de pacotes de diagnóstico e gerenciador de logs locais (`#47`, `PR #65`), animações e Central de Contas/Admin (`#50`, `#51`), além das correções definitivas para o OneDrive Desktop e atualização in-place:
+
+- **Automação remota no boot**: instale, reconfigure (modo simples ou avançado opt-in), repare, valide e remova a automação agendada na máquina diretamente pela Central Web como `SYSTEM`, sem permitir jobs `Restore`.
+- **Diagnóstico remoto em ZIP e Logs locais (`?v=central-web-15`)**: gere e baixe o `.zip` de diagnóstico pela Central Web (`GET /api/v1/commands/:commandId/diagnostic-download`) e gerencie arquivos em `C:\ProgramData\SQLBackupAndFTPAuto\logs` (incluindo `logs\jobs\`) com filtro, download múltiplo e exclusão remota segura.
+- **Diagnóstico no OneDrive Desktop e Upgrade in-place confiável**: validada a tag Cloud Files (`0x9000001A`) na checagem final do destino e eliminado bloqueio de handle/CWD na pasta de instalação com suspensão preventiva de tarefas e fallback transacional preservando configurações e chave `RemoteAgent`.
+- **Central de Contas, Administração e UI animada**: perfis PF/PJ com foto sanitizada, tela de administração para `platform_owner` e animações responsivas em toda a Central Web com `prefers-reduced-motion`.
+
+---
+
+# Histórico anterior — 3.5.4
 
 ## Canal
 

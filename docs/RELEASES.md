@@ -1,5 +1,9 @@
 # Histórico de versões
 
+## 3.6.0 — Stable
+
+Entrega completa da issue `#47` (`PR #65`) — instalação/reconfiguração/reparo/validação/remoção remota da automação no boot, download direto de diagnóstico `.zip` via Central Web e listagem/download/exclusão de logs locais (`ProgramData\logs` + `logs\jobs`) — junto à correção final do `Exportar diagnóstico` no OneDrive Desktop, endurecimento do upgrade in-place preservando configurações e chave da Central, animações (`#50`) e Central de Contas/Admin (`#51`, `?v=central-web-15`).
+
 ## 3.5.4 — Stable
 
 Corrige `$script:JobsCache` em runspaces remotos do agente (`getJobEnvironment`, `getJobLogs`, `createJob`, `updateJob`, `deleteJob`), normaliza `/` → `\` e arrays `.jobx` (`weekdays`/`databases`), libera apenas Cloud Files (`0x9000001A`) no destino do `Export-AutoRunnerDiagnostics` (Desktop em OneDrive), endurece updater/Setup (`-WindowStyle Hidden`, `/update`, validação `VERSION`), converte `schedule.startAt` entre UTC e horário local no editor de jobs e adiciona seleção em lote + confirmação por duplo clique em modais na Central Web (`?v=central-web-8`, `PR #52`).
