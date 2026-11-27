@@ -84,11 +84,11 @@ def build_vs_version_info(version: str, channel: str, description: str, filename
         0,
     )
     strings = [
-        ("CompanyName", "Alpha Software"),
+        ("CompanyName", "Guilherme Gonçalves Dalanhol"),
         ("FileDescription", description),
         ("FileVersion", file_version_str),
         ("InternalName", filename),
-        ("LegalCopyright", "Copyright (C) Alpha Software"),
+        ("LegalCopyright", "Copyright (C) 2026 Guilherme Gonçalves Dalanhol"),
         ("OriginalFilename", filename),
         ("ProductName", "SQLBackupAndFTP AutoRunner"),
         ("ProductVersion", product_version_str),

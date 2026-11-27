@@ -2914,7 +2914,7 @@ function Register-AutoRunnerUninstallEntry {
     $repair = (ConvertTo-AutoRunnerProcessArgument -Value $ps) + ' ' + (Join-AutoRunnerProcessArguments -Arguments @('-NoProfile','-ExecutionPolicy','Bypass','-File',$manager,'-Action','Repair','-SupportDir',$SupportDir))
     New-ItemProperty -Path $key -Name DisplayName -Value 'SQLBackupAndFTP AutoRunner' -PropertyType String -Force | Out-Null
     New-ItemProperty -Path $key -Name DisplayVersion -Value $script:AutoRunnerVersion -PropertyType String -Force | Out-Null
-    New-ItemProperty -Path $key -Name Publisher -Value 'Alpha Software' -PropertyType String -Force | Out-Null
+    New-ItemProperty -Path $key -Name Publisher -Value 'Guilherme Gonçalves Dalanhol' -PropertyType String -Force | Out-Null
     New-ItemProperty -Path $key -Name InstallLocation -Value $SupportDir -PropertyType String -Force | Out-Null
     New-ItemProperty -Path $key -Name UninstallString -Value $uninstall -PropertyType String -Force | Out-Null
     New-ItemProperty -Path $key -Name QuietUninstallString -Value $uninstall -PropertyType String -Force | Out-Null

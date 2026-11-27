@@ -196,7 +196,9 @@ A 2.3.5 RC introduziu correções de ícones/taskbar, DPI/layout, updater, unins
 
 ## Licença
 
-Uso interno e distribuição autorizada pela Alpha Software. Consulte `LICENSE`, `SECURITY.md` e `SUPPORT.md`.
+Software proprietário de **Guilherme Gonçalves Dalanhol** (dono, administrador e desenvolvedor). A Alpha Software é cliente licenciada. Uso e distribuição só com autorização do titular. Consulte `LICENSE`, `SECURITY.md` e `SUPPORT.md`.
+
+Os nomes técnicos `Alpha Software` que ainda aparecem na pasta de instalação, no registro do Windows e no Agendador de Tarefas são identificadores legados mantidos por compatibilidade com as instalações e matrículas existentes; não indicam titularidade.
 
 
 > **Limite operacional:** Código zero da CLI não comprova que o backup foi criado, enviado ou restaurável.
