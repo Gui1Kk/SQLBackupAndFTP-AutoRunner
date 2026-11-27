@@ -45,7 +45,7 @@ const companyFields = {
   status: { type: 'string', enum: ['active', 'inactive'] },
   accessExpiresAt: { anyOf: [{ type: 'string', format: 'date-time' }, { type: 'null' }] },
 };
-const password = { type: 'string', minLength: 12, maxLength: 128 };
+const password = { type: 'string', minLength: 6, maxLength: 128 };
 const limited = { rateLimit: { max: 30, timeWindow: '1 minute' } };
 
 const USER_SQL = `select u.id, u.name, u.email, u."createdAt" as created_at,

@@ -142,7 +142,7 @@ paths:
               properties:
                 name: {type: string, minLength: 2, maxLength: 160}
                 email: {type: string, format: email}
-                password: {type: string, format: password, minLength: 12, maxLength: 128, writeOnly: true}
+                password: {type: string, format: password, minLength: 6, maxLength: 128, writeOnly: true}
       responses:
         '200': {description: Conta criada e sessão iniciada.}
         '400': {description: Dados inválidos, e-mail já cadastrado ou cadastro público desativado.}
@@ -160,7 +160,7 @@ paths:
               required: [currentPassword, newPassword]
               properties:
                 currentPassword: {type: string, format: password, writeOnly: true}
-                newPassword: {type: string, format: password, minLength: 12, maxLength: 128, writeOnly: true}
+                newPassword: {type: string, format: password, minLength: 6, maxLength: 128, writeOnly: true}
                 revokeOtherSessions: {type: boolean}
       responses:
         '200': {description: Senha alterada.}
@@ -308,7 +308,7 @@ paths:
                         - type: object
                           required: [name, email, password]
                           properties:
-                            password: {type: string, minLength: 12, maxLength: 128}
+                            password: {type: string, minLength: 6, maxLength: 128}
       responses:
         '201': {description: Empresa criada.}
         '409': {description: E-mail já cadastrado ou reservado.}
@@ -348,7 +348,7 @@ paths:
                 - type: object
                   required: [name, email, password, role]
                   properties:
-                    password: {type: string, minLength: 12, maxLength: 128}
+                    password: {type: string, minLength: 6, maxLength: 128}
       responses:
         '201': {description: Usuário criado.}
         '409': {description: E-mail já cadastrado ou reservado.}
@@ -384,7 +384,7 @@ paths:
               additionalProperties: false
               required: [password]
               properties:
-                password: {type: string, minLength: 12, maxLength: 128}
+                password: {type: string, minLength: 6, maxLength: 128}
       responses:
         '200': {description: Senha redefinida.}
   /graphql:
