@@ -6,8 +6,8 @@
   <meta name="color-scheme" content="light dark">
   <title>Central AutoRunner</title>
   <link rel="icon" href="/assets/AutoRunner.png">
-  <script src="/docs-theme.js?v=central-web-18"></script>
-  <link rel="stylesheet" href="/app.css?v=central-web-18">
+  <script src="/docs-theme.js?v=central-web-19"></script>
+  <link rel="stylesheet" href="/app.css?v=central-web-19">
 </head>
 <body>
   <a class="skip-link" href="#main">Pular para o conteúdo</a>
@@ -194,15 +194,15 @@
       </section>
       <section id="webhooksView" class="view hidden" aria-label="Integrações">
         <div class="grid two">
-          <div class="panel" id="webhooksPanel"><div class="panel-title"><h2>Webhooks</h2><button type="button" id="newWebhook" class="primary small">Novo webhook</button></div><div id="webhooksTable"></div></div>
+          <div class="panel" id="webhooksPanel">
+            <div class="panel-title"><h2>Webhooks</h2><div class="inline-actions"><a class="button-link ghost small" href="/documentacaowebhooks"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M8 7h8M8 11h6"/></svg>Guia de webhooks</a><button type="button" id="newWebhook" class="primary small">Novo webhook</button></div></div>
+            <div id="webhooksTable"></div>
+          </div>
           <div class="panel">
-            <nav class="docs-links" aria-label="Documentação de integração">
-              <a href="/documentacaoapi">Documentação da API</a>
-              <a href="/documentacaowebhooks">Guia de webhooks e integrações</a>
-            </nav>
             <div id="apiKeysPanel">
-              <div class="panel-title"><h2>Chaves de API</h2><button type="button" id="newApiKey" class="primary small">Nova chave</button></div>
-              <label>Organização<select id="integrationOrg"></select></label><div id="apiKeysTable"></div>
+              <div class="panel-title"><h2>Chaves de API</h2><div class="inline-actions"><a class="button-link ghost small" href="/documentacaoapi"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M8 7h8M8 11h6"/></svg>Documentação da API</a><button type="button" id="newApiKey" class="primary small">Nova chave</button></div></div>
+              <label class="field-row">Organização<select id="integrationOrg"></select></label>
+              <div id="apiKeysTable"></div>
             </div>
           </div>
         </div>
@@ -239,6 +239,6 @@
     <div id="modalCard" class="modal-card"><button type="button" id="modalClose" class="modal-x" aria-label="Fechar">×</button><div id="modalBody"></div></div>
   </div>
   <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
-  <script type="module" src="/app.js?v=central-web-18"></script>
+  <script type="module" src="/app.js?v=central-web-19"></script>
 </body>
 </html>

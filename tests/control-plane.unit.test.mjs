@@ -472,10 +472,10 @@ test('Central Web handles superseded AbortError cleanly', () => {
   const scalarHtml = fs.readFileSync(path.join(ROOT, 'apps/central-web/scalar.html'), 'utf8');
   const webhookHtml = fs.readFileSync(path.join(ROOT, 'apps/central-web/webhook-guide.html'), 'utf8');
   const appJs = fs.readFileSync(path.join(ROOT, 'apps/central-web/app.js'), 'utf8');
-  assert.equal(indexHtml.includes('/app.js?v=central-web-18'), true);
-  assert.equal(indexHtml.includes('/app.css?v=central-web-18'), true);
-  assert.equal(scalarHtml.includes('/app.css?v=central-web-18'), true);
-  assert.equal(webhookHtml.includes('/app.css?v=central-web-18'), true);
+  assert.equal(indexHtml.includes('/app.js?v=central-web-19'), true);
+  assert.equal(indexHtml.includes('/app.css?v=central-web-19'), true);
+  assert.equal(scalarHtml.includes('/app.css?v=central-web-19'), true);
+  assert.equal(webhookHtml.includes('/app.css?v=central-web-19'), true);
   assert.equal(indexHtml.includes('id="machineSelectControls"'), true);
   assert.equal(indexHtml.includes('id="clientSelectControls"'), true);
   assert.equal(indexHtml.includes('id="executionOrgFilter"'), true);
@@ -703,4 +703,20 @@ test('Platform owner is pinned to a single e-mail hash, never to database rows',
   assert.match(m.platformOwnerSql('$1'), new RegExp(m.PLATFORM_OWNER_EMAIL_SHA256));
   const authz = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../services/shared/src/authz.ts'), 'utf8');
   assert.equal(/role='platform_owner'/.test(authz), false, 'getPrincipal must not read platform_owner from ar_user_roles');
+});
+
+test('Docs scripts share one global scope without redeclaring names (API reference must load)', async () => {
+  const vm = await import('node:vm');
+  const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), '../apps/central-web');
+  let mounted = false;
+  const root = { replaceChildren() {}, classList: { add() {} }, setAttribute() {} };
+  const context = vm.createContext({
+    document: { documentElement: { dataset: { themeLock: 'dark', theme: 'dark' } }, querySelector: () => root },
+    localStorage: { getItem: () => 'light' },
+  });
+  context.globalThis = context;
+  context.Scalar = { createApiReference: (_el, options) => { mounted = options.darkMode === true; } };
+  for (const file of ['docs-theme.js', 'scalar-init.js']) vm.runInContext(fs.readFileSync(path.join(dir, file), 'utf8'), context);
+  assert.equal(mounted, true);
+  assert.equal(context.document.documentElement.dataset.theme, 'dark');
 });

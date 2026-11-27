@@ -4410,7 +4410,7 @@ boot().catch((error) => toast(error.message, 6000, { error: true }));
 // The service worker precaches the shell so repeat visits start instantly (HTTPS or localhost only).
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(location.hostname))) {
   const hadController = Boolean(navigator.serviceWorker.controller);
-  navigator.serviceWorker.register('/sw.js?v=central-web-18').catch(() => {});
+  navigator.serviceWorker.register('/sw.js?v=central-web-19').catch(() => {});
   // After a deploy the new worker takes over; reload once, unless a dialog is open, to show the new version.
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (hadController && $('#modal').classList.contains('hidden')) location.reload();
