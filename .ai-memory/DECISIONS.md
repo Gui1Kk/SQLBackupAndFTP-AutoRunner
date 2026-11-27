@@ -8,7 +8,7 @@
 
 ## 2026-11-26 — Contas criadas pelo administrador da plataforma
 
-- **Escolha:** sem cadastro público; o cliente fala com o dono pelo WhatsApp (`ADMIN_CONTACT_WHATSAPP`) e o `platform_owner` cria a conta no painel **Administrador**.
+- **Escolha:** sem cadastro público; o cliente fala com o dono pelo WhatsApp (QR Code e link `wa.me/qr` fixos no card de contato; sem variável de ambiente e sem o número no repositório público) e o `platform_owner` cria a conta no painel **Administrador**.
 - **Acesso por usuário:** `ar_account_profiles.access_status` (`active`/`inactive`) e `access_expires_at` (fim do dia escolhido, horário de Brasília). O hook `databaseHooks.session.create.before` do Better Auth recusa o login; `getPrincipal`, `requireAccount` e o gateway de tempo real derrubam sessões já abertas.
 - **Sem plugin `admin` do Better Auth:** ele exigiria novas colunas em `"user"`/`"session"` via `auth migrate`; usamos `auth.$context.internalAdapter` (`createUser`, `linkAccount`, `updatePassword`), o mesmo caminho do plugin.
 - **Uma organização por conta de cliente** (`ar_user_roles`), coerente com a resolução do papel em `getPrincipal`.

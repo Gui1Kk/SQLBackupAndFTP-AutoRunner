@@ -179,7 +179,6 @@ paths:
                 type: object
                 properties:
                   signUpEnabled: {type: boolean}
-                  contactWhatsappUrl: {type: string, nullable: true, description: Link wa.me do administrador (ADMIN_CONTACT_WHATSAPP).}
                   passwordMinLength: {type: integer}
                   passwordMaxLength: {type: integer}
                   passwordResetEnabled: {type: boolean}
