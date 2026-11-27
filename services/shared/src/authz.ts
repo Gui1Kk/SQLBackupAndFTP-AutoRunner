@@ -3,6 +3,7 @@ import { fromNodeHeaders } from 'better-auth/node';
 import { one } from './db.ts';
 import { DomainError } from './problem.ts';
 import { accountAccessBlock, revokeUserSessions } from './account-access.ts';
+import { isPlatformOwnerEmail } from './platform-owner.ts';
 
 
 function headerValue(headers, name) {
@@ -106,11 +107,8 @@ export async function getPrincipal(request) {
   const session = await auth.api.getSession({ headers: betterAuthHeaders(request.headers) });
   if (!session?.user) return null;
   await assertAccountAccess(session.user.id);
-  const platformRole = await one(
-    `select role, organization_id from ar_user_roles where user_id=$1 and active=true and role='platform_owner' order by created_at asc limit 1`,
-    [session.user.id]
-  );
-  let role = platformRole;
+  // platform_owner comes only from the pinned owner e-mail; ar_user_roles rows never grant it.
+  let role = isPlatformOwnerEmail(session.user.email) ? { role: 'platform_owner', organization_id: null } : null;
   if (!role) {
     const authOrganizationId = session.session?.activeOrganizationId || null;
     if (authOrganizationId) {

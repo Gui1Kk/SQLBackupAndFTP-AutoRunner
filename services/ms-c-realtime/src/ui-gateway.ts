@@ -1,6 +1,7 @@
 import { verifyCompactToken } from '../../shared/src/crypto.ts';
 import { listen } from '../../shared/src/events.ts';
 import { one } from '../../shared/src/db.ts';
+import { platformOwnerSql } from '../../shared/src/platform-owner.ts';
 import { config } from '../../shared/src/config.ts';
 import { log } from '../../shared/src/logger.ts';
 
@@ -63,6 +64,10 @@ async function verifyActivePrincipal(claims: any): Promise<boolean> {
     );
     return Boolean(row);
   }
+  if (claims.role === 'platform_owner') {
+    const owner = await one(`select ${platformOwnerSql('$1')} as ok`, [String(claims.actorId)]);
+    return Boolean(owner?.ok);
+  }
   const orgId = claims.organizationId && UUID_RE.test(String(claims.organizationId))
     ? String(claims.organizationId)
     : null;
@@ -72,10 +77,10 @@ async function verifyActivePrincipal(claims: any): Promise<boolean> {
       where user_id = $1
         and active = true
         and role = $2
-        and ($2 = 'platform_owner' or organization_id = $3::uuid)
-        and ($2 = 'platform_owner' or not exists(
+        and organization_id = $3::uuid
+        and not exists(
           select 1 from ar_account_profiles p
-           where p.user_id = $1 and (p.access_status = 'inactive' or p.access_expires_at <= now())))
+           where p.user_id = $1 and (p.access_status = 'inactive' or p.access_expires_at <= now()))
       limit 1`,
     [String(claims.actorId), String(claims.role), orgId],
   );

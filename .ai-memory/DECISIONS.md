@@ -1,5 +1,12 @@
 # Decisões
 
+## 2026-11-27 — Administrador único fixado no código
+
+- **Problema:** a conta criada pelo bootstrap (usada pela Alpha) tinha `platform_owner` em `ar_user_roles` e via o painel Administrador e todas as organizações.
+- **Escolha:** `platform_owner` vem só de `isPlatformOwnerEmail` (SHA-256 do e-mail do dono em `services/shared/src/platform-owner.ts`). `getPrincipal`, criação de organização, isenção de bloqueio, Central de Contas, painel admin e gateway de tempo real usam o pin. Nenhuma linha do banco concede o papel, então nem uma escrita indevida no banco promove outra conta; trocar o dono exige mudança de código e deploy.
+- **Hash em vez do e-mail em texto:** o repositório é público.
+- **Migration 006** desativa linhas `platform_owner` de outras contas.
+
 ## 2026-11-26 — Titularidade: Guilherme Gonçalves Dalanhol é o dono; Alpha Software é cliente
 
 - **Escolha:** licença, README, SECURITY, metadados dos executáveis (`CompanyName`, `LegalCopyright`), `Manufacturer` do MSI, `Publisher` em Programas e Recursos, rodapé do Manager e documentos de produto passam a indicar Guilherme Gonçalves Dalanhol como dono, administrador e desenvolvedor. A Alpha Software passa a ser cliente licenciada.
