@@ -16,6 +16,7 @@ import { appendEvent } from '../../shared/src/events.ts';
 import { normalizeSlug } from '../../shared/src/ids.ts';
 import { log } from '../../shared/src/logger.ts';
 import { registerManagementRoutes } from './management.ts';
+import { registerAccountRoutes } from './account-routes.ts';
 import { resolveLatestWindowsRelease } from './releases.ts';
 import {
   organizationById, clientById, machineById, agentById, jobById, requireCapability, validateJobSpec,
@@ -82,6 +83,7 @@ function parseJsonColumn(value, fallback = null) {
 
 export async function registerRoutes(app) {
   registerManagementRoutes(app);
+  registerAccountRoutes(app);
 
   app.get('/health/live', { config: { public: true } }, async () => ({
     status: 'ok',

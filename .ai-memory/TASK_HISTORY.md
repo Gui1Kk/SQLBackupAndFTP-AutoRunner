@@ -89,6 +89,12 @@
   - `apps/central-web/`: conversão UTC ↔ horário local (`utcIsoToLocalInput`/`localInputToUtcIso`), exclusividade entre `allNonSystemDatabases` e bancos específicos, normalização `/` → `\` na instância, botão **Selecionar** (ocultando **Ações**) com exclusão em lote em **Máquinas** e **Clientes**, confirmação em 2 cliques somente iniciados fora do cartão do modal (`?v=central-web-8`).
   - `PR #52` (`3df6a67`) e `release/3.5.4`: bump para `3.5.4`, build LLVM + `Build-Release.py` + `ControlPlane.zip`, checksums em `downloads/` e documentação atualizada.
 
+## 2026-11-26 — Issue #51: Central de Contas (parte 1)
+
+- **Entregas:** migration `004_account_center`; `services/shared/src/account.ts` (CPF, CNPJ alfanumérico, sanitização de avatar); `services/ms-a-rest/src/account-routes.ts` (`/api/v1/auth/options`, `/api/v1/account` GET/PATCH, avatar GET/PUT/DELETE, sessões GET/DELETE/revoke-others, auditoria sem CPF/CNPJ); OpenAPI; Central Web com cadastro PF/PJ, estado "sem organização" e modal **Minha conta** (Perfil, Foto, Segurança, Sessões); `?v=central-web-10`.
+- **Verificação:** PostgreSQL 17 em Docker local com `migrate-domain` (2x, idempotente) + `auth migrate`; 20 checks de integração via `fastify.inject`; fluxo completo no navegador (cadastro PJ, CNPJ inválido e alfanumérico, upload de avatar, sessões, senha errada e troca de senha); `npm test` 19/19; `tsc` 0 erros; V300/V301 verdes.
+- **Pendente (parte 2):** e-mail transacional (reset, verificação, convites), 2FA/TOTP opcional e gestão de usuários por organização.
+
 ## 2026-11-26 — Issue #50: animações da Central Web e redesign do login
 
 - **Objetivo:** animações curtas (120–220 ms) em toda a Central Web e tela de acesso sem fundo chapado.

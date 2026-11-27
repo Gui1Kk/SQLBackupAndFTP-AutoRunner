@@ -23,6 +23,7 @@ const ROLE_PERMISSIONS = {
 
 const state = {
   me: null,
+  account: null,
   principal: null,
   summary: null,
   organizations: [],
@@ -204,7 +205,9 @@ function handleUnauthorized(message = 'Sua sessão expirou. Faça login novament
   state.executionsPageInfo = { hasNextPage: false, endCursor: null };
   state.enrollmentToken = '';
 
+  state.account = null;
   $('#userBadge').textContent = '';
+  $('#userAvatar').replaceChildren();
   $('#summary').replaceChildren();
   $('#dashboardMachines').replaceChildren();
   $('#failures').replaceChildren();
@@ -304,6 +307,416 @@ function formatDate(value) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return String(value);
   return date.toLocaleString('pt-BR');
+}
+
+// ---- Central de Contas (#51) ----
+const ACCOUNT_TABS = [['perfil', 'Perfil'], ['foto', 'Foto'], ['seguranca', 'Segurança'], ['sessoes', 'Sessões']];
+const BRAZIL_UF = ['AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MT', 'MS', 'MG', 'PA', 'PB', 'PR', 'PE', 'PI', 'RJ', 'RN', 'RS', 'RO', 'RR', 'SC', 'SP', 'SE', 'TO'];
+const MAX_AVATAR_BYTES = 512 * 1024;
+const authOptions = { signUpEnabled: false, passwordMinLength: 12 };
+
+function initials(value) {
+  const parts = String(value || '').trim().split(/[\s@._-]+/).filter(Boolean);
+  return (parts.slice(0, 2).map((part) => part[0]).join('') || '?').toUpperCase();
+}
+
+function avatarMarkup(account, size = '') {
+  const user = account?.user || state.me?.user || {};
+  const cls = `avatar ${size}`.trim();
+  if (account?.avatar?.url) return `<span class="${cls}" aria-hidden="true"><img src="${esc(account.avatar.url)}" alt="" width="72" height="72"></span>`;
+  return `<span class="${cls}" aria-hidden="true">${esc(initials(user.name || user.email))}</span>`;
+}
+
+function renderAccountBadge() {
+  const user = state.account?.user || state.me?.user || {};
+  $('#userBadge').textContent = user.name || user.email || '';
+  const holder = $('#userAvatar');
+  if (state.account?.avatar?.url) {
+    const img = document.createElement('img');
+    img.src = state.account.avatar.url;
+    img.alt = '';
+    img.width = 28;
+    img.height = 28;
+    holder.replaceChildren(img);
+  } else {
+    holder.textContent = initials(user.name || user.email);
+  }
+}
+
+async function loadAccount() {
+  try {
+    state.account = await json('/api/v1/account', { method: 'GET' });
+  } catch (error) {
+    if (error.status !== 401) state.account = null;
+    throw error;
+  } finally {
+    renderAccountBadge();
+  }
+  return state.account;
+}
+
+async function loadAuthOptions() {
+  try {
+    Object.assign(authOptions, await json('/api/v1/auth/options', { method: 'GET', skipUnauthorizedHandler: true }));
+  } catch {}
+  $('#signupSwitch').classList.toggle('hidden', !authOptions.signUpEnabled);
+}
+
+function setAuthMode(mode) {
+  const signup = mode === 'signup' && authOptions.signUpEnabled;
+  $('#loginForm').classList.toggle('hidden', signup);
+  $('#signupForm').classList.toggle('hidden', !signup);
+  $('#loginError').textContent = '';
+  $('#signupError').textContent = '';
+  (signup ? $('#signupName') : $('#email')).focus();
+}
+
+function syncSignupType() {
+  const business = $('#signupForm').querySelector('input[name="signupType"]:checked')?.value === 'business';
+  $('#signupNameLabel').textContent = business ? 'Razão social' : 'Nome completo';
+  $('#signupName').autocomplete = business ? 'organization' : 'name';
+}
+
+function authErrorMessage(error) {
+  const code = error?.body?.code || '';
+  const known = {
+    USER_ALREADY_EXISTS: 'Já existe uma conta com este e-mail.',
+    USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL: 'Já existe uma conta com este e-mail.',
+    PASSWORD_TOO_SHORT: `A senha deve ter pelo menos ${authOptions.passwordMinLength} caracteres.`,
+    PASSWORD_TOO_LONG: 'A senha é longa demais.',
+    INVALID_PASSWORD: 'Senha atual incorreta.',
+    INVALID_EMAIL: 'E-mail inválido.',
+    INVALID_EMAIL_OR_PASSWORD: 'E-mail ou senha inválidos.',
+    EMAIL_AND_PASSWORD_SIGN_UP_IS_NOT_ENABLED: 'O cadastro público está desativado.',
+  };
+  return known[code] || error?.message || 'Não foi possível concluir a operação.';
+}
+
+async function signup(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = form.querySelector('button[type="submit"]');
+  if (button.disabled) return;
+  const errorEl = $('#signupError');
+  errorEl.textContent = '';
+  if ($('#signupPassword').value !== $('#signupConfirm').value) {
+    errorEl.textContent = 'As senhas não conferem.';
+    return;
+  }
+  const accountType = form.querySelector('input[name="signupType"]:checked')?.value === 'business' ? 'business' : 'personal';
+  const name = $('#signupName').value.trim();
+  button.disabled = true;
+  setBusy(button, true);
+  try {
+    await json('/api/auth/sign-up/email', {
+      method: 'POST',
+      skipUnauthorizedHandler: true,
+      body: JSON.stringify({ name, email: $('#signupEmail').value.trim(), password: $('#signupPassword').value }),
+    });
+    $('#signupPassword').value = '';
+    $('#signupConfirm').value = '';
+    try {
+      await json('/api/v1/account', {
+        method: 'PATCH',
+        skipUnauthorizedHandler: true,
+        body: JSON.stringify(accountType === 'business' ? { accountType, legalName: name } : { accountType, fullName: name }),
+      });
+    } catch {}
+    form.reset();
+    syncSignupType();
+    setAuthMode('login');
+    await boot();
+  } catch (error) {
+    errorEl.textContent = authErrorMessage(error);
+  } finally {
+    button.disabled = false;
+    setBusy(button, false);
+  }
+}
+
+function showNoAccessState() {
+  $('#summary').innerHTML = `<div class="empty no-access"><strong>Sua conta ainda não tem acesso a uma organização.</strong>
+    <span>Peça ao administrador da Central para vincular seu usuário. Enquanto isso, complete seu perfil em <button type="button" class="text-button" data-open-account>Minha conta</button>.</span></div>`;
+  $('#summary').querySelector('[data-open-account]').onclick = () => openAccountCenter();
+  $('#dashboardMachines').replaceChildren();
+  $('#failures').replaceChildren();
+  setConnection('Sem organização');
+}
+
+function accountField(label, name, value, { type = 'text', max = 200, auto = 'off', placeholder = '', inputmode = '' } = {}) {
+  return `<label>${esc(label)}<input name="${esc(name)}" type="${esc(type)}" value="${esc(value ?? '')}" maxlength="${max}" autocomplete="${esc(auto)}"${placeholder ? ` placeholder="${esc(placeholder)}"` : ''}${inputmode ? ` inputmode="${esc(inputmode)}"` : ''}></label>`;
+}
+
+function formatCpf(value) {
+  const d = String(value || '');
+  return d.length === 11 ? `${d.slice(0, 3)}.${d.slice(3, 6)}.${d.slice(6, 9)}-${d.slice(9)}` : d;
+}
+
+function formatCnpj(value) {
+  const c = String(value || '');
+  return c.length === 14 ? `${c.slice(0, 2)}.${c.slice(2, 5)}.${c.slice(5, 8)}/${c.slice(8, 12)}-${c.slice(12)}` : c;
+}
+
+function describeUserAgent(ua) {
+  const text = String(ua || '');
+  if (!text) return 'Dispositivo desconhecido';
+  const browser = /Edg\//.test(text) ? 'Edge' : /OPR\//.test(text) ? 'Opera' : /Firefox\//.test(text) ? 'Firefox' : /Chrome\//.test(text) ? 'Chrome' : /Safari\//.test(text) ? 'Safari' : 'Navegador';
+  const os = /Windows/.test(text) ? 'Windows' : /Android/.test(text) ? 'Android' : /iPhone|iPad/.test(text) ? 'iOS' : /Mac OS X/.test(text) ? 'macOS' : /Linux/.test(text) ? 'Linux' : '';
+  return os ? `${browser} · ${os}` : browser;
+}
+
+function accountProfilePanel(account) {
+  const p = account.profile;
+  const business = p.accountType === 'business';
+  const orgOptions = ['<option value="">Nenhuma</option>', ...account.organizations.map((org) => `<option value="${esc(org.id)}" ${org.id === p.organizationId ? 'selected' : ''}>${esc(org.name)}</option>`)].join('');
+  const ufOptions = ['<option value="">—</option>', ...BRAZIL_UF.map((uf) => `<option value="${uf}" ${uf === p.stateUf ? 'selected' : ''}>${uf}</option>`)].join('');
+  return `<form id="accountProfileForm" class="tab-panel">
+    <div class="form-grid">
+      ${accountField('Nome de exibição', 'name', account.user.name, { max: 120, auto: 'nickname' })}
+      <label>Tipo de conta<select name="accountType"><option value="personal" ${business ? '' : 'selected'}>Pessoal (Pessoa Física)</option><option value="business" ${business ? 'selected' : ''}>Empresarial (Pessoa Jurídica)</option></select></label>
+    </div>
+    <div class="sub-panel${business ? ' hidden' : ''}" data-kind="personal">
+      <div class="form-grid">
+        ${accountField('Nome completo', 'fullName', p.fullName, { max: 160, auto: 'name' })}
+        ${accountField('CPF', 'cpf', formatCpf(p.cpf), { max: 20, placeholder: '000.000.000-00', inputmode: 'numeric' })}
+        ${accountField('Telefone / WhatsApp', 'phone', p.phone, { type: 'tel', max: 30, auto: 'tel', placeholder: '(11) 91234-5678' })}
+        ${accountField('Cargo / observação', 'jobTitle', p.jobTitle, { max: 120, auto: 'organization-title' })}
+      </div>
+    </div>
+    <div class="sub-panel${business ? '' : ' hidden'}" data-kind="business">
+      <div class="form-grid">
+        ${accountField('Razão social', 'legalName', p.legalName, { auto: 'organization' })}
+        ${accountField('Nome fantasia', 'tradeName', p.tradeName)}
+        ${accountField('CNPJ', 'cnpj', formatCnpj(p.cnpj), { max: 24, placeholder: '00.000.000/0000-00' })}
+        ${accountField('Telefone de contato', 'contactPhone', p.contactPhone, { type: 'tel', max: 30, auto: 'tel' })}
+        ${accountField('E-mail financeiro', 'billingEmail', p.billingEmail, { type: 'email', max: 254, auto: 'email' })}
+        ${accountField('E-mail técnico', 'technicalEmail', p.technicalEmail, { type: 'email', max: 254, auto: 'email' })}
+        ${accountField('Endereço', 'addressLine', p.addressLine, { max: 240, auto: 'street-address' })}
+        ${accountField('Cidade', 'city', p.city, { max: 120, auto: 'address-level2' })}
+        <label>UF<select name="stateUf">${ufOptions}</select></label>
+        <label>Organização vinculada<select name="organizationId">${orgOptions}</select></label>
+      </div>
+    </div>
+    <div class="inline-actions"><button type="submit" class="primary">Salvar perfil</button></div>
+  </form>`;
+}
+
+function accountPhotoPanel(account) {
+  return `<div class="tab-panel account-photo">
+    ${avatarMarkup(account, 'avatar-xl')}
+    <div class="account-photo-actions">
+      <label>Nova foto (PNG, JPEG ou WebP, até 512 KB)<input id="avatarFile" type="file" accept="image/png,image/jpeg,image/webp"></label>
+      <p class="muted">A imagem é validada no servidor e os metadados (EXIF, localização, comentários) são removidos.</p>
+      <div class="inline-actions">
+        <button type="button" id="avatarUpload" class="primary" disabled>Enviar foto</button>
+        ${account.avatar ? '<button type="button" id="avatarRemove" class="ghost danger-text">Remover foto</button>' : ''}
+      </div>
+    </div>
+  </div>`;
+}
+
+function accountSecurityPanel() {
+  return `<form id="accountPasswordForm" class="tab-panel">
+    <h3>Alterar senha</h3>
+    <div class="form-grid">
+      <label>Senha atual<input name="currentPassword" type="password" autocomplete="current-password" required></label>
+      <span></span>
+      <label>Nova senha<input name="newPassword" type="password" autocomplete="new-password" minlength="${authOptions.passwordMinLength}" maxlength="128" required></label>
+      <label>Confirmar nova senha<input name="confirmPassword" type="password" autocomplete="new-password" minlength="${authOptions.passwordMinLength}" maxlength="128" required></label>
+    </div>
+    <label class="check-row"><input type="checkbox" name="revokeOtherSessions" class="check-inline" checked> Encerrar as outras sessões abertas</label>
+    <p class="muted">Mínimo de ${authOptions.passwordMinLength} caracteres. A redefinição por e-mail ("esqueci minha senha") ainda não está disponível.</p>
+    <div class="inline-actions"><button type="submit" class="primary">Alterar senha</button></div>
+  </form>`;
+}
+
+async function renderAccountSessions(panel) {
+  panel.innerHTML = '<div class="loading-box">Carregando sessões…</div>';
+  const data = await json('/api/v1/account/sessions', { method: 'GET', signal: modalAbort?.signal });
+  const items = data?.items || [];
+  const rows = items.map((s) => `<tr><td>${esc(describeUserAgent(s.userAgent))}${s.current ? ' <span class="status active">Esta sessão</span>' : ''}</td><td>${esc(s.ipAddress || '—')}</td><td>${esc(formatDate(s.lastActiveAt))}</td><td>${esc(formatDate(s.expiresAt))}</td><td>${s.current ? '—' : `<button type="button" class="ghost small" data-revoke-session="${esc(s.id)}">Encerrar</button>`}</td></tr>`);
+  panel.innerHTML = `<div class="panel-title"><h3>Sessões ativas</h3>${items.some((s) => !s.current) ? '<button type="button" id="revokeOtherSessions" class="ghost small danger-text">Encerrar todas as outras</button>' : ''}</div>
+    ${table(['Dispositivo', 'IP', 'Último acesso', 'Expira em', 'Ações'], rows, { compact: true, empty: 'Nenhuma sessão ativa.' })}`;
+  panel.querySelectorAll('[data-revoke-session]').forEach((button) => {
+    button.onclick = async () => {
+      if (button.disabled) return;
+      button.disabled = true;
+      setBusy(button, true);
+      try {
+        await json(`/api/v1/account/sessions/${encodeURIComponent(button.dataset.revokeSession)}`, { method: 'DELETE' });
+        toast('Sessão encerrada.');
+        await renderAccountSessions(panel);
+      } catch (error) {
+        if (!isAbortError(error)) toast(error.message, 6000, { error: true });
+        if (button.isConnected) { button.disabled = false; setBusy(button, false); }
+      }
+    };
+  });
+  const revokeAll = panel.querySelector('#revokeOtherSessions');
+  if (revokeAll) {
+    revokeAll.onclick = async () => {
+      if (revokeAll.disabled) return;
+      revokeAll.disabled = true;
+      setBusy(revokeAll, true);
+      try {
+        const result = await json('/api/v1/account/sessions/revoke-others', { method: 'POST', body: '{}' });
+        toast(`${number.format(result?.revoked ?? 0)} sessão(ões) encerrada(s).`);
+        await renderAccountSessions(panel);
+      } catch (error) {
+        if (!isAbortError(error)) toast(error.message, 6000, { error: true });
+        if (revokeAll.isConnected) { revokeAll.disabled = false; setBusy(revokeAll, false); }
+      }
+    };
+  }
+}
+
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).replace(/^data:[^,]*,/, ''));
+    reader.onerror = () => reject(new Error('Não foi possível ler o arquivo.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function bindAccountPanel(tab, panel) {
+  if (tab === 'perfil') {
+    const form = panel.querySelector('#accountProfileForm') || panel;
+    const typeSelect = form.querySelector('select[name="accountType"]');
+    typeSelect.onchange = () => {
+      form.querySelectorAll('[data-kind]').forEach((group) => group.classList.toggle('hidden', group.dataset.kind !== typeSelect.value));
+    };
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      const submit = form.querySelector('[type="submit"]');
+      if (submit.disabled) return;
+      const data = new FormData(form);
+      const value = (key) => { const v = String(data.get(key) ?? '').trim(); return v || null; };
+      const accountType = value('accountType');
+      const keys = accountType === 'business'
+        ? ['legalName', 'tradeName', 'cnpj', 'contactPhone', 'billingEmail', 'technicalEmail', 'addressLine', 'city', 'stateUf', 'organizationId']
+        : ['fullName', 'cpf', 'phone', 'jobTitle'];
+      const payload = { accountType, ...Object.fromEntries(keys.map((key) => [key, value(key)])) };
+      if (value('name')) payload.name = value('name');
+      submit.disabled = true;
+      setBusy(submit, true);
+      try {
+        state.account = await json('/api/v1/account', { method: 'PATCH', body: JSON.stringify(payload) });
+        renderAccountBadge();
+        toast('Perfil atualizado.');
+        renderAccountCenter('perfil');
+      } catch (error) {
+        if (!isAbortError(error)) toast(error.message, 6000, { error: true });
+      } finally {
+        if (submit.isConnected) { submit.disabled = false; setBusy(submit, false); }
+      }
+    };
+  } else if (tab === 'foto') {
+    const input = panel.querySelector('#avatarFile');
+    const upload = panel.querySelector('#avatarUpload');
+    input.onchange = () => { upload.disabled = !input.files?.length; };
+    upload.onclick = async () => {
+      const file = input.files?.[0];
+      if (!file || upload.disabled) return;
+      if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) return toast('Use uma imagem PNG, JPEG ou WebP.', 6000, { error: true });
+      if (file.size > MAX_AVATAR_BYTES) return toast('A imagem deve ter no máximo 512 KB.', 6000, { error: true });
+      upload.disabled = true;
+      setBusy(upload, true);
+      try {
+        const data = await readFileAsBase64(file);
+        state.account = await json('/api/v1/account/avatar', { method: 'PUT', body: JSON.stringify({ contentType: file.type, data }) });
+        renderAccountBadge();
+        toast('Foto de perfil atualizada.');
+        renderAccountCenter('foto');
+      } catch (error) {
+        if (!isAbortError(error)) toast(error.message, 6000, { error: true });
+        if (upload.isConnected) { upload.disabled = false; setBusy(upload, false); }
+      }
+    };
+    const remove = panel.querySelector('#avatarRemove');
+    if (remove) {
+      remove.onclick = async () => {
+        if (remove.disabled) return;
+        remove.disabled = true;
+        setBusy(remove, true);
+        try {
+          state.account = await json('/api/v1/account/avatar', { method: 'DELETE' });
+          renderAccountBadge();
+          toast('Foto removida.');
+          renderAccountCenter('foto');
+        } catch (error) {
+          if (!isAbortError(error)) toast(error.message, 6000, { error: true });
+          if (remove.isConnected) { remove.disabled = false; setBusy(remove, false); }
+        }
+      };
+    }
+  } else if (tab === 'seguranca') {
+    const form = panel.querySelector('#accountPasswordForm') || panel;
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      const submit = form.querySelector('[type="submit"]');
+      if (submit.disabled) return;
+      const data = new FormData(form);
+      if (data.get('newPassword') !== data.get('confirmPassword')) return toast('As novas senhas não conferem.', 6000, { error: true });
+      submit.disabled = true;
+      setBusy(submit, true);
+      try {
+        await json('/api/auth/change-password', {
+          method: 'POST',
+          skipUnauthorizedHandler: true,
+          body: JSON.stringify({
+            currentPassword: data.get('currentPassword'),
+            newPassword: data.get('newPassword'),
+            revokeOtherSessions: data.get('revokeOtherSessions') === 'on',
+          }),
+        });
+        form.reset();
+        toast('Senha alterada.');
+      } catch (error) {
+        toast(authErrorMessage(error), 6000, { error: true });
+      } finally {
+        if (submit.isConnected) { submit.disabled = false; setBusy(submit, false); }
+      }
+    };
+  } else if (tab === 'sessoes') {
+    renderAccountSessions(panel).catch((error) => {
+      if (!isAbortError(error)) panel.innerHTML = `<div class="info-banner err">${esc(error.message)}</div>`;
+    });
+  }
+}
+
+function renderAccountCenter(tab = 'perfil') {
+  const account = state.account;
+  const active = ACCOUNT_TABS.some(([id]) => id === tab) ? tab : 'perfil';
+  const user = account.user;
+  const kind = account.profile.accountType === 'business' ? 'Conta empresarial' : 'Conta pessoal';
+  $('#modalBody').innerHTML = `<h2 id="modalTitle" tabindex="-1">Minha conta</h2>
+    <div class="account-head">${avatarMarkup(account, 'avatar-lg')}<div><strong>${esc(user.name || user.email)}</strong><p class="muted">${esc(user.email)} · ${esc(kind)}</p></div></div>
+    <div class="section-tabs" role="tablist" aria-label="Seções da conta">${ACCOUNT_TABS.map(([id, label]) => `<button type="button" role="tab" class="tab-btn ${id === active ? 'active' : ''}" aria-selected="${id === active}" data-account-tab="${id}">${esc(label)}</button>`).join('')}</div>
+    <div id="accountPanel"></div>`;
+  const panel = $('#accountPanel');
+  panel.innerHTML = active === 'perfil' ? accountProfilePanel(account)
+    : active === 'foto' ? accountPhotoPanel(account)
+      : active === 'seguranca' ? accountSecurityPanel()
+        : '<div class="tab-panel"></div>';
+  bindAccountPanel(active, active === 'sessoes' ? panel.firstElementChild : panel);
+  $$('#modalBody [data-account-tab]').forEach((button) => {
+    button.onclick = () => renderAccountCenter(button.dataset.accountTab);
+  });
+  openModal($(`#modalBody [data-account-tab="${active}"]`));
+}
+
+async function openAccountCenter(tab = 'perfil') {
+  resetModalAbort();
+  $('#modalCard').classList.add('wide');
+  $('#modalBody').innerHTML = '<h2 id="modalTitle" tabindex="-1">Minha conta</h2><div class="loading-box">Carregando…</div>';
+  openModal();
+  try {
+    await loadAccount();
+    if (!$('#modal').classList.contains('hidden') && !isModalClosing()) renderAccountCenter(tab);
+  } catch (error) {
+    if (!isAbortError(error)) $('#modalBody').innerHTML = `<h2 id="modalTitle" tabindex="-1">Minha conta</h2><div class="info-banner err">${esc(error.message)}</div>`;
+  }
 }
 
 async function login(event) {
@@ -2891,7 +3304,8 @@ async function boot() {
   $('#loginError').textContent = '';
   $('#login').classList.add('hidden');
   $('#app').classList.remove('hidden');
-  $('#userBadge').textContent = s.user.email || s.user.name;
+  renderAccountBadge();
+  void loadAccount().catch(() => {});
 
   const mainEl = $('#main');
   mainEl.setAttribute('aria-busy', 'true');
@@ -2901,6 +3315,14 @@ async function boot() {
     const meData = await json('/api/v1/me', { method: 'GET' });
     state.principal = meData?.principal || null;
   } catch (error) {
+    if (error.status === 403 && error.body?.code === 'FORBIDDEN_SCOPE') {
+      // Signed in but not yet linked to an organization (e.g. public sign-up): only the Account Center works.
+      state.principal = null;
+      applyPermissions();
+      showNoAccessState();
+      mainEl.removeAttribute('aria-busy');
+      return;
+    }
     if (error.status === 401 || error.status === 403) return;
     toast(error.message, 6000, { error: true });
   }
@@ -2926,6 +3348,10 @@ async function boot() {
 }
 
 $('#loginForm').addEventListener('submit', login);
+$('#signupForm').addEventListener('submit', signup);
+$$('[data-auth-mode]').forEach((button) => { button.onclick = () => setAuthMode(button.dataset.authMode); });
+$$('#signupForm input[name="signupType"]').forEach((radio) => { radio.onchange = syncSignupType; });
+$('#accountButton').onclick = () => { void openAccountCenter(); };
 $('#logout').onclick = logout;
 
 function setTheme(dark) {
@@ -3072,4 +3498,5 @@ $('#newApiKey').onclick = openNewApiKey;
 $$('.nav,[data-open-view]').forEach((button) => { button.onclick = () => view(button.dataset.view || button.dataset.openView); });
 
 void loadVersion();
+void loadAuthOptions();
 boot().catch((error) => toast(error.message, 6000, { error: true }));

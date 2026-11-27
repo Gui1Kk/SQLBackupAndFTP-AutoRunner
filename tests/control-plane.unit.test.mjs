@@ -472,10 +472,10 @@ test('Central Web handles superseded AbortError cleanly', () => {
   const scalarHtml = fs.readFileSync(path.join(ROOT, 'apps/central-web/scalar.html'), 'utf8');
   const webhookHtml = fs.readFileSync(path.join(ROOT, 'apps/central-web/webhook-guide.html'), 'utf8');
   const appJs = fs.readFileSync(path.join(ROOT, 'apps/central-web/app.js'), 'utf8');
-  assert.equal(indexHtml.includes('/app.js?v=central-web-9'), true);
-  assert.equal(indexHtml.includes('/app.css?v=central-web-9'), true);
-  assert.equal(scalarHtml.includes('/app.css?v=central-web-9'), true);
-  assert.equal(webhookHtml.includes('/app.css?v=central-web-9'), true);
+  assert.equal(indexHtml.includes('/app.js?v=central-web-10'), true);
+  assert.equal(indexHtml.includes('/app.css?v=central-web-10'), true);
+  assert.equal(scalarHtml.includes('/app.css?v=central-web-10'), true);
+  assert.equal(webhookHtml.includes('/app.css?v=central-web-10'), true);
   assert.equal(indexHtml.includes('id="machineSelectControls"'), true);
   assert.equal(indexHtml.includes('id="clientSelectControls"'), true);
   assert.equal(indexHtml.includes('id="executionOrgFilter"'), true);
@@ -599,4 +599,55 @@ test('Central Web schedule UTC <-> local helpers roundtrip cleanly', () => {
   const pad = (n) => String(n).padStart(2, '0');
   const expectedStr = `${expectedLocal.getFullYear()}-${pad(expectedLocal.getMonth() + 1)}-${pad(expectedLocal.getDate())}T${pad(expectedLocal.getHours())}:${pad(expectedLocal.getMinutes())}`;
   assert.equal(utcIsoToLocalInput('2025-11-27T13:00:00'), expectedStr);
+});
+
+test('Account Center validates CPF/CNPJ (alphanumeric included) and sanitizes avatars', async () => {
+  const m = await import('../services/shared/src/account.ts');
+  assert.equal(m.isValidCpf('529.982.247-25'), true);
+  assert.equal(m.isValidCpf('529.982.247-24'), false);
+  assert.equal(m.isValidCpf('111.111.111-11'), false);
+  assert.equal(m.isValidCnpj('11.222.333/0001-81'), true);
+  assert.equal(m.isValidCnpj('11.222.333/0001-80'), false);
+  assert.equal(m.isValidCnpj('12.abc.345/01de-35'), true);
+  assert.equal(m.normalizeCnpj('12.abc.345/01de-35'), '12ABC34501DE35');
+
+  const be32 = (n) => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b; };
+  const pngChunk = (type, data) => Buffer.concat([be32(data.length), Buffer.from(type, 'latin1'), data, Buffer.alloc(4)]);
+  const ihdr = Buffer.concat([be32(2), be32(3), Buffer.from([8, 2, 0, 0, 0])]);
+  const cleanPng = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), pngChunk('IHDR', ihdr), pngChunk('IDAT', Buffer.from([1, 2, 3])), pngChunk('IEND', Buffer.alloc(0))]);
+  const dirtyPng = Buffer.concat([cleanPng.subarray(0, 33), pngChunk('tEXt', Buffer.from('c\0<script>')), cleanPng.subarray(33), Buffer.from('<?php')]);
+  const png = m.sanitizeAvatar(dirtyPng, 'image/png');
+  assert.deepEqual(png.bytes, cleanPng);
+  assert.equal(png.width, 2);
+  assert.equal(png.height, 3);
+
+  const seg = (marker, data) => { const h = Buffer.from([0xff, marker, 0, 0]); h.writeUInt16BE(data.length + 2, 2); return Buffer.concat([h, data]); };
+  const sof = seg(0xc0, Buffer.from([8, 0, 40, 0, 50, 1, 1, 0x11, 0]));
+  const sos = seg(0xda, Buffer.from([1, 1, 0, 0, 63, 0]));
+  const scan = Buffer.from([0x12, 0x34, 0xff, 0x00, 0x56]);
+  const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8]), seg(0xe0, Buffer.from('JFIF\0')), seg(0xe1, Buffer.from('Exif\0\0GPS')), seg(0xfe, Buffer.from('comment')), sof, sos, scan, Buffer.from([0xff, 0xd9]), Buffer.from('trailer')]);
+  const cleanJpeg = m.sanitizeAvatar(jpeg, 'image/jpeg');
+  assert.deepEqual(cleanJpeg.bytes, Buffer.concat([Buffer.from([0xff, 0xd8]), seg(0xe0, Buffer.from('JFIF\0')), sof, sos, scan, Buffer.from([0xff, 0xd9])]));
+  assert.equal(cleanJpeg.width, 50);
+  assert.equal(cleanJpeg.height, 40);
+
+  const le32 = (n) => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b; };
+  const riffChunk = (type, data) => Buffer.concat([Buffer.from(type, 'latin1'), le32(data.length), data, data.length & 1 ? Buffer.alloc(1) : Buffer.alloc(0)]);
+  const vp8x = Buffer.from([0x08 | 0x10, 0, 0, 0, 9, 0, 0, 19, 0, 0]);
+  const vp8l = Buffer.from([0x2f, 0, 0, 0, 0]);
+  const body = Buffer.concat([riffChunk('VP8X', vp8x), riffChunk('VP8L', vp8l), riffChunk('EXIF', Buffer.from('gps!'))]);
+  const webp = Buffer.concat([Buffer.from('RIFF'), le32(body.length + 4), Buffer.from('WEBP'), body]);
+  const cleanWebp = m.sanitizeAvatar(webp, 'image/webp');
+  assert.equal(cleanWebp.bytes.includes(Buffer.from('EXIF')), false);
+  assert.equal(cleanWebp.bytes[20] & 0x08, 0);
+  assert.equal(cleanWebp.bytes.readUInt32LE(4), cleanWebp.bytes.length - 8);
+  assert.equal(cleanWebp.width, 10);
+  assert.equal(cleanWebp.height, 20);
+
+  assert.throws(() => m.sanitizeAvatar(Buffer.from('<svg onload="x"/>'), 'image/png'), m.AvatarError);
+  assert.throws(() => m.sanitizeAvatar(cleanPng, 'image/jpeg'), m.AvatarError);
+  assert.throws(() => m.sanitizeAvatar(Buffer.alloc(m.MAX_AVATAR_BYTES + 1, 1), 'image/png'), m.AvatarError);
+  const hugePng = Buffer.from(cleanPng);
+  hugePng.writeUInt32BE(5000, 16);
+  assert.throws(() => m.sanitizeAvatar(hugePng, 'image/png'), m.AvatarError);
 });

@@ -82,7 +82,7 @@ app_js=rd('apps/central-web/app.js'); app_css=rd('apps/central-web/app.css'); in
 add('A3: rota /api/v1/executions/:executionId/log com escopo e redactText','/api/v1/executions/:executionId/log' in routes_ts and 'executionLogView' in routes_ts and 'redactText(String(row.cli_output))' in domain_ts,'cliOutput sob demanda redigido')
 add('A3: GraphQL executions expõe filtros e completedAt/durationSeconds/errorCategory','executions(organizationId: ID, clientId: ID, machineId: ID, jobId: ID, status: String' in resolvers_ts and 'Execution: {' in resolvers_ts,'filtros + cliOutput resolver')
 add('B: Tela de Execuções usa 3 selects, colunas e Ver log sem busca livre','executionFilter' not in index_html and all(x in index_html for x in ('executionOrgFilter','executionClientFilter','executionStatusFilter')) and 'openExecutionLog' in app_js and 'summary-ellipsis' in app_css,'filtros dropdown + modal de log')
-add('B: Cache busting central-web-9 em todos os HTMLs','/app.js?v=central-web-9' in index_html and all('/app.css?v=central-web-9' in rd(p) for p in ('apps/central-web/index.html','apps/central-web/scalar.html','apps/central-web/webhook-guide.html')),'app.js + app.css v8')
+add('B: Cache busting central-web-10 em todos os HTMLs','/app.js?v=central-web-10' in index_html and all('/app.css?v=central-web-10' in rd(p) for p in ('apps/central-web/index.html','apps/central-web/scalar.html','apps/central-web/webhook-guide.html')),'app.js + app.css v8')
 add('B2: Exclusão em lote de execuções remotas + resumo curto + Ver log em Máquinas',"/api/v1/executions/delete" in routes_ts and "e.source = 'remote'" in routes_ts and 'executionDeleteControls' in index_html and 'toggleExecutionDeleteMode' in app_js and 'openJobLogs' in app_js and 'data-view-remote-log' in app_js and 'shortExecutionSummary(m.lastExecution' in app_js,'delete exclusivo para source=remote + resumo conciso em Visão geral/Execuções/Máquinas')
 job_cmd_fn=remote_agent[remote_agent.find('function Start-AsyncJobCommandTask'):remote_agent.find('function Start-AsyncDiagnosticsTask')]
 job_cmd_sb=job_cmd_fn[job_cmd_fn.find('-ScriptBlock {'):]
@@ -109,6 +109,15 @@ add('Animações respeitam prefers-reduced-motion','@media (prefers-reduced-moti
 add('Modal cancela limpeza ao reabrir durante a saída','function finishModalClose' in appjs and 'clearTimeout(modalCloseTimer)' in appjs and 'isModalClosing()' in appjs,'conteúdo novo não é apagado pelo timer')
 cw_versions={re.search(r'app\.css\?v=(central-web-\d+)',rd(f'apps/central-web/{h}')).group(1) for h in ('index.html','scalar.html','webhook-guide.html')}
 add('app.css com a mesma versão nas três páginas',len(cw_versions)==1,', '.join(sorted(cw_versions)))
+
+# 4.5 (#51): Central de Contas (perfil PF/PJ, avatar sanitizado, sessões sem token).
+acc_routes=rd('services/ms-a-rest/src/account-routes.ts'); acc_sql=rd('deploy/postgres/init/004_account_center.sql')
+add('Migration 004 idempotente e registrada',"version = '004_account_center'" in acc_sql and "INSERT INTO ar_schema_migrations(version) VALUES ('004_account_center')" in acc_sql and 'CREATE TABLE IF NOT EXISTS ar_account_profiles' in acc_sql,'perfil + avatar em bytea')
+handlers=[h for h in acc_routes.split("app.")[1:] if h.startswith(('get(','patch(','put(','delete(','post(')) and "'/api/v1/auth/options'" not in h[:60]]
+add('Rotas de conta resolvem a sessão antes do banco',handlers and all(h.find('requireAccount(req)') != -1 and (h.find('one(') == -1 or h.find('requireAccount(req)') < h.find('one(')) for h in handlers) and "req.headers['x-api-key']" in acc_routes,f'{len(handlers)} rotas; API key recusada')
+add('Avatar passa por sanitizeAvatar e é servido com nosniff/sandbox','sanitizeAvatar(' in acc_routes and "'X-Content-Type-Options', 'nosniff'" in acc_routes and "sandbox" in acc_routes,'sem SVG, metadados ou bytes extras')
+sess_sql=acc_routes[acc_routes.find("'/api/v1/account/sessions'"):acc_routes.find("'/api/v1/account/sessions/:sessionId'")]
+add('Listagem de sessões não expõe token','"token"' not in sess_sql and 'token' not in sess_sql.split('from "session"')[0].lower(),'somente id, datas, IP e user-agent')
 
 report={'tool':'V301-Regression-QA.py','passed':sum(x['passed'] for x in R),'failed':sum(not x['passed'] for x in R),'results':R}
 (ROOT/'test-results').mkdir(exist_ok=True); (ROOT/'test-results/v301-regression.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
