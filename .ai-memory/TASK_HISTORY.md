@@ -88,3 +88,9 @@
   - `scripts/Manager.ps1`, `scripts/Update-AutoRunner.ps1`, `scripts/Setup-Wizard.ps1`: `-WindowStyle Hidden` ao chamar o updater, argumento `/update`, validação pós-condição de `VERSION` no destino e reabertura segura sem falso positivo de PID anterior.
   - `apps/central-web/`: conversão UTC ↔ horário local (`utcIsoToLocalInput`/`localInputToUtcIso`), exclusividade entre `allNonSystemDatabases` e bancos específicos, normalização `/` → `\` na instância, botão **Selecionar** (ocultando **Ações**) com exclusão em lote em **Máquinas** e **Clientes**, confirmação em 2 cliques somente iniciados fora do cartão do modal (`?v=central-web-8`).
   - `PR #52` (`3df6a67`) e `release/3.5.4`: bump para `3.5.4`, build LLVM + `Build-Release.py` + `ControlPlane.zip`, checksums em `downloads/` e documentação atualizada.
+
+## 2026-11-26 — Issue #50: animações da Central Web e redesign do login
+
+- **Objetivo:** animações curtas (120–220 ms) em toda a Central Web e tela de acesso sem fundo chapado.
+- **Entregas:** tokens de movimento em `app.css`; botões com press e spinner (`aria-busy`); modal com entrada e saída (fechamento adiado em 140 ms, cancelado se reabrir) e troca de conteúdo animada via `MutationObserver`; views e abas com fade/rise; cards com entrada escalonada só na primeira renderização; linhas que mudam em tempo real piscam (assinatura por linha em `data-row-sig`); toast e indicador de conexão animados; `prefers-reduced-motion` desliga tudo. Login com gradientes, grade em CSS, lista de recursos e prévia decorativa da frota. `?v=central-web-5` (css) e `-6` (js).
+- **Verificação:** preview local claro/escuro e 1360/800 px, teste do ciclo do modal no navegador, `npm test` 14/14, `tsc` 0 erros, V300 e V301 verdes.

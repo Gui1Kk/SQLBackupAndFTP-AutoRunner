@@ -108,6 +108,32 @@ function toast(message, ms = 3500, { error } = {}) {
   toast.timer = setTimeout(() => el.classList.remove('visible'), ms);
 }
 
+function setBusy(button, busy) {
+  if (!button) return;
+  if (busy) button.setAttribute('aria-busy', 'true');
+  else button.removeAttribute('aria-busy');
+}
+
+// Remembers a per-table signature of each row so realtime refreshes can highlight only rows that changed.
+const rowSignatures = new Map();
+function flashChangedRows(container, scope) {
+  if (!container) return;
+  let seen = rowSignatures.get(scope);
+  const firstRender = !seen;
+  if (!seen) rowSignatures.set(scope, (seen = new Map()));
+  container.querySelectorAll('tr[data-row-key]').forEach((row) => {
+    const key = row.dataset.rowKey;
+    const signature = row.dataset.rowSig || '';
+    if (!firstRender && seen.get(key) !== signature) row.classList.add('row-updated');
+    seen.set(key, signature);
+  });
+}
+
+function machineRowAttrs(m) {
+  const sig = [machineStatus(m), m.lastExecution?.id, m.lastExecution?.status, visibleMachineJobs(m).length, m.agent?.version].join('|');
+  return `data-row-key="${esc(m.id)}" data-row-sig="${esc(sig)}"`;
+}
+
 function debounce(fn, ms = 180) {
   let timer;
   return (...args) => {
@@ -286,6 +312,7 @@ async function login(event) {
   const button = form.querySelector('button[type="submit"]');
   if (button.disabled) return;
   button.disabled = true;
+  setBusy(button, true);
   $('#loginError').textContent = '';
   try {
     await json('/api/auth/sign-in/email', {
@@ -299,6 +326,7 @@ async function login(event) {
     $('#loginError').textContent = error.message;
   } finally {
     button.disabled = false;
+    setBusy(button, false);
   }
 }
 
@@ -428,7 +456,13 @@ function machineButton(machine) {
 
 function render() {
   const s = state.summary || {};
-  $('#summary').innerHTML = [
+  const summaryEl = $('#summary');
+  if (!render.introDone) {
+    render.introDone = true;
+    summaryEl.classList.add('intro');
+    setTimeout(() => summaryEl.classList.remove('intro'), 700);
+  }
+  summaryEl.innerHTML = [
     ['Agentes online', s.agentsOnline, (s.agentsOnline ?? 0) > 0 ? 'online' : ''],
     ['Falhas nas últimas 24 h', s.failures24h, (s.failures24h ?? 0) > 0 ? 'alert' : ''],
     ['Máquinas', s.machines, ''],
@@ -442,17 +476,19 @@ function render() {
   renderClients();
   renderMachines();
   const dashboardContainer = $('#dashboardMachines');
-  const rows = state.machines.slice(0, 10).map((m) => `<tr class="clickable" data-machine="${esc(m.id)}"><td>${machineButton(m)}</td><td>${esc(m.hostname)}</td><td>${status(machineStatus(m))}</td><td>${m.sqlBackup?.present ? 'Sim' : 'Não'}</td><td>${visibleMachineJobs(m).length}</td></tr>`);
+  const rows = state.machines.slice(0, 10).map((m) => `<tr class="clickable" data-machine="${esc(m.id)}" ${machineRowAttrs(m)}><td>${machineButton(m)}</td><td>${esc(m.hostname)}</td><td>${status(machineStatus(m))}</td><td>${m.sqlBackup?.present ? 'Sim' : 'Não'}</td><td>${visibleMachineJobs(m).length}</td></tr>`);
   dashboardContainer.innerHTML = table(['Máquina', 'Host', 'Agente', 'SQLBackup', 'Jobs'], rows, { compact: true, empty: 'Nenhuma máquina cadastrada. Use Matricular máquina para começar.' });
   const failuresContainer = $('#failures');
   const failures = state.machines.filter((m) => m.lastExecution?.status === 'failed').map((m) => {
     const jName = m.jobs.find((j) => j.id === m.lastExecution?.jobId)?.name || '';
     const shortSum = shortExecutionSummary(m.lastExecution, jName);
-    return `<tr class="clickable" data-machine="${esc(m.id)}"><td>${machineButton(m)}</td><td>${status('failed')}</td><td class="summary-ellipsis" title="${esc(shortSum)}">${esc(shortSum)}</td></tr>`;
+    return `<tr class="clickable" data-machine="${esc(m.id)}" ${machineRowAttrs(m)}><td>${machineButton(m)}</td><td>${status('failed')}</td><td class="summary-ellipsis" title="${esc(shortSum)}">${esc(shortSum)}</td></tr>`;
   });
   failuresContainer.innerHTML = table(['Máquina', 'Status', 'Resumo'], failures.slice(0, 20), { compact: true, empty: 'Nenhuma falha na última execução das máquinas listadas.' });
   bindMachineRows(dashboardContainer);
   bindMachineRows(failuresContainer);
+  flashChangedRows(dashboardContainer, 'dashboardMachines');
+  flashChangedRows(failuresContainer, 'failures');
 }
 
 function orgName(id) { return state.organizations.find((x) => x.id === id)?.name || id; }
@@ -783,7 +819,7 @@ function renderMachines() {
     if (selectionMode) {
       return `<tr class="clickable" data-select-machine-row="${esc(m.id)}"><td class="checkbox-cell"><input type="checkbox" class="machine-select-cb" data-select-machine="${esc(m.id)}" aria-label="Selecionar máquina ${esc(m.displayName)}" ${checked}></td><td>${esc(machineOrg(m))}</td><td>${esc(clientName(m.clientId))}</td><td>${esc(m.displayName)}</td><td>${esc(m.hostname || '')}</td><td>${status(machineStatus(m))}</td><td>${esc(formatDate(m.agent?.lastSeenAt))}</td><td>${esc(m.agent?.version || '')}</td><td>${m.sqlBackup?.present ? esc(m.sqlBackup.appVersion || 'Detectado') : 'Não detectado'}</td><td>${visibleMachineJobs(m).length}</td><td>${m.lastExecution ? status(m.lastExecution.status) : '-'}</td></tr>`;
     }
-    return `<tr class="clickable" data-machine="${esc(m.id)}"><td>${esc(machineOrg(m))}</td><td>${esc(clientName(m.clientId))}</td><td>${machineButton(m)}</td><td>${esc(m.hostname || '')}</td><td>${status(machineStatus(m))}</td><td>${esc(formatDate(m.agent?.lastSeenAt))}</td><td>${esc(m.agent?.version || '')}</td><td>${m.sqlBackup?.present ? esc(m.sqlBackup.appVersion || 'Detectado') : 'Não detectado'}</td><td>${visibleMachineJobs(m).length}</td><td>${m.lastExecution ? status(m.lastExecution.status) : '-'}</td><td>${rowActions('machine', m.id, allowManage) || '—'}</td></tr>`;
+    return `<tr class="clickable" data-machine="${esc(m.id)}" ${machineRowAttrs(m)}><td>${esc(machineOrg(m))}</td><td>${esc(clientName(m.clientId))}</td><td>${machineButton(m)}</td><td>${esc(m.hostname || '')}</td><td>${status(machineStatus(m))}</td><td>${esc(formatDate(m.agent?.lastSeenAt))}</td><td>${esc(m.agent?.version || '')}</td><td>${m.sqlBackup?.present ? esc(m.sqlBackup.appVersion || 'Detectado') : 'Não detectado'}</td><td>${visibleMachineJobs(m).length}</td><td>${m.lastExecution ? status(m.lastExecution.status) : '-'}</td><td>${rowActions('machine', m.id, allowManage) || '—'}</td></tr>`;
   });
   const headers = selectionMode
     ? [{ selectAllId: 'selectAllMachines', label: 'Selecionar todas as máquinas visíveis' }, ...machineColumns]
@@ -838,6 +874,7 @@ function renderMachines() {
     });
   } else {
     bindMachineRows(container);
+    flashChangedRows(container, 'machines');
     if (allowManage) {
       bindRowAction(container, 'edit-machine', machines, editMachine);
       bindRowAction(container, 'delete-machine', machines, removeMachine);
@@ -1001,7 +1038,7 @@ async function openMachine(id) {
 }
 
 function refreshOpenMachinePresence() {
-  const details = $('#modal:not(.hidden) [data-machine-details]');
+  const details = $('#modal:not(.hidden):not(.closing) [data-machine-details]');
   if (!details) return;
   const machine = state.machines.find((item) => item.id === details.dataset.machineDetails);
   if (!machine) {
@@ -2242,7 +2279,7 @@ function renderExecutions() {
     const checkCol = selectionMode
       ? `<td class="checkbox-cell"><input type="checkbox" class="exec-select-cb" data-select-execution="${esc(e.id)}" aria-label="Selecionar execução ${esc(executionJobName(e) || e.id)}" ${checked}></td>`
       : '';
-    return `<tr>
+    return `<tr data-row-key="${esc(e.id)}" data-row-sig="${esc([e.status, e.exitCode, e.summary].join('|'))}">
       ${checkCol}
       <td>${esc(executionOrgName(e))}</td>
       <td>${esc(executionClientName(e))}</td>
@@ -2264,6 +2301,7 @@ function renderExecutions() {
     : '';
   container.innerHTML = table(headers, rows, { sort: state.executionOrder, empty: hasFilter ? 'Nenhuma execução corresponde aos filtros.' : 'Nenhuma execução registrada.' }) + loadMore;
   bindSort(container, state.executionOrder, renderExecutions);
+  flashChangedRows(container, 'executions');
   bindRowAction(container, 'view-execution-log', executions, (e) => { void openExecutionLog(e.id); });
 
   if (selectionMode) {
@@ -2415,6 +2453,23 @@ function getFocusableInModal() {
     .filter((el) => el.offsetParent !== null || el === document.activeElement);
 }
 
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+let modalCloseTimer;
+
+function isModalClosing() {
+  return modalCloseTimer !== undefined;
+}
+
+function finishModalClose() {
+  clearTimeout(modalCloseTimer);
+  modalCloseTimer = undefined;
+  const modal = $('#modal');
+  modal.classList.remove('closing');
+  modal.classList.add('hidden');
+  $('#modalCard').classList.remove('wide');
+  $('#modalBody').replaceChildren();
+}
+
 let modalPointerDownOnBackdrop = false;
 let lastModalBackdropClickAt = 0;
 
@@ -2422,8 +2477,15 @@ function openModal(focusTarget = null) {
   modalPointerDownOnBackdrop = false;
   lastModalBackdropClickAt = 0;
   const modal = $('#modal');
+  if (isModalClosing()) {
+    // Reopened during the exit animation: keep the new content and cancel the deferred cleanup.
+    clearTimeout(modalCloseTimer);
+    modalCloseTimer = undefined;
+    modal.classList.remove('closing');
+  }
   if (modal.classList.contains('hidden')) {
     previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    modalFreshOpen = true;
   }
   modal.classList.remove('hidden');
   $('#app').inert = true;
@@ -2436,12 +2498,16 @@ function closeModal() {
   modalPointerDownOnBackdrop = false;
   lastModalBackdropClickAt = 0;
   if (modalAbort) { try { modalAbort.abort(); } catch {} modalAbort = null; }
-  $('#modalCard').classList.remove('wide');
   const modal = $('#modal');
-  modal.classList.add('hidden');
+  if (modal.classList.contains('hidden') || isModalClosing()) return;
+  if (reducedMotion.matches) {
+    finishModalClose();
+  } else {
+    modal.classList.add('closing');
+    modalCloseTimer = setTimeout(finishModalClose, 140);
+  }
   $('#modalClose').disabled = false;
   $('#app').inert = false;
-  $('#modalBody').replaceChildren();
   activeCommandKeys.clear();
   if (previousFocus && previousFocus.isConnected) {
     previousFocus.focus();
@@ -2460,6 +2526,7 @@ function formModal(title, html, onSubmit, { submitLabel = 'Salvar', danger = fal
     const submit = form.querySelector('[type="submit"]');
     if (submit.disabled) return;
     submit.disabled = true;
+    setBusy(submit, true);
     const cancel = $('#dynamicCancel');
     cancel.disabled = true;
     $('#modalClose').disabled = true;
@@ -2470,7 +2537,7 @@ function formModal(title, html, onSubmit, { submitLabel = 'Salvar', danger = fal
     } catch (error) {
       if (!isAbortError(error)) toast(error.message, 6000, { error: true });
     } finally {
-      if (submit.isConnected) submit.disabled = false;
+      if (submit.isConnected) { submit.disabled = false; setBusy(submit, false); }
       if (cancel.isConnected) cancel.disabled = false;
       $('#modalClose').disabled = false;
     }
@@ -2881,6 +2948,7 @@ $('#refresh').onclick = async () => {
   const button = $('#refresh');
   if (button.disabled) return;
   button.disabled = true;
+  setBusy(button, true);
   try {
     const loaded = await load();
     if (!loaded) return;
@@ -2890,10 +2958,20 @@ $('#refresh').onclick = async () => {
     if (!isAbortError(error)) toast(error.message, 6000, { error: true });
   } finally {
     button.disabled = false;
+    setBusy(button, false);
   }
 };
 
 $('#modalClose').onclick = closeModal;
+let modalFreshOpen = false;
+new MutationObserver(() => {
+  const body = $('#modalBody');
+  if (modalFreshOpen) { modalFreshOpen = false; return; }
+  if ($('#modal').classList.contains('hidden') || isModalClosing() || !body.childElementCount || reducedMotion.matches) return;
+  body.classList.remove('swap');
+  void body.offsetWidth;
+  body.classList.add('swap');
+}).observe($('#modalBody'), { childList: true });
 const modalBackdrop = $('#modal');
 modalBackdrop.addEventListener('pointerdown', (event) => {
   modalPointerDownOnBackdrop = (event.target === modalBackdrop);
@@ -2914,7 +2992,7 @@ modalBackdrop.onclick = (event) => {
 
 document.addEventListener('keydown', (event) => {
   const modal = $('#modal');
-  if (modal.classList.contains('hidden')) return;
+  if (modal.classList.contains('hidden') || isModalClosing()) return;
   if (event.key === 'Escape') {
     if (!$('#modalClose').disabled) $('#modalClose').click();
     return;
