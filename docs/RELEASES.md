@@ -1,5 +1,9 @@
 # Histórico de versões
 
+## 3.5.4 — Stable
+
+Corrige `$script:JobsCache` em runspaces remotos do agente (`getJobEnvironment`, `getJobLogs`, `createJob`, `updateJob`, `deleteJob`), normaliza `/` → `\` e arrays `.jobx` (`weekdays`/`databases`), libera apenas Cloud Files (`0x9000001A`) no destino do `Export-AutoRunnerDiagnostics` (Desktop em OneDrive), endurece updater/Setup (`-WindowStyle Hidden`, `/update`, validação `VERSION`), converte `schedule.startAt` entre UTC e horário local no editor de jobs e adiciona seleção em lote + confirmação por duplo clique em modais na Central Web (`?v=central-web-8`, `PR #52`).
+
 ## 3.5.3 — Stable
 
 Preserva a subchave `RemoteAgent` no Registro durante upgrades/reparos (`Test-Path` antes de `New-Item -Force`), repara e reinicia a tarefa do Remote Agent automaticamente em toda atualização/abertura administrativa, valida identidade HKLM em `Install-RemoteAgentTask` e remove `scripts/Invoke-QA.ps1` dos caminhos obrigatórios de `Test-AutoRunnerManifest` em pacotes de produção (`PR #48`).
