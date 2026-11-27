@@ -241,7 +241,8 @@ main:focus { outline: none; }
 .dashboard-grid, .grid.two { display: grid; gap: 14px; align-items: start; }
 .dashboard-grid { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); }
 .grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.panel-title { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
+.panel-title { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
+.panel-title > h2 { white-space: nowrap; }
 .panel-title h2, .panel-title h3 { font-size: 1.06rem; font-weight: 650; letter-spacing: -.025em; }
 .inline-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .list-tools { display: flex; align-items: flex-end; justify-content: space-between; gap: 14px; margin: 0 0 13px; }
@@ -456,6 +457,12 @@ td { overflow-wrap: anywhere; }
 a.button-link { display: inline-flex; align-items: center; justify-content: center; min-height: 41px; padding: 9px 14px; border-radius: 7px; font-size: .9rem; font-weight: 650; text-decoration: none; }
 a.button-link.primary { background: var(--accent); color: #fff; }
 a.button-link.primary:hover { background: var(--accent-hover); }
+a.button-link.ghost { gap: 7px; border: 1px solid var(--line); background: transparent; color: inherit; transition: background-color var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out); }
+a.button-link.ghost:hover { border-color: var(--accent); background: #edf4f1; color: var(--accent); }
+[data-theme="dark"] a.button-link.ghost:hover { border-color: #36594e; background: #283a34; color: #85d7be; }
+a.button-link.small { min-height: 33px; padding: 5px 11px; font-size: .8rem; }
+a.button-link svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.field-row { margin-bottom: 14px; }
 .contact-whatsapp { display: grid; justify-items: center; gap: 10px; text-align: center; }
 .contact-whatsapp > div { display: grid; gap: 10px; width: 100%; }
 .contact-qr { width: 168px; height: 168px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }

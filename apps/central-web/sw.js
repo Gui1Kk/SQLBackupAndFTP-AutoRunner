@@ -1,6 +1,6 @@
 // Precaches the Central Web shell on the first visit so later visits start instantly.
 // API, GraphQL, downloads and sockets are never cached: they always go to the network.
-const VERSION = 'central-web-18';
+const VERSION = 'central-web-19';
 const CACHE = `autorunner-${VERSION}`;
 const SHELL = ['/', `/app.js?v=${VERSION}`, `/app.css?v=${VERSION}`, `/docs-theme.js?v=${VERSION}`, '/assets/AutoRunner.png'];
 

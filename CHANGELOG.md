@@ -32,6 +32,11 @@ Gestão remota completa da automação no boot, download de diagnósticos `.zip`
 - Novas rotas `/api/v1/account*` e `/api/v1/auth/options`; migration `004_account_center` (aplicada automaticamente no deploy de produção da Vercel e no Docker).
 - `?v=central-web-10`.
 
+### Correções: documentação da API e Integrações
+- A documentação da API voltava a carregar para sempre: `docs-theme.js` e `scalar-init.js` declaravam `let theme` no mesmo escopo global, e o navegador abortava o segundo script. Os dois agora ficam em blocos próprios, com teste de regressão.
+- A página da documentação da API fica sempre no tema escuro (cabeçalho e Scalar).
+- Integrações: "Guia de webhooks" foi para o painel de Webhooks e "Documentação da API" para o de Chaves de API, como botões com ícone; espaço entre o seletor de organização e a lista de chaves; títulos de painel não quebram mais. `?v=central-web-19`.
+
 ### Central Web: abertura instantânea, tema e ícones
 - **Service worker** (`sw.js`) grava o site inteiro (página, `app.js`, `app.css`, tema e logo) no primeiro acesso; as visitas seguintes abrem do cache, e a página é atualizada em segundo plano. API, GraphQL, downloads e WebSocket nunca são cacheados. Depois de um deploy, a nova versão assume e a página recarrega uma vez (se nenhuma janela estiver aberta).
 - **Sem piscar a tela de login:** um navegador que já estava logado abre direto no painel enquanto a sessão é confirmada. O último painel (por usuário, até 7 dias) aparece na hora e é atualizado em seguida; a última tela visitada é lembrada. Sair apaga esses dados do navegador.
