@@ -71,6 +71,54 @@ const statusNames = {
   unknown: 'Desconhecido',
 };
 
+const THEME_KEY = 'autorunner-theme';
+const SESSION_KEY = 'autorunner-session';
+const SNAPSHOT_KEY = 'autorunner-snapshot';
+const VIEW_KEY = 'autorunner-view';
+const SNAPSHOT_MAX_AGE_MS = 7 * 86400000;
+
+function readStorage(key) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+
+function writeStorage(key, value) {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch {}
+}
+
+// The session flag lets the early script skip the sign-in screen; sign-out clears it with the data snapshot.
+function rememberSession(signedIn) {
+  writeStorage(SESSION_KEY, signedIn ? '1' : null);
+  if (!signedIn) writeStorage(SNAPSHOT_KEY, null);
+  delete document.documentElement.dataset.session;
+}
+
+// The last dashboard data is kept in this browser (per user, up to 7 days) so the panel paints at once
+// and is refreshed from the server right after.
+function saveSnapshot() {
+  if (!state.me?.user?.id) return;
+  writeStorage(SNAPSHOT_KEY, JSON.stringify({
+    at: Date.now(),
+    userId: state.me.user.id,
+    principal: state.principal,
+    summary: state.summary,
+    organizations: state.organizations,
+    clients: state.clients,
+    machines: state.machines,
+  }));
+}
+
+function readSnapshot(userId) {
+  try {
+    const snapshot = JSON.parse(readStorage(SNAPSHOT_KEY) || 'null');
+    return snapshot && snapshot.userId === userId && Date.now() - snapshot.at < SNAPSHOT_MAX_AGE_MS ? snapshot : null;
+  } catch {
+    return null;
+  }
+}
+
 const number = new Intl.NumberFormat('pt-BR');
 const compare = new Intl.Collator('pt-BR', { numeric: true, sensitivity: 'base' });
 const esc = (v) => String(v ?? '').replace(/[&<>'"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[c]));
@@ -209,6 +257,7 @@ function handleUnauthorized(message = 'Sua sessão expirou. Faça login novament
   state.enrollmentToken = '';
 
   state.account = null;
+  rememberSession(false);
   state.companies = [];
   state.users = [];
   $('#companiesTable').replaceChildren();
@@ -1060,6 +1109,7 @@ async function logout() {
   try {
     await json('/api/auth/sign-out', { method: 'POST', body: '{}', skipUnauthorizedHandler: true });
     stopRealtime();
+    rememberSession(false);
     location.reload();
   } catch (error) {
     if (error.status === 401 || error.status === 403) {
@@ -1107,6 +1157,7 @@ async function view(name, { updateHash = true } = {}) {
   if (updateHash && location.hash !== `#${target}`) {
     location.hash = target;
   }
+  writeStorage(VIEW_KEY, target);
   $$('.view').forEach((section) => section.classList.toggle('hidden', section.id !== `${target}View`));
   $$('.nav').forEach((button) => {
     const current = button.dataset.view === target;
@@ -1174,6 +1225,7 @@ async function load() {
     render();
     populateSelectors();
     refreshOpenMachinePresence();
+    saveSnapshot();
     return true;
   } catch (error) {
     if (isAbortError(error, req.signal) || !req.isCurrent()) return false;
@@ -4110,12 +4162,14 @@ async function boot() {
   try {
     s = await session();
   } catch (error) {
+    delete document.documentElement.dataset.session;
     $('#login').classList.remove('hidden');
     $('#app').classList.add('hidden');
     $('#loginError').textContent = error.message || 'Não foi possível verificar a sessão.';
     return;
   }
   if (!s) {
+    rememberSession(false);
     $('#login').classList.remove('hidden');
     $('#app').classList.add('hidden');
     return;
@@ -4125,20 +4179,43 @@ async function boot() {
   $('#loginError').textContent = '';
   $('#login').classList.add('hidden');
   $('#app').classList.remove('hidden');
+  rememberSession(true);
   renderAccountBadge();
   void loadAccount().catch(() => {});
 
+  const initialHash = location.hash.slice(1) || readStorage(VIEW_KEY) || '';
+  const initialView = VALID_VIEWS.has(initialHash) ? initialHash : 'dashboard';
   const mainEl = $('#main');
   mainEl.setAttribute('aria-busy', 'true');
-  $('#summary').innerHTML = '<div class="empty">Carregando painel…</div>';
+  const snapshot = readSnapshot(s.user?.id);
+  if (snapshot) {
+    // Paint the last known panel at once; /me and load() below replace it with fresh data.
+    Object.assign(state, {
+      principal: snapshot.principal,
+      summary: snapshot.summary,
+      organizations: snapshot.organizations || [],
+      clients: snapshot.clients || [],
+      machines: snapshot.machines || [],
+    });
+    try {
+      applyPermissions();
+      render();
+      populateSelectors();
+      void view(initialView, { updateHash: false });
+    } catch {}
+  } else {
+    $('#summary').innerHTML = '<div class="empty">Carregando painel…</div>';
+  }
 
   try {
     const meData = await json('/api/v1/me', { method: 'GET' });
     state.principal = meData?.principal || null;
   } catch (error) {
     if (error.status === 403 && error.body?.code === 'FORBIDDEN_SCOPE') {
-      // Signed in but not yet linked to an organization (e.g. public sign-up): only the Account Center works.
-      state.principal = null;
+      // Signed in but not linked to a company: only the Account Center works.
+      writeStorage(SNAPSHOT_KEY, null);
+      Object.assign(state, { principal: null, summary: null, organizations: [], clients: [], machines: [] });
+      ['#organizationsTable', '#clientsTable', '#machinesTable', '#commandsTable'].forEach((id) => $(id).replaceChildren());
       applyPermissions();
       showNoAccessState();
       mainEl.removeAttribute('aria-busy');
@@ -4156,8 +4233,6 @@ async function boot() {
     }, 60000);
   }
 
-  const initialHash = location.hash.slice(1);
-  const initialView = VALID_VIEWS.has(initialHash) ? initialHash : 'dashboard';
   try {
     await load();
     await view(initialView, { updateHash: false });
@@ -4183,18 +4258,22 @@ $('#logout').onclick = logout;
 
 function setTheme(dark) {
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-  $('#themeToggle').setAttribute('aria-pressed', String(dark));
-  $('#themeToggle').textContent = dark ? 'Modo claro' : 'Modo escuro';
+  const button = $('#themeToggle');
+  const label = dark ? 'Mudar para modo claro' : 'Mudar para modo escuro';
+  button.setAttribute('aria-pressed', String(dark));
+  button.setAttribute('aria-label', label);
+  button.title = label;
 }
 
-let savedTheme;
-try { savedTheme = localStorage.getItem('autorunner-theme'); } catch {}
-setTheme(savedTheme === 'dark' || (savedTheme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches));
+// Light is the default; the last choice made in this browser is kept.
+setTheme(readStorage(THEME_KEY) === 'dark');
 
 $('#themeToggle').onclick = () => {
   const dark = document.documentElement.dataset.theme !== 'dark';
-  setTheme(dark);
-  try { localStorage.setItem('autorunner-theme', dark ? 'dark' : 'light'); } catch {}
+  writeStorage(THEME_KEY, dark ? 'dark' : 'light');
+  document.documentElement.classList.add('theme-animate');
+  if (document.startViewTransition && !reducedMotion.matches) document.startViewTransition(() => setTheme(dark));
+  else setTheme(dark);
 };
 
 $('#refresh').onclick = async () => {
@@ -4327,3 +4406,13 @@ $$('.nav,[data-open-view]').forEach((button) => { button.onclick = () => view(bu
 void loadVersion();
 void loadAuthOptions();
 boot().catch((error) => toast(error.message, 6000, { error: true }));
+
+// The service worker precaches the shell so repeat visits start instantly (HTTPS or localhost only).
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || ['localhost', '127.0.0.1'].includes(location.hostname))) {
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  navigator.serviceWorker.register('/sw.js?v=central-web-18').catch(() => {});
+  // After a deploy the new worker takes over; reload once, unless a dialog is open, to show the new version.
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadController && $('#modal').classList.contains('hidden')) location.reload();
+  });
+}
