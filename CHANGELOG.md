@@ -24,6 +24,9 @@ Gestão remota completa da automação no boot, download de diagnósticos `.zip`
 - Novas rotas `/api/v1/account*` e `/api/v1/auth/options`; migration `004_account_center` (aplicada automaticamente no deploy de produção da Vercel e no Docker).
 - `?v=central-web-10`.
 
+### Senha mínima de 6 caracteres
+- A exigência mínima de senha caiu de 12 para 6 caracteres (Better Auth, criação de usuários, troca de senha e telas). `?v=central-web-17`.
+
 ### Empresas, organizações e usuários
 - Novo nível **Empresa** (cliente da plataforma) acima das organizações: Empresa → Organizações (filiais/agrupamentos) → Clientes → Máquinas. Cada usuário pertence a uma empresa e vê todas as organizações dela.
 - O dono da plataforma não pertence a nenhuma empresa: os painéis dele ficam vazios. Em **Administrador → Empresas** ele cria empresas (com o primeiro Administrador), define a data de acesso e inativa empresas.

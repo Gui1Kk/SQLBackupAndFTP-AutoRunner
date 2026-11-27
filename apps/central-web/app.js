@@ -320,7 +320,7 @@ function formatDate(value) {
 const ACCOUNT_TABS = [['perfil', 'Perfil'], ['foto', 'Foto'], ['seguranca', 'Segurança'], ['sessoes', 'Sessões']];
 const BRAZIL_UF = ['AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MT', 'MS', 'MG', 'PA', 'PB', 'PR', 'PE', 'PI', 'RJ', 'RN', 'RS', 'RO', 'RR', 'SC', 'SP', 'SE', 'TO'];
 const MAX_AVATAR_BYTES = 512 * 1024;
-const authOptions = { signUpEnabled: false, passwordMinLength: 12 };
+const authOptions = { signUpEnabled: false, passwordMinLength: 6 };
 
 function initials(value) {
   const parts = String(value || '').trim().split(/[\s@._-]+/).filter(Boolean);
@@ -857,7 +857,7 @@ function personFields(u, { prefix = '', withPassword = false } = {}) {
       <label><span data-doc-label>${business ? 'CNPJ' : 'CPF'}</span><input name="${prefix}document" value="${esc(business ? formatCnpj(u.cnpj) : formatCpf(u.cpf))}" maxlength="24"></label>
       <label>E-mail de login<input name="${prefix}email" type="email" value="${esc(u.email || '')}" maxlength="254" autocomplete="off" required${u.platformAdmin ? ' readonly' : ''}></label>
       <label>Telefone / WhatsApp<input name="${prefix}phone" type="tel" value="${esc(u.phone || '')}" maxlength="30" placeholder="(11) 91234-5678"></label>
-      ${withPassword ? `<label>Senha inicial<input name="${prefix}password" type="text" minlength="12" maxlength="128" autocomplete="off" spellcheck="false" required value="${esc(randomPassword())}"></label><p class="muted">Envie a senha à pessoa; ela pode trocá-la em Minha conta.</p>` : ''}`;
+      ${withPassword ? `<label>Senha inicial<input name="${prefix}password" type="text" minlength="6" maxlength="128" autocomplete="off" spellcheck="false" required value="${esc(randomPassword())}"></label><p class="muted">Envie a senha à pessoa; ela pode trocá-la em Minha conta.</p>` : ''}`;
 }
 
 function readPerson(fd, prefix = '') {
@@ -1022,7 +1022,7 @@ function openUserForm(user) {
 function openUserPassword(user) {
   if (!user) return;
   formModal(`Nova senha para ${user.name}`, `
-    <label>Nova senha<input name="password" type="text" minlength="12" maxlength="128" autocomplete="off" spellcheck="false" required value="${esc(randomPassword())}"></label>
+    <label>Nova senha<input name="password" type="text" minlength="6" maxlength="128" autocomplete="off" spellcheck="false" required value="${esc(randomPassword())}"></label>
     <p class="muted">As sessões abertas desse usuário serão encerradas. Envie a nova senha à pessoa.</p>`, async (fd) => {
     await json(`/api/v1/users/${encodeURIComponent(user.id)}/password`, { method: 'POST', body: JSON.stringify({ password: fd.get('password') }) });
     toast('Senha redefinida.');

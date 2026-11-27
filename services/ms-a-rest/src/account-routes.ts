@@ -94,7 +94,7 @@ export function assertPhone(value, label) {
 export function registerAccountRoutes(app) {
   app.get('/api/v1/auth/options', { config: { public: true } }, async () => ({
     signUpEnabled: config.allowPublicSignup,
-    passwordMinLength: 12,
+    passwordMinLength: 6,
     passwordMaxLength: 128,
     // Reset and verification need an e-mail transport, which the Control Plane does not have yet.
     passwordResetEnabled: false,
