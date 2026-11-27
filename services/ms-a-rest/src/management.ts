@@ -1,5 +1,5 @@
 import { defaultKeyHasher } from '@better-auth/api-key';
-import { requirePrincipal, resolveOrganizationScope } from '../../shared/src/authz.ts';
+import { requirePrincipal, resolveOrganizationScope, resolveOrganizationTarget } from '../../shared/src/authz.ts';
 import { tx } from '../../shared/src/db.ts';
 import { DomainError } from '../../shared/src/problem.ts';
 import { encryptSecret, randomToken } from '../../shared/src/crypto.ts';
@@ -44,9 +44,9 @@ async function changeEntity(client, request, principal, organizationId, type, ac
 }
 
 async function organizationEdit(req, remove) {
-  const principal = await requirePrincipal(req, 'clients:manage');
-  if (principal.role !== 'platform_owner' || principal.authMethod !== 'session')
-    throw new DomainError('FORBIDDEN_SCOPE', 'Somente administradores da plataforma gerenciam organizações.', 403);
+  const principal = await requirePrincipal(req, 'clients:manage', req.params.id);
+  if (principal.role !== 'support_admin' || principal.authMethod !== 'session')
+    throw new DomainError('FORBIDDEN_SCOPE', 'Somente o administrador da empresa gerencia organizações.', 403);
   return tx(async (client) => {
     const org = await find(client, 'select * from ar_organizations where id=$1 for update',
       [req.params.id], 'ORGANIZATION_NOT_FOUND', 'Organização não encontrada.');
@@ -80,7 +80,7 @@ async function clientEdit(req, remove) {
   return tx(async (client) => {
     const row = await find(
       client,
-      'select * from ar_clients where id=$1 and ($2::uuid is null or organization_id=$2) for update',
+      'select * from ar_clients where id=$1 and ($2::uuid[] is null or organization_id = any($2::uuid[])) for update',
       [req.params.id, orgScope],
       'CLIENT_NOT_FOUND',
       'Cliente não encontrado.'
@@ -108,7 +108,7 @@ async function machineEdit(req, remove) {
   return tx(async (client) => {
     const row = await find(
       client,
-      'select m.*, c.organization_id from ar_machines m join ar_clients c on c.id=m.client_id where m.id=$1 and ($2::uuid is null or c.organization_id=$2) for update of m',
+      'select m.*, c.organization_id from ar_machines m join ar_clients c on c.id=m.client_id where m.id=$1 and ($2::uuid[] is null or c.organization_id = any($2::uuid[])) for update of m',
       [req.params.id, orgScope],
       'MACHINE_NOT_FOUND',
       'Máquina não encontrada.'
@@ -146,7 +146,7 @@ async function webhookEdit(req, rotate, reply) {
   const updated = await tx(async (client) => {
     const row = await find(
       client,
-      'select id, organization_id from ar_webhook_endpoints where id=$1 and ($2::uuid is null or organization_id=$2) for update',
+      'select id, organization_id from ar_webhook_endpoints where id=$1 and ($2::uuid[] is null or organization_id = any($2::uuid[])) for update',
       [req.params.id, orgScope],
       'WEBHOOK_NOT_FOUND',
       'Webhook não encontrado.'
@@ -167,7 +167,7 @@ async function apiKeyEdit(req, reply, action) {
   const principal = await requirePrincipal(req, 'integrations:manage');
   if (principal.authMethod !== 'session')
     throw new DomainError('SESSION_REQUIRED', 'Gerenciamento de credenciais exige sessão de usuário.', 403);
-  const organizationId = await resolveOrganizationScope(principal, req.query.organizationId);
+  const organizationId = await resolveOrganizationTarget(principal, req.query.organizationId);
   const rotate = action === 'renew';
   const key = rotate ? 'ar_' + randomToken(48) : null;
   const hash = rotate ? await defaultKeyHasher(key) : null;

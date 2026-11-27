@@ -3,6 +3,7 @@ import {
   hasPermission,
   requirePrincipal,
   resolveOrganizationScope,
+  resolveOrganizationTarget,
 } from '../../shared/src/authz.ts';
 import { pool, one, many, tx } from '../../shared/src/db.ts';
 import { DomainError } from '../../shared/src/problem.ts';
@@ -163,11 +164,8 @@ export async function registerRoutes(app) {
 
   app.get('/api/v1/organizations', async (req) => {
     const p = await requirePrincipal(req, 'clients:read');
-    if (p.role !== 'platform_owner') {
-      const orgId = await resolveOrganizationScope(p, null);
-      return many(`select * from ar_organizations where id=$1`, [orgId]);
-    }
-    return many(`select * from ar_organizations order by name`);
+    const scope = await resolveOrganizationScope(p, null);
+    return many(`select * from ar_organizations where id = any($1::uuid[]) order by name`, [scope]);
   });
 
   app.post('/api/v1/organizations', {
@@ -185,11 +183,14 @@ export async function registerRoutes(app) {
     },
   }, async (req, reply) => {
     const p = await requirePrincipal(req, 'clients:manage');
-    if (p.role !== 'platform_owner' || p.authMethod !== 'session' || !p.userId) {
-      throw new DomainError('FORBIDDEN_SCOPE', 'Somente platform_owner autenticado por sessão cria organizações.', 403);
+    // Organizations group a company's clients (branches); only that company's Administrador creates them.
+    if (p.role !== 'support_admin' || p.authMethod !== 'session' || !p.userId || !p.tenantId) {
+      throw new DomainError('FORBIDDEN_SCOPE', 'Somente o administrador da empresa cria organizações.', 403);
     }
     const name = req.body.name.trim();
-    const slug = normalizeSlug(req.body.slug || name).replace(/-$/, '');
+    // Slugs are global; the company suffix keeps names like "Matriz" free for every company.
+    const baseSlug = normalizeSlug(req.body.slug || name).slice(0, 70).replace(/-+$/, '');
+    const slug = baseSlug ? `${baseSlug}-${String(p.tenantId).slice(0, 8)}` : '';
     if (name.length < 2 || !slug) {
       throw new DomainError('ORGANIZATION_INVALID_NAME', 'Informe um nome válido para a organização.', 400);
     }
@@ -224,6 +225,7 @@ export async function registerRoutes(app) {
         slug,
         metadata: req.body.metadata || {},
         authOrganizationId: authOrg.id,
+        tenantId: p.tenantId,
         principal: p,
         request: req,
       });
@@ -519,9 +521,8 @@ export async function registerRoutes(app) {
     },
   }, async (req, reply) => {
     const p = await requirePrincipal(req, 'agents:enroll');
-    const org = await resolveOrganizationScope(p, req.body.organizationId || null);
-    if (!org) throw new DomainError('ORGANIZATION_REQUIRED', 'organizationId obrigatório.', 400);
-    const client = await clientById(req.body.clientId, org);
+    const org = await resolveOrganizationTarget(p, req.body.organizationId || null);
+    const client = await clientById(req.body.clientId, [org]);
     if (!client) throw new DomainError('CLIENT_NOT_FOUND', 'Cliente não encontrado no escopo.', 404);
     if (client.organization_status !== 'active' || client.status !== 'active') {
       throw new DomainError('TENANT_INACTIVE', 'Organização ou cliente inativo.', 409);
@@ -550,7 +551,7 @@ export async function registerRoutes(app) {
       const agentRes = await c.query(
         `select a.id,a.status,c.organization_id
          from ar_agents a join ar_machines m on m.id=a.machine_id join ar_clients c on c.id=m.client_id
-         where a.id=$1 and ($2::uuid is null or c.organization_id=$2) for update of a`,
+         where a.id=$1 and ($2::uuid[] is null or c.organization_id = any($2::uuid[])) for update of a`,
         [req.params.agentId, orgScope]
       );
       const agent = agentRes.rows[0];
@@ -812,7 +813,7 @@ export async function registerRoutes(app) {
     const p = await requirePrincipal(req, 'executions:read');
     const orgScope = await resolveOrganizationScope(p, null);
     const row = await one(
-      `select * from ar_commands where id=$1 and ($2::uuid is null or organization_id=$2)`,
+      `select * from ar_commands where id=$1 and ($2::uuid[] is null or organization_id = any($2::uuid[]))`,
       [req.params.commandId, orgScope]
     );
     if (!row) throw new DomainError('COMMAND_NOT_FOUND', 'Comando não encontrado.', 404);
@@ -826,7 +827,7 @@ export async function registerRoutes(app) {
     const orgScope = await resolveOrganizationScope(p, null);
     const cmd = await one(
       `select id, organization_id, machine_id, type, status, result from ar_commands
-       where id=$1 and ($2::uuid is null or organization_id=$2)`,
+       where id=$1 and ($2::uuid[] is null or organization_id = any($2::uuid[]))`,
       [req.params.commandId, orgScope]
     );
     if (!cmd) throw new DomainError('COMMAND_NOT_FOUND', 'Comando não encontrado.', 404);
@@ -835,7 +836,7 @@ export async function registerRoutes(app) {
     }
     const diag = await one(
       `select summary, payload from ar_diagnostics
-       where command_id=$1 and ($2::uuid is null or organization_id=$2)
+       where command_id=$1 and ($2::uuid[] is null or organization_id = any($2::uuid[]))
        order by completed_at desc nulls last, created_at desc limit 1`,
       [cmd.id, orgScope]
     );
@@ -863,7 +864,7 @@ export async function registerRoutes(app) {
     const p = await requirePrincipal(req, 'executions:cancel');
     const orgScope = await resolveOrganizationScope(p, null);
     const row = await one(
-      `select * from ar_commands where id=$1 and ($2::uuid is null or organization_id=$2)`,
+      `select * from ar_commands where id=$1 and ($2::uuid[] is null or organization_id = any($2::uuid[]))`,
       [req.params.commandId, orgScope]
     );
     if (!row) throw new DomainError('COMMAND_NOT_FOUND', 'Comando não encontrado.', 404);
@@ -891,7 +892,7 @@ export async function registerRoutes(app) {
          from ar_executions e
          join ar_machines m on m.id=e.machine_id
          join ar_clients c on c.id=m.client_id
-        where e.id=$1 and ($2::uuid is null or c.organization_id=$2)`,
+        where e.id=$1 and ($2::uuid[] is null or c.organization_id = any($2::uuid[]))`,
       [req.params.executionId, orgScope]
     );
     if (!row) throw new DomainError('EXECUTION_NOT_FOUND', 'Execução não encontrada.', 404);
@@ -910,7 +911,7 @@ export async function registerRoutes(app) {
          from ar_executions e
          join ar_machines m on m.id=e.machine_id
          join ar_clients c on c.id=m.client_id
-        where e.id=$1 and ($2::uuid is null or c.organization_id=$2)`,
+        where e.id=$1 and ($2::uuid[] is null or c.organization_id = any($2::uuid[]))`,
       [req.params.executionId, orgScope]
     );
     if (!row) throw new DomainError('EXECUTION_NOT_FOUND', 'Execução não encontrada.', 404);
@@ -946,7 +947,7 @@ export async function registerRoutes(app) {
             and c.id = m.client_id
             and e.id = any($1::uuid[])
             and e.source = 'remote'
-            and ($2::uuid is null or c.organization_id = $2)
+            and ($2::uuid[] is null or c.organization_id = any($2::uuid[]))
           returning e.id, c.organization_id`,
         [executionIds, orgScope]
       );
@@ -988,7 +989,7 @@ export async function registerRoutes(app) {
     return {
       items: await many(
         `select id,organization_id,name,url,event_types,enabled,created_at,updated_at
-         from ar_webhook_endpoints where ($1::uuid is null or organization_id=$1) order by name`,
+         from ar_webhook_endpoints where ($1::uuid[] is null or organization_id = any($1::uuid[])) order by name`,
         [org]
       ),
     };
@@ -1045,7 +1046,7 @@ export async function registerRoutes(app) {
     const orgScope = await resolveOrganizationScope(p, null);
     await tx(async (c) => {
       const res = await c.query(
-        `delete from ar_webhook_endpoints where id=$1 and ($2::uuid is null or organization_id=$2) returning id,organization_id`,
+        `delete from ar_webhook_endpoints where id=$1 and ($2::uuid[] is null or organization_id = any($2::uuid[])) returning id,organization_id`,
         [req.params.id, orgScope]
       );
       const row = res.rows[0];
@@ -1070,8 +1071,7 @@ export async function registerRoutes(app) {
   }, async (req) => {
     const p = await requirePrincipal(req, 'integrations:manage');
     if (p.authMethod !== 'session') throw new DomainError('SESSION_REQUIRED', 'Gerenciamento de credenciais exige sessão de usuário.', 403);
-    const orgId = await resolveOrganizationScope(p, req.query?.organizationId || null);
-    if (!orgId) throw new DomainError('ORGANIZATION_REQUIRED', 'organizationId obrigatório para listar credenciais.', 400);
+    const orgId = await resolveOrganizationTarget(p, req.query?.organizationId || null);
     const org = await organizationById(orgId);
     if (!org) throw new DomainError('ORGANIZATION_NOT_FOUND', 'Organização não encontrada.', 404);
     if (!org.auth_organization_id) throw new DomainError('AUTH_ORGANIZATION_NOT_LINKED', 'Organização sem vínculo com o provedor de identidade.', 409);
@@ -1129,8 +1129,7 @@ export async function registerRoutes(app) {
     if (p.authMethod !== 'session' || !p.userId) {
       throw new DomainError('SESSION_REQUIRED', 'Criação de credenciais exige sessão de usuário.', 403);
     }
-    const orgId = await resolveOrganizationScope(p, req.body.organizationId);
-    if (!orgId) throw new DomainError('ORGANIZATION_REQUIRED', 'organizationId obrigatório.', 400);
+    const orgId = await resolveOrganizationTarget(p, req.body.organizationId);
     const org = await organizationById(orgId);
     if (!org) throw new DomainError('ORGANIZATION_NOT_FOUND', 'Organização não encontrada.', 404);
     if (org.status !== 'active') throw new DomainError('TENANT_INACTIVE', 'Organização inativa.', 409);
@@ -1207,8 +1206,7 @@ export async function registerRoutes(app) {
   }, async (req, reply) => {
     const p = await requirePrincipal(req, 'integrations:manage');
     if (p.authMethod !== 'session') throw new DomainError('SESSION_REQUIRED', 'Revogação de credenciais exige sessão de usuário.', 403);
-    const orgId = await resolveOrganizationScope(p, req.query.organizationId);
-    if (!orgId) throw new DomainError('ORGANIZATION_REQUIRED', 'organizationId obrigatório para revogar credenciais.', 400);
+    const orgId = await resolveOrganizationTarget(p, req.query.organizationId);
     const org = await organizationById(orgId);
     if (!org) throw new DomainError('ORGANIZATION_NOT_FOUND', 'Organização não encontrada.', 404);
     if (!org.auth_organization_id) throw new DomainError('AUTH_ORGANIZATION_NOT_LINKED', 'Organização sem vínculo com o provedor de identidade.', 409);
@@ -1235,12 +1233,11 @@ export async function registerRoutes(app) {
 
   app.post('/api/v1/realtime/token', async (req, reply) => {
     const p = await requirePrincipal(req, 'clients:read');
-    const orgId = await resolveOrganizationScope(p, null);
-    const scope = p.role === 'platform_owner' ? 'global' : 'organization';
+    const organizationIds = await resolveOrganizationScope(p, null);
     reply.header('Cache-Control', 'no-store');
     return {
       token: signCompactToken(
-        { kind: 'ui', actorId: p.actorId, organizationId: orgId, role: p.role, scope },
+        { kind: 'ui', actorId: p.actorId, tenantId: p.tenantId || null, organizationIds, role: p.role, scope: 'company' },
         config.realtimeSigningSecret,
         120
       ),

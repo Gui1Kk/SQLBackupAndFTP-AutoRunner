@@ -68,21 +68,19 @@ async function verifyActivePrincipal(claims: any): Promise<boolean> {
     const owner = await one(`select ${platformOwnerSql('$1')} as ok`, [String(claims.actorId)]);
     return Boolean(owner?.ok);
   }
-  const orgId = claims.organizationId && UUID_RE.test(String(claims.organizationId))
-    ? String(claims.organizationId)
-    : null;
+  const tenantId = claims.tenantId && UUID_RE.test(String(claims.tenantId)) ? String(claims.tenantId) : null;
   const row = await one(
     `select 1
-       from ar_user_roles
-      where user_id = $1
-        and active = true
-        and role = $2
-        and organization_id = $3::uuid
-        and not exists(
-          select 1 from ar_account_profiles p
-           where p.user_id = $1 and (p.access_status = 'inactive' or p.access_expires_at <= now()))
+       from ar_tenant_members m
+       join ar_tenants t on t.id = m.tenant_id
+      where m.user_id = $1
+        and m.role = $2
+        and m.tenant_id = $3::uuid
+        and t.status = 'active'
+        and (t.access_expires_at is null or t.access_expires_at > now())
+        and not exists(select 1 from ar_account_profiles p where p.user_id = $1 and p.access_status = 'inactive')
       limit 1`,
-    [String(claims.actorId), String(claims.role), orgId],
+    [String(claims.actorId), String(claims.role), tenantId],
   );
   return Boolean(row);
 }
@@ -90,7 +88,7 @@ async function verifyActivePrincipal(claims: any): Promise<boolean> {
 interface UiClient {
   ws: any;
   claims: any;
-  org: string | null;
+  orgs: Set<string>;
 }
 
 const uiClients = new Set<UiClient>();
@@ -118,11 +116,11 @@ function matchesRevocationEvent(client: UiClient, event: any): boolean {
   }
   if (type === 'organization.deleted') {
     const orgId = event.aggregate_id || event.organization_id;
-    return Boolean(orgId && client.org === orgId);
+    return Boolean(orgId && client.orgs.has(orgId));
   }
   if (type === 'organization.updated' && (payload.status === 'suspended' || payload.status === 'archived')) {
     const orgId = event.aggregate_id || event.organization_id;
-    return Boolean(orgId && client.org === orgId);
+    return Boolean(orgId && client.orgs.has(orgId));
   }
   return false;
 }
@@ -194,7 +192,7 @@ class UiEventHub {
         } catch {}
         continue;
       }
-      if (client.org !== null && client.org !== event.organization_id) continue;
+      if (!client.orgs.has(event.organization_id)) continue;
       const buffered = Number(client.ws.bufferedAmount || 0);
       if (buffered > CLOSE_UI_BUFFERED_BYTES) {
         uiClients.delete(client);
@@ -259,12 +257,8 @@ export async function acceptUiSocket(
     return;
   }
 
-  if (!claims.organizationId && claims.role !== 'platform_owner') {
-    ws.close(4403, 'forbidden');
-    return;
-  }
-
-  if (claims.organizationId && !UUID_RE.test(String(claims.organizationId))) {
+  const claimedOrgs = Array.isArray(claims.organizationIds) ? claims.organizationIds.map(String) : [];
+  if (claimedOrgs.some((id) => !UUID_RE.test(id)) || (!claims.tenantId && claims.role !== 'platform_owner')) {
     ws.close(4403, 'forbidden');
     return;
   }
@@ -275,8 +269,8 @@ export async function acceptUiSocket(
     return;
   }
 
-  const org = claims.organizationId ? String(claims.organizationId) : null;
-  const client: UiClient = { ws, claims, org };
+  // shortcut: the organization list is fixed when the socket opens; new organizations stream after a reconnect.
+  const client: UiClient = { ws, claims, orgs: new Set(claimedOrgs) };
 
   ws.on('message', () => {
     try {
@@ -302,7 +296,7 @@ export async function acceptUiSocket(
       type: 'welcome',
       payload: {
         actorId: claims.actorId,
-        organizationId: org,
+        organizationIds: claimedOrgs,
         serverTime: new Date().toISOString(),
       },
     }),

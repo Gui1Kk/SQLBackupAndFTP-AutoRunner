@@ -98,6 +98,11 @@
   - **Automação remota + download ZIP de diagnóstico + gerenciador de logs locais (`services/shared`, `services/ms-a-rest`, `services/ms-b-query-events`, `services/ms-c-realtime`, `agent/remote-control`, `apps/central-web`, `contracts/`):** 7 novos comandos (`configureAutomation`, `repairAutomation`, `removeAutomation`, `validateAutomation`, `listLocalLogs`, `readLocalLogs`, `deleteLocalLogs`), payload ZIP binário em `ar_diagnostics` + endpoint `/api/v1/commands/:commandId/diagnostic-download`, estado de automação em `Machine.metadata`, e interface completa na Central Web (`?v=central-web-15`).
 - **Evidências:** probe ao vivo OneDrive (`SIZE=9123`), AST+BOM em todos os scripts alterados, `V301-Regression-QA.py` (`73/73`), `npm run typecheck` (`0` erros), `npm test` (`ControlPlane-Syntax-QA.py` + `ControlPlane-Contract-QA.py` + `20/20` unitários).
 
+## 2026-11-27 — Empresas, usuários por empresa e administrador único
+
+- **Entregas:** PR #67 (dono fixado pelo hash do e-mail; migration 006) e PR desta tarefa: migration `007_companies`, escopo por empresa em REST/GraphQL/tempo real/chaves de API, `/api/v1/admin/companies*`, `/api/v1/users*`, views **Empresas** e **Usuários**, perfil sem organização, `?v=central-web-16`.
+- **Verificação:** PostgreSQL 17 local com seed no formato antigo + migration 007: 13/13 checks (backfill da Alpha, dono vazio, isolamento entre empresas, bloqueio por empresa e chave de API, papéis); navegador com Alpha (Administrador) e dono; `npm test` 21/21, `tsc` 0, V300/V301/Contract verdes.
+
 ## 2026-11-26 — Administração da plataforma (ajuste do #51)
 
 - **Entregas:** migration `005_platform_admin`; `services/shared/src/account-access.ts`; hook de login em `auth.ts`; revalidação em `authz.ts`, `account-routes.ts` e `ui-gateway.ts`; `services/ms-a-rest/src/admin-routes.ts`; contato por WhatsApp no login; view **Administrador**; OpenAPI; `?v=central-web-11`.

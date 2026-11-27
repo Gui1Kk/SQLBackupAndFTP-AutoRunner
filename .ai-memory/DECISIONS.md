@@ -1,5 +1,13 @@
 # Decisões
 
+## 2026-11-27 — Empresa (tenant) acima das organizações
+
+- **Modelo:** `ar_tenants` (empresa, com `status` e `access_expires_at`), `ar_organizations.tenant_id` e `ar_tenant_members` (um usuário, uma empresa, um papel). As organizações viram filiais/agrupamentos de clientes dentro da empresa.
+- **Escopo:** `resolveOrganizationScope` devolve sempre a lista de organizações da empresa (nunca `null`); o SQL usa `($n::uuid[] is null or organization_id = any($n::uuid[]))`, onde `null` fica só para chamadas internas. O dono recebe lista vazia: não vê dados de clientes.
+- **Acesso:** data e inativação por empresa (também valem para chaves de API); inativação individual por usuário. `ar_account_profiles.access_expires_at` (migration 005) ficou sem uso.
+- **Quem faz o quê:** dono = empresas + usuários de qualquer empresa; Administrador (`support_admin`) = organizações e usuários da própria empresa. `ar_user_roles` fica só como legado da migração.
+- **Slugs de organização** levam sufixo da empresa para "Matriz" poder existir em várias empresas sem revelar nomes de outra empresa.
+
 ## 2026-11-27 — Administrador único fixado no código
 
 - **Problema:** a conta criada pelo bootstrap (usada pela Alpha) tinha `platform_owner` em `ar_user_roles` e via o painel Administrador e todas as organizações.

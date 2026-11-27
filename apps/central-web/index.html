@@ -7,7 +7,7 @@
   <title>Central AutoRunner</title>
   <link rel="icon" href="/assets/AutoRunner.png">
   <script src="/docs-theme.js?v=central-web-2"></script>
-  <link rel="stylesheet" href="/app.css?v=central-web-15">
+  <link rel="stylesheet" href="/app.css?v=central-web-16">
 </head>
 <body>
   <a class="skip-link" href="#main">Pular para o conteúdo</a>
@@ -93,6 +93,7 @@
         <button type="button" data-view="commands" class="nav">Execuções</button>
         <button type="button" data-view="enrollment" class="nav">Matrículas</button>
         <button type="button" data-view="webhooks" class="nav">Integrações</button>
+        <button type="button" data-view="users" class="nav hidden">Usuários</button>
       </nav>
       <div class="sidebar-foot">
         <div class="connection" role="status"><span id="connectionDot" class="dot"></span><span id="connectionText">Conectando</span></div>
@@ -201,21 +202,31 @@
           </div>
         </div>
       </section>
-      <section id="adminView" class="view hidden" aria-label="Administrador">
+      <section id="adminView" class="view hidden" aria-label="Empresas">
         <div class="panel"><div class="panel-title">
-          <h2>Usuários e acessos</h2>
-          <button type="button" id="newAdminUser" class="primary small">Novo usuário</button>
+          <h2>Empresas</h2>
+          <button type="button" id="newCompany" class="primary small">Nova empresa</button>
         </div><div class="list-tools">
-          <label class="search-label">Buscar usuário<input id="adminUserFilter" type="search" placeholder="Nome, e-mail, documento ou organização"></label>
-          <label>Situação<select id="adminUserState">
+          <label class="search-label">Buscar empresa<input id="companyFilter" type="search" placeholder="Nome da empresa"></label>
+          <label>Situação<select id="companyState">
             <option value="">Todas</option>
-            <option value="active">Ativos</option>
+            <option value="active">Ativas</option>
             <option value="soon">Expiram em 7 dias</option>
-            <option value="expired">Expirados</option>
-            <option value="inactive">Inativos</option>
+            <option value="expired">Expiradas</option>
+            <option value="inactive">Inativas</option>
           </select></label>
-          <p id="adminUserCount" class="muted" aria-live="polite"></p>
-        </div><div id="adminUsersTable"></div></div>
+          <p id="companyCount" class="muted" aria-live="polite"></p>
+        </div><div id="companiesTable"></div></div>
+      </section>
+      <section id="usersView" class="view hidden" aria-label="Usuários">
+        <div class="panel"><div class="panel-title">
+          <h2>Usuários</h2>
+          <button type="button" id="newUser" class="primary small">Novo usuário</button>
+        </div><div class="list-tools">
+          <label class="search-label">Buscar usuário<input id="userFilter" type="search" placeholder="Nome, e-mail ou documento"></label>
+          <label class="hidden">Empresa<select id="userCompanyFilter"><option value="">Todas as empresas</option></select></label>
+          <p id="userCount" class="muted" aria-live="polite"></p>
+        </div><div id="usersTable"></div></div>
       </section>
     </main>
   </div>
@@ -223,6 +234,6 @@
     <div id="modalCard" class="modal-card"><button type="button" id="modalClose" class="modal-x" aria-label="Fechar">×</button><div id="modalBody"></div></div>
   </div>
   <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
-  <script type="module" src="/app.js?v=central-web-15"></script>
+  <script type="module" src="/app.js?v=central-web-16"></script>
 </body>
 </html>

@@ -8,9 +8,9 @@ import { isValidCnpj, isValidCpf, normalizeCnpj, normalizeCpf } from '../../shar
 import { assertPhone, cleanText } from './account-routes.ts';
 import { isPlatformOwnerEmail, platformOwnerSql } from '../../shared/src/platform-owner.ts';
 
-// Platform administration: the platform owner creates customer accounts (public sign-up stays off),
-// links them to an organization and decides until when they can sign in.
-const ORG_ROLES = ['support_admin', 'support_operator', 'viewer', 'auditor'];
+// Companies (the platform's customers) are managed by the platform owner only. Users are managed by
+// the owner for any company, and by a company's Administrador (support_admin) for that company only.
+const ROLES = ['support_admin', 'support_operator', 'viewer', 'auditor'];
 const nullableText = (maxLength) => ({ anyOf: [{ type: 'string', maxLength }, { type: 'null' }] });
 const userParams = {
   type: 'object',
@@ -18,7 +18,13 @@ const userParams = {
   required: ['userId'],
   properties: { userId: { type: 'string', minLength: 1, maxLength: 200 } },
 };
-const editableFields = {
+const companyParams = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['companyId'],
+  properties: { companyId: { type: 'string', format: 'uuid' } },
+};
+const profileFields = {
   name: { type: 'string', minLength: 2, maxLength: 120 },
   email: { type: 'string', format: 'email', maxLength: 254 },
   accountType: { type: 'string', enum: ['personal', 'business'] },
@@ -27,30 +33,39 @@ const editableFields = {
   cpf: nullableText(20),
   cnpj: nullableText(24),
   phone: nullableText(30),
+};
+const userFields = {
+  ...profileFields,
+  role: { type: 'string', enum: ROLES },
   accessStatus: { type: 'string', enum: ['active', 'inactive'] },
+  companyId: { anyOf: [{ type: 'string', format: 'uuid' }, { type: 'null' }] },
+};
+const companyFields = {
+  name: { type: 'string', minLength: 2, maxLength: 200 },
+  status: { type: 'string', enum: ['active', 'inactive'] },
   accessExpiresAt: { anyOf: [{ type: 'string', format: 'date-time' }, { type: 'null' }] },
-  organizationId: { anyOf: [{ type: 'string', format: 'uuid' }, { type: 'null' }] },
-  role: { type: 'string', enum: ORG_ROLES },
 };
 const password = { type: 'string', minLength: 12, maxLength: 128 };
 const limited = { rateLimit: { max: 30, timeWindow: '1 minute' } };
 
 const USER_SQL = `select u.id, u.name, u.email, u."createdAt" as created_at,
     coalesce(p.account_type, 'personal') as account_type, p.full_name, p.legal_name, p.cpf, p.cnpj,
-    coalesce(p.phone, p.contact_phone) as phone, coalesce(p.access_status, 'active') as access_status, p.access_expires_at,
+    coalesce(p.phone, p.contact_phone) as phone, coalesce(p.access_status, 'active') as access_status,
     ${platformOwnerSql('u.id')} as platform_admin,
     (select max(s."updatedAt") from "session" s where s."userId"=u.id) as last_active_at,
-    m.organization_id, m.organization_name, m.role
+    m.tenant_id, m.role, t.name as tenant_name
   from "user" u
   left join ar_account_profiles p on p.user_id=u.id
-  left join lateral (
-    select r.organization_id, o.name as organization_name, r.role from ar_user_roles r
-      join ar_organizations o on o.id=r.organization_id
-     where r.user_id=u.id and r.active=true order by r.created_at limit 1
-  ) m on true`;
+  left join ar_tenant_members m on m.user_id=u.id
+  left join ar_tenants t on t.id=m.tenant_id`;
+
+const COMPANY_SQL = `select t.id, t.name, t.status, t.access_expires_at, t.created_at,
+    (select count(*) from ar_tenant_members m where m.tenant_id=t.id)::int as users,
+    (select count(*) from ar_organizations o where o.tenant_id=t.id)::int as organizations,
+    (select max(s."updatedAt") from "session" s join ar_tenant_members m on m.user_id=s."userId" where m.tenant_id=t.id) as last_active_at
+  from ar_tenants t`;
 
 function userView(row) {
-  const expired = row.access_expires_at && new Date(row.access_expires_at).getTime() <= Date.now();
   return {
     id: row.id,
     name: row.name,
@@ -64,31 +79,69 @@ function userView(row) {
     cpf: row.cpf || null,
     cnpj: row.cnpj || null,
     phone: row.phone || null,
-    access: {
-      status: row.access_status,
-      expiresAt: row.access_expires_at || null,
-      state: row.platform_admin ? 'active' : row.access_status === 'inactive' ? 'inactive' : expired ? 'expired' : 'active',
-    },
-    organization: row.organization_id ? { id: row.organization_id, name: row.organization_name, role: row.role } : null,
+    accessStatus: row.access_status,
+    company: row.tenant_id ? { id: row.tenant_id, name: row.tenant_name } : null,
+    role: row.role || null,
   };
 }
 
-async function requirePlatformAdmin(req) {
-  const principal = await requirePrincipal(req, 'clients:manage');
-  if (principal.role !== 'platform_owner' || principal.authMethod !== 'session') {
+function companyView(row) {
+  const expired = row.access_expires_at && new Date(row.access_expires_at).getTime() <= Date.now();
+  return {
+    id: row.id,
+    name: row.name,
+    status: row.status,
+    accessExpiresAt: row.access_expires_at || null,
+    state: row.status === 'inactive' ? 'inactive' : expired ? 'expired' : 'active',
+    users: row.users,
+    organizations: row.organizations,
+    createdAt: row.created_at,
+    lastActiveAt: row.last_active_at || null,
+  };
+}
+
+async function requireSession(req, permission) {
+  const principal = await requirePrincipal(req, permission);
+  if (principal.authMethod !== 'session' || !principal.userId) {
+    throw new DomainError('SESSION_REQUIRED', 'Esta ação exige login de usuário.', 403);
+  }
+  return principal;
+}
+
+async function requireOwner(req) {
+  const principal = await requireSession(req, 'clients:manage');
+  if (principal.role !== 'platform_owner') {
     throw new DomainError('FORBIDDEN_SCOPE', 'Somente o administrador da plataforma acessa esta área.', 403);
   }
   return principal;
 }
 
-async function loadUser(userId) {
+async function requireUserManager(req) {
+  const principal = await requireSession(req, 'users:manage');
+  const owner = principal.role === 'platform_owner';
+  if (!owner && (principal.role !== 'support_admin' || !principal.tenantId)) {
+    throw new DomainError('FORBIDDEN_SCOPE', 'Somente administradores gerenciam usuários.', 403);
+  }
+  return { principal, owner };
+}
+
+// A company Administrador only ever sees users of the same company; the owner sees everyone.
+async function loadUser(userId, manager) {
   const row = await one(`${USER_SQL} where u.id=$1`, [userId]);
-  if (!row) throw new DomainError('USER_NOT_FOUND', 'Usuário não encontrado.', 404);
+  if (!row || (!manager.owner && (row.platform_admin || row.tenant_id !== manager.principal.tenantId))) {
+    throw new DomainError('USER_NOT_FOUND', 'Usuário não encontrado.', 404);
+  }
   return row;
 }
 
-// Merges the request into the current values and validates the result before anything is written.
-async function resolveChanges(body, current = null) {
+async function loadCompany(companyId) {
+  const row = await one(`${COMPANY_SQL} where t.id=$1`, [companyId]);
+  if (!row) throw new DomainError('COMPANY_NOT_FOUND', 'Empresa não encontrada.', 404);
+  return row;
+}
+
+// Merges the request into the current profile and validates it before anything is written.
+function resolveProfile(body, current = null) {
   const next = {
     accountType: body.accountType ?? current?.account_type ?? 'personal',
     fullName: body.fullName !== undefined ? cleanText(body.fullName) : current?.full_name ?? null,
@@ -97,9 +150,6 @@ async function resolveChanges(body, current = null) {
     cnpj: body.cnpj !== undefined ? cleanText(body.cnpj) : current?.cnpj ?? null,
     phone: body.phone !== undefined ? assertPhone(cleanText(body.phone), 'Telefone') : current?.phone ?? null,
     accessStatus: body.accessStatus ?? current?.access_status ?? 'active',
-    accessExpiresAt: body.accessExpiresAt !== undefined ? body.accessExpiresAt : current?.access_expires_at ?? null,
-    organizationId: body.organizationId !== undefined ? body.organizationId : current?.organization_id ?? null,
-    role: body.role ?? current?.role ?? 'support_admin',
   };
   if (next.cpf !== null) {
     if (!isValidCpf(next.cpf)) throw new DomainError('INVALID_CPF', 'CPF inválido.', 400);
@@ -109,121 +159,221 @@ async function resolveChanges(body, current = null) {
     if (!isValidCnpj(next.cnpj)) throw new DomainError('INVALID_CNPJ', 'CNPJ inválido.', 400);
     next.cnpj = normalizeCnpj(next.cnpj);
   }
-  if (current?.platform_admin && (next.accessStatus !== 'active' || next.accessExpiresAt !== null)) {
-    throw new DomainError('PLATFORM_ADMIN_LOCKED', 'O administrador da plataforma não pode ser inativado nem ter data de expiração.', 409);
-  }
-  if (body.role !== undefined && !next.organizationId) {
-    throw new DomainError('ORGANIZATION_REQUIRED', 'Escolha a organização antes de definir o papel.', 400);
-  }
-  if (next.organizationId && next.organizationId !== current?.organization_id
-    && !await one('select 1 from ar_organizations where id=$1', [next.organizationId])) {
-    throw new DomainError('ORGANIZATION_NOT_FOUND', 'Organização não encontrada.', 404);
-  }
   return next;
 }
 
-async function saveChanges(client, userId, next, membershipChanged) {
-  const business = next.accountType === 'business';
-  await client.query(
-    `insert into ar_account_profiles(user_id, account_type, full_name, legal_name, cpf, cnpj, phone, contact_phone,
-       organization_id, access_status, access_expires_at, updated_at)
-     values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,now())
-     on conflict (user_id) do update set account_type=excluded.account_type, full_name=excluded.full_name,
-       legal_name=excluded.legal_name, cpf=excluded.cpf, cnpj=excluded.cnpj, phone=excluded.phone,
-       contact_phone=excluded.contact_phone, organization_id=excluded.organization_id,
-       access_status=excluded.access_status, access_expires_at=excluded.access_expires_at, updated_at=now()`,
-    [userId, next.accountType, next.fullName, next.legalName, next.cpf, next.cnpj,
-      business ? null : next.phone, business ? next.phone : null, next.organizationId, next.accessStatus, next.accessExpiresAt],
-  );
-  if (!membershipChanged) return;
-  // One organization per customer account, matching how getPrincipal resolves the active role.
-  await client.query(
-    `update ar_user_roles set active=false
-      where user_id=$1 and organization_id is not null and not (organization_id is not distinct from $2::uuid and role=$3)`,
-    [userId, next.organizationId, next.role],
-  );
-  if (next.organizationId) {
-    await client.query(
-      `insert into ar_user_roles(user_id, organization_id, role, active) values($1,$2,$3,true)
-       on conflict (user_id, organization_id, role) do update set active=true`,
-      [userId, next.organizationId, next.role],
-    );
-  }
+function cleanName(value) {
+  const name = cleanText(value);
+  if (!name || name.length < 2) throw new DomainError('INVALID_NAME', 'Informe um nome válido.', 400);
+  return name;
 }
 
-function blocked(next) {
-  return next.accessStatus === 'inactive' || (next.accessExpiresAt && new Date(next.accessExpiresAt).getTime() <= Date.now());
+function cleanEmail(value) {
+  const email = String(value).trim().toLowerCase();
+  if (isPlatformOwnerEmail(email)) throw new DomainError('PLATFORM_ADMIN_LOCKED', 'Este e-mail é reservado ao administrador da plataforma.', 409);
+  return email;
+}
+
+async function saveProfile(client, userId, next) {
+  const business = next.accountType === 'business';
+  await client.query(
+    `insert into ar_account_profiles(user_id, account_type, full_name, legal_name, cpf, cnpj, phone, contact_phone, access_status, updated_at)
+     values($1,$2,$3,$4,$5,$6,$7,$8,$9,now())
+     on conflict (user_id) do update set account_type=excluded.account_type, full_name=excluded.full_name,
+       legal_name=excluded.legal_name, cpf=excluded.cpf, cnpj=excluded.cnpj, phone=excluded.phone,
+       contact_phone=excluded.contact_phone, access_status=excluded.access_status, updated_at=now()`,
+    [userId, next.accountType, next.fullName, next.legalName, next.cpf, next.cnpj,
+      business ? null : next.phone, business ? next.phone : null, next.accessStatus],
+  );
+}
+
+async function saveMembership(client, userId, tenantId, role) {
+  await client.query(
+    `insert into ar_tenant_members(user_id, tenant_id, role) values($1,$2,$3)
+     on conflict (user_id) do update set tenant_id=excluded.tenant_id, role=excluded.role, updated_at=now()`,
+    [userId, tenantId, role],
+  );
+}
+
+// Creates the Better Auth user with a credential password, outside public sign-up (which stays off).
+async function createAuthUser(name, email, plainPassword) {
+  const ctx = await auth.$context;
+  if (await ctx.internalAdapter.findUserByEmail(email)) throw new DomainError('USER_ALREADY_EXISTS', 'Já existe uma conta com este e-mail.', 409);
+  const hash = await ctx.password.hash(plainPassword);
+  const user = await ctx.internalAdapter.createUser({ email, name, emailVerified: false }, { method: 'admin' });
+  if (!user?.id) throw new DomainError('USER_CREATE_FAILED', 'Não foi possível criar o usuário.', 500);
+  await ctx.internalAdapter.linkAccount({ providerId: 'credential', accountId: user.id, password: hash, userId: user.id });
+  return user;
+}
+
+async function resolveCompanyFor(manager, requested, current = null) {
+  if (!manager.owner) return manager.principal.tenantId;
+  const companyId = requested !== undefined ? requested : current;
+  if (!companyId) throw new DomainError('COMPANY_REQUIRED', 'Escolha a empresa do usuário.', 400);
+  await loadCompany(companyId);
+  return companyId;
+}
+
+function blockedCompany(row) {
+  return row.status === 'inactive' || (row.access_expires_at && new Date(row.access_expires_at).getTime() <= Date.now());
 }
 
 export function registerAdminRoutes(app) {
-  // shortcut: the list is capped at 500 accounts and filtered in the browser; paginate when it grows past that.
-  app.get('/api/v1/admin/users', async (req) => {
-    await requirePlatformAdmin(req);
-    const rows = await many(`${USER_SQL} order by u."createdAt" desc limit 500`);
-    return { items: rows.map(userView) };
+  // ---- Companies (owner only) ----
+  app.get('/api/v1/admin/companies', async (req) => {
+    await requireOwner(req);
+    return { items: (await many(`${COMPANY_SQL} order by t.name`)).map(companyView) };
   });
 
-  app.post('/api/v1/admin/users', {
+  app.post('/api/v1/admin/companies', {
     config: limited,
     schema: {
       body: {
         type: 'object',
         additionalProperties: false,
-        required: ['name', 'email', 'password'],
-        properties: { ...editableFields, password },
+        required: ['name', 'admin'],
+        properties: {
+          ...companyFields,
+          admin: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['name', 'email', 'password'],
+            properties: { ...profileFields, password },
+          },
+        },
       },
     },
   }, async (req, reply) => {
-    const principal = await requirePlatformAdmin(req);
+    const principal = await requireOwner(req);
     const body = req.body as Record<string, any>;
-    const name = cleanText(body.name);
-    if (!name || name.length < 2) throw new DomainError('INVALID_NAME', 'Informe um nome válido.', 400);
-    const email = String(body.email).trim().toLowerCase();
-    if (isPlatformOwnerEmail(email)) throw new DomainError('PLATFORM_ADMIN_LOCKED', 'Este e-mail é reservado ao administrador da plataforma.', 409);
-    const ctx = await auth.$context;
-    if (await ctx.internalAdapter.findUserByEmail(email)) throw new DomainError('USER_ALREADY_EXISTS', 'Já existe uma conta com este e-mail.', 409);
-    const next = await resolveChanges(body);
-    const hash = await ctx.password.hash(body.password);
-    const user = await ctx.internalAdapter.createUser({ email, name, emailVerified: false }, { method: 'admin' });
-    if (!user?.id) throw new DomainError('USER_CREATE_FAILED', 'Não foi possível criar o usuário.', 500);
-    await ctx.internalAdapter.linkAccount({ providerId: 'credential', accountId: user.id, password: hash, userId: user.id });
-    await tx(async (client) => {
-      await saveChanges(client, user.id, next, Boolean(next.organizationId));
+    const companyName = cleanName(body.name);
+    const admin = body.admin;
+    const adminName = cleanName(admin.name);
+    const email = cleanEmail(admin.email);
+    const profile = resolveProfile(admin);
+    const user = await createAuthUser(adminName, email, admin.password);
+    const companyId = await tx(async (client) => {
+      const { rows: [company] } = await client.query(
+        `insert into ar_tenants(name, status, access_expires_at) values($1,$2,$3) returning id`,
+        [companyName, body.status || 'active', body.accessExpiresAt ?? null],
+      );
+      await saveProfile(client, user.id, profile);
+      await saveMembership(client, user.id, company.id, 'support_admin');
       await writeAudit(client, {
-        principal, request: req, organizationId: next.organizationId, action: 'admin.user.create', resourceType: 'user',
-        resourceId: user.id, summary: { fields: Object.keys(body).filter((key) => key !== 'password') },
+        principal, request: req, action: 'admin.company.create', resourceType: 'company', resourceId: company.id,
+        summary: { adminUserId: user.id },
       });
+      return company.id;
     });
-    return reply.code(201).send(userView(await loadUser(user.id)));
+    return reply.code(201).send(companyView(await loadCompany(companyId)));
   });
 
-  app.patch('/api/v1/admin/users/:userId', {
+  app.patch('/api/v1/admin/companies/:companyId', {
     config: limited,
-    schema: {
-      params: userParams,
-      body: { type: 'object', additionalProperties: false, minProperties: 1, properties: editableFields },
-    },
+    schema: { params: companyParams, body: { type: 'object', additionalProperties: false, minProperties: 1, properties: companyFields } },
   }, async (req) => {
-    const principal = await requirePlatformAdmin(req);
-    const { userId } = req.params as { userId: string };
+    const principal = await requireOwner(req);
+    const { companyId } = req.params as { companyId: string };
     const body = req.body as Record<string, any>;
     // Fastify strips unknown properties (removeAdditional), so a body with only unknown keys arrives empty.
     if (!body || !Object.keys(body).length) throw new DomainError('VALIDATION_ERROR', 'Nenhum campo para atualizar.', 400);
-    const current = await loadUser(userId);
-    const next = await resolveChanges(body, current);
-    const name = body.name === undefined ? undefined : cleanText(body.name);
-    if (body.name !== undefined && (!name || name.length < 2)) throw new DomainError('INVALID_NAME', 'Informe um nome válido.', 400);
-    const email = body.email === undefined ? undefined : String(body.email).trim().toLowerCase();
-    // The owner's e-mail is the admin pin: it cannot move to another account or be changed here.
-    if (email && email !== current.email && (current.platform_admin || isPlatformOwnerEmail(email))) {
-      throw new DomainError('PLATFORM_ADMIN_LOCKED', 'O e-mail do administrador da plataforma não pode ser alterado nem reutilizado.', 409);
-    }
-    if (email && email !== current.email && await one('select 1 from "user" where lower(email)=$1 and id<>$2', [email, userId])) {
-      throw new DomainError('USER_ALREADY_EXISTS', 'Já existe uma conta com este e-mail.', 409);
-    }
-    const membershipChanged = body.organizationId !== undefined || body.role !== undefined;
+    const current = await loadCompany(companyId);
+    const next = {
+      name: body.name !== undefined ? cleanName(body.name) : current.name,
+      status: body.status ?? current.status,
+      access_expires_at: body.accessExpiresAt !== undefined ? body.accessExpiresAt : current.access_expires_at,
+    };
     await tx(async (client) => {
-      await saveChanges(client, userId, next, membershipChanged);
+      await client.query(
+        'update ar_tenants set name=$2, status=$3, access_expires_at=$4, updated_at=now() where id=$1',
+        [companyId, next.name, next.status, next.access_expires_at],
+      );
+      let revoked = 0;
+      if (blockedCompany(next)) {
+        const result = await client.query(
+          'delete from "session" where "userId" in (select user_id from ar_tenant_members where tenant_id=$1)',
+          [companyId],
+        );
+        revoked = result.rowCount || 0;
+      }
+      await writeAudit(client, {
+        principal, request: req, action: 'admin.company.update', resourceType: 'company', resourceId: companyId,
+        summary: { fields: Object.keys(body), sessionsRevoked: revoked },
+      });
+    });
+    return companyView(await loadCompany(companyId));
+  });
+
+  // ---- Users (owner: any company; company Administrador: own company) ----
+  // shortcut: lists are capped at 500 users and filtered in the browser; paginate when that grows.
+  app.get('/api/v1/users', async (req) => {
+    const manager = await requireUserManager(req);
+    const rows = manager.owner
+      ? await many(`${USER_SQL} order by t.name nulls first, u.name limit 500`)
+      : await many(`${USER_SQL} where m.tenant_id=$1 order by u.name limit 500`, [manager.principal.tenantId]);
+    return { items: rows.map(userView) };
+  });
+
+  app.post('/api/v1/users', {
+    config: limited,
+    schema: {
+      body: { type: 'object', additionalProperties: false, required: ['name', 'email', 'password', 'role'], properties: { ...userFields, password } },
+    },
+  }, async (req, reply) => {
+    const manager = await requireUserManager(req);
+    const body = req.body as Record<string, any>;
+    const name = cleanName(body.name);
+    const email = cleanEmail(body.email);
+    const companyId = await resolveCompanyFor(manager, body.companyId);
+    const profile = resolveProfile(body);
+    const user = await createAuthUser(name, email, body.password);
+    await tx(async (client) => {
+      await saveProfile(client, user.id, profile);
+      await saveMembership(client, user.id, companyId, body.role);
+      await writeAudit(client, {
+        principal: manager.principal, request: req, action: 'user.create', resourceType: 'user', resourceId: user.id,
+        summary: { companyId, role: body.role, fields: Object.keys(body).filter((key) => key !== 'password') },
+      });
+    });
+    return reply.code(201).send(userView(await loadUser(user.id, manager)));
+  });
+
+  app.patch('/api/v1/users/:userId', {
+    config: limited,
+    schema: { params: userParams, body: { type: 'object', additionalProperties: false, minProperties: 1, properties: userFields } },
+  }, async (req) => {
+    const manager = await requireUserManager(req);
+    const { userId } = req.params as { userId: string };
+    const body = req.body as Record<string, any>;
+    if (!body || !Object.keys(body).length) throw new DomainError('VALIDATION_ERROR', 'Nenhum campo para atualizar.', 400);
+    const current = await loadUser(userId, manager);
+    const self = userId === manager.principal.userId;
+    const membershipChange = body.role !== undefined || body.companyId !== undefined;
+    if (current.platform_admin && (membershipChange || (body.accessStatus && body.accessStatus !== 'active'))) {
+      throw new DomainError('PLATFORM_ADMIN_LOCKED', 'O administrador da plataforma não pertence a empresas e não pode ser inativado.', 409);
+    }
+    // An Administrador cannot lock themselves out by changing their own role or deactivating themselves.
+    if (self && ((body.role !== undefined && body.role !== current.role) || body.accessStatus === 'inactive')) {
+      throw new DomainError('SELF_LOCKOUT', 'Você não pode alterar o próprio papel nem se inativar.', 409);
+    }
+    const name = body.name !== undefined ? cleanName(body.name) : undefined;
+    const email = body.email === undefined ? undefined : String(body.email).trim().toLowerCase();
+    if (email && email !== current.email) {
+      // The owner's e-mail is the admin pin: it cannot move to another account or be changed here.
+      if (current.platform_admin || isPlatformOwnerEmail(email)) {
+        throw new DomainError('PLATFORM_ADMIN_LOCKED', 'O e-mail do administrador da plataforma não pode ser alterado nem reutilizado.', 409);
+      }
+      if (await one('select 1 from "user" where lower(email)=$1 and id<>$2', [email, userId])) {
+        throw new DomainError('USER_ALREADY_EXISTS', 'Já existe uma conta com este e-mail.', 409);
+      }
+    }
+    const profile = resolveProfile(body, current);
+    const companyId = membershipChange ? await resolveCompanyFor(manager, body.companyId, current.tenant_id) : null;
+    const role = body.role ?? current.role;
+    if (membershipChange && !role) throw new DomainError('ROLE_REQUIRED', 'Escolha o papel do usuário.', 400);
+    await tx(async (client) => {
+      await saveProfile(client, userId, profile);
+      if (membershipChange) await saveMembership(client, userId, companyId, role);
       if (name !== undefined || (email && email !== current.email)) {
         await client.query(
           `update "user" set name=coalesce($1, name), email=coalesce($2, email),
@@ -231,26 +381,26 @@ export function registerAdminRoutes(app) {
           [name ?? null, email && email !== current.email ? email : null, userId],
         );
       }
-      const revoked = blocked(next) ? await revokeUserSessions(userId, client) : 0;
+      const revoked = profile.accessStatus === 'inactive' ? await revokeUserSessions(userId, client) : 0;
       await writeAudit(client, {
-        principal, request: req, organizationId: next.organizationId, action: 'admin.user.update', resourceType: 'user',
-        resourceId: userId, summary: { fields: Object.keys(body), sessionsRevoked: revoked },
+        principal: manager.principal, request: req, action: 'user.update', resourceType: 'user', resourceId: userId,
+        summary: { fields: Object.keys(body), sessionsRevoked: revoked },
       });
     });
-    return userView(await loadUser(userId));
+    return userView(await loadUser(userId, manager));
   });
 
-  app.post('/api/v1/admin/users/:userId/password', {
+  app.post('/api/v1/users/:userId/password', {
     config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
     schema: {
       params: userParams,
       body: { type: 'object', additionalProperties: false, required: ['password'], properties: { password } },
     },
   }, async (req) => {
-    const principal = await requirePlatformAdmin(req);
+    const manager = await requireUserManager(req);
     const { userId } = req.params as { userId: string };
-    if (userId === principal.userId) throw new DomainError('USE_ACCOUNT_CENTER', 'Altere a sua própria senha em Minha conta.', 409);
-    await loadUser(userId);
+    if (userId === manager.principal.userId) throw new DomainError('USE_ACCOUNT_CENTER', 'Altere a sua própria senha em Minha conta.', 409);
+    await loadUser(userId, manager);
     const ctx = await auth.$context;
     const hash = await ctx.password.hash((req.body as { password: string }).password);
     const accounts = await ctx.internalAdapter.findAccounts(userId);
@@ -259,7 +409,7 @@ export function registerAdminRoutes(app) {
     return tx(async (client) => {
       const revoked = await revokeUserSessions(userId, client);
       await writeAudit(client, {
-        principal, request: req, action: 'admin.user.password_reset', resourceType: 'user', resourceId: userId,
+        principal: manager.principal, request: req, action: 'user.password_reset', resourceType: 'user', resourceId: userId,
         summary: { sessionsRevoked: revoked },
       });
       return { sessionsRevoked: revoked };

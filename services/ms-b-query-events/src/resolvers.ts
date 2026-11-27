@@ -60,7 +60,7 @@ const ROLE_PERMISSIONS: Record<string, string[]> = {
   support_admin: [
     'clients:read', 'clients:manage', 'machines:read', 'machines:manage', 'agents:read', 'agents:enroll', 'agents:revoke', 'agents:update', 'agents:refresh',
     'jobs:read', 'jobs:execute', 'jobs:create', 'jobs:update', 'jobs:delete', 'executions:read', 'executions:cancel', 'executions:delete', 'diagnostics:read', 'diagnostics:request',
-    'webhooks:read', 'webhooks:manage', 'audit:read', 'integrations:manage',
+    'webhooks:read', 'webhooks:manage', 'audit:read', 'integrations:manage', 'users:manage',
   ],
   support_operator: ['clients:read', 'machines:read', 'agents:read', 'agents:refresh', 'jobs:read', 'jobs:execute', 'executions:read', 'diagnostics:read', 'diagnostics:request'],
   viewer: ['clients:read', 'machines:read', 'agents:read', 'jobs:read', 'executions:read'],
@@ -139,7 +139,7 @@ async function principal(ctx: any, permission: string, orgId: string | null = nu
   if (!principalHasPermission(p, permission)) {
     throw new DomainError('FORBIDDEN_SCOPE', `Permissão ausente: ${permission}`, 403);
   }
-  if (orgId && p.role !== 'platform_owner' && p.organizationId !== orgId) {
+  if (orgId && !(p.organizationIds || []).includes(orgId)) {
     throw new DomainError('FORBIDDEN_SCOPE', 'O recurso pertence a outra organização.', 403);
   }
   return p;
@@ -311,7 +311,7 @@ const MAX_SUBSCRIPTION_QUEUE = 256;
 
 interface EventSubscriber {
   principal: any;
-  org: string | null;
+  org: string[];
   eventTypes: Set<string> | null;
   push: (event: any) => void;
 }
@@ -383,7 +383,7 @@ class DomainEventHub {
     const mapped = mapRow(event);
     const requiredPermission = eventPermissionForType(String(event.event_type || ''));
     for (const sub of this.subscribers) {
-      if (sub.org !== null && sub.org !== event.organization_id) continue;
+      if (!sub.org.includes(event.organization_id)) continue;
       if (sub.eventTypes && !sub.eventTypes.has(event.event_type)) continue;
       if (!principalHasPermission(sub.principal, requiredPermission)) continue;
       sub.push(mapped);
@@ -430,7 +430,7 @@ export const resolvers = {
            from ar_executions e
            join ar_machines m on m.id = e.machine_id
            join ar_clients cl on cl.id = m.client_id
-          where e.id = $1 and ($2::uuid is null or cl.organization_id = $2)`,
+          where e.id = $1 and ($2::uuid[] is null or cl.organization_id = any($2::uuid[]))`,
         [execution.id, scoped],
       );
       return row?.cli_output ? redactText(String(row.cli_output)) : null;
@@ -466,22 +466,22 @@ export const resolvers = {
       const org = await resolveOrganizationScope(p, organizationId || null);
       const row = await one(
         `select
-          (select count(*) from ar_organizations where ($1::uuid is null or id=$1))::int organizations,
-          (select count(*) from ar_clients where ($1::uuid is null or organization_id=$1))::int clients,
-          (select count(*) from ar_machines m join ar_clients c on c.id=m.client_id where ($1::uuid is null or c.organization_id=$1))::int machines,
-          (select count(*) from ar_agents a join ar_machines m on m.id=a.machine_id join ar_clients c on c.id=m.client_id where ${onlineAgent} and ($1::uuid is null or c.organization_id=$1))::int agents_online,
-          (select count(*) from ar_agents a join ar_machines m on m.id=a.machine_id join ar_clients c on c.id=m.client_id where a.revoked_at is null and a.status not in ('revoked','blocked') and not (${onlineAgent}) and ($1::uuid is null or c.organization_id=$1))::int agents_offline,
-          (select count(*) from ar_jobs j join ar_machines m on m.id=j.machine_id join ar_clients c on c.id=m.client_id where j.active and lower(coalesce(j.job_type,'')) <> 'restore' and ($1::uuid is null or c.organization_id=$1))::int jobs,
-          (select count(*) from ar_executions e join ar_machines m on m.id=e.machine_id join ar_clients c on c.id=m.client_id where e.status='failed' and e.started_at>now()-interval '24 hours' and ($1::uuid is null or c.organization_id=$1))::int "failures24h",
-          (select count(*) from ar_commands where status in ('queued','dispatched','accepted','running') and ($1::uuid is null or organization_id=$1))::int pending_commands`,
+          (select count(*) from ar_organizations where ($1::uuid[] is null or id = any($1::uuid[])))::int organizations,
+          (select count(*) from ar_clients where ($1::uuid[] is null or organization_id = any($1::uuid[])))::int clients,
+          (select count(*) from ar_machines m join ar_clients c on c.id=m.client_id where ($1::uuid[] is null or c.organization_id = any($1::uuid[])))::int machines,
+          (select count(*) from ar_agents a join ar_machines m on m.id=a.machine_id join ar_clients c on c.id=m.client_id where ${onlineAgent} and ($1::uuid[] is null or c.organization_id = any($1::uuid[])))::int agents_online,
+          (select count(*) from ar_agents a join ar_machines m on m.id=a.machine_id join ar_clients c on c.id=m.client_id where a.revoked_at is null and a.status not in ('revoked','blocked') and not (${onlineAgent}) and ($1::uuid[] is null or c.organization_id = any($1::uuid[])))::int agents_offline,
+          (select count(*) from ar_jobs j join ar_machines m on m.id=j.machine_id join ar_clients c on c.id=m.client_id where j.active and lower(coalesce(j.job_type,'')) <> 'restore' and ($1::uuid[] is null or c.organization_id = any($1::uuid[])))::int jobs,
+          (select count(*) from ar_executions e join ar_machines m on m.id=e.machine_id join ar_clients c on c.id=m.client_id where e.status='failed' and e.started_at>now()-interval '24 hours' and ($1::uuid[] is null or c.organization_id = any($1::uuid[])))::int "failures24h",
+          (select count(*) from ar_commands where status in ('queued','dispatched','accepted','running') and ($1::uuid[] is null or organization_id = any($1::uuid[])))::int pending_commands`,
         [org],
       );
       return mapRow(row);
     },
     organizations: async (_r: any, _a: any, ctx: any) => {
       const p = await principal(ctx, 'clients:read');
-      if (p.role !== 'platform_owner') return (await many(`select * from ar_organizations where id=$1`, [p.organizationId])).map(mapRow);
-      return (await many(`select * from ar_organizations order by name`)).map(mapRow);
+      const scope = await resolveOrganizationScope(p, null);
+      return (await many(`select * from ar_organizations where id = any($1::uuid[]) order by name`, [scope])).map(mapRow);
     },
     clients: async (_r: any, { organizationId, first, after }: any, ctx: any) => {
       if (organizationId) assertUuid(organizationId, 'organizationId');
@@ -493,7 +493,7 @@ export const resolvers = {
         `with page as (
            select c.*
              from ar_clients c
-            where ($1::uuid is null or c.organization_id = $1)
+            where ($1::uuid[] is null or c.organization_id = any($1::uuid[]))
               and ($2::timestamptz is null or (c.created_at, c.id) < ($2, $3::uuid))
             order by c.created_at desc, c.id desc
             limit $4
@@ -525,7 +525,7 @@ export const resolvers = {
            (select count(*)::int from ar_jobs j join ar_machines m on m.id = j.machine_id where m.client_id = c.id and j.active and lower(coalesce(j.job_type,'')) <> 'restore') as jobs_total,
            (select count(*)::int from ar_agents a join ar_machines m on m.id = a.machine_id where m.client_id = c.id and ${onlineAgent}) as agents_online
          from ar_clients c
-         where c.id = $1 and ($2::uuid is null or c.organization_id = $2)`,
+         where c.id = $1 and ($2::uuid[] is null or c.organization_id = any($2::uuid[]))`,
         [id, org],
       );
       return row ? mapRow(row) : null;
@@ -541,7 +541,7 @@ export const resolvers = {
         `select m.*, m.created_at::text cursor_timestamp, c.organization_id
            from ar_machines m
            join ar_clients c on c.id = m.client_id
-          where ($1::uuid is null or c.organization_id = $1)
+          where ($1::uuid[] is null or c.organization_id = any($1::uuid[]))
             and ($2::uuid is null or m.client_id = $2)
             and ($3::timestamptz is null or (m.created_at, m.id) < ($3, $4::uuid))
           order by m.created_at desc, m.id desc
@@ -558,7 +558,7 @@ export const resolvers = {
         `select m.*, c.organization_id
            from ar_machines m
            join ar_clients c on c.id = m.client_id
-          where m.id = $1 and ($2::uuid is null or c.organization_id = $2)`,
+          where m.id = $1 and ($2::uuid[] is null or c.organization_id = any($2::uuid[]))`,
         [id, org],
       );
       return row ? mapRow(row) : null;
@@ -572,7 +572,7 @@ export const resolvers = {
            from ar_jobs j
            join ar_machines m on m.id = j.machine_id
            join ar_clients c on c.id = m.client_id
-          where j.id = $1 and ($2::uuid is null or c.organization_id = $2)`,
+          where j.id = $1 and ($2::uuid[] is null or c.organization_id = any($2::uuid[]))`,
         [id, org],
       );
       return row ? mapRow(row) : null;
@@ -600,7 +600,7 @@ export const resolvers = {
            from ar_executions e
            join ar_machines m on m.id = e.machine_id
            join ar_clients cl on cl.id = m.client_id
-          where ($1::uuid is null or cl.organization_id = $1)
+          where ($1::uuid[] is null or cl.organization_id = any($1::uuid[]))
             and ($2::uuid is null or m.client_id = $2)
             and ($3::uuid is null or e.machine_id = $3)
             and ($4::uuid is null or e.job_id = $4)
@@ -623,7 +623,7 @@ export const resolvers = {
       const p = await principal(ctx, 'executions:read');
       const org = await resolveOrganizationScope(p, null);
       const row = await one(
-        `select * from ar_commands where id = $1 and ($2::uuid is null or organization_id = $2)`,
+        `select * from ar_commands where id = $1 and ($2::uuid[] is null or organization_id = any($2::uuid[]))`,
         [id, org],
       );
       return row ? mapRow(row) : null;
@@ -637,7 +637,7 @@ export const resolvers = {
       const rows = await many(
         `select *, created_at::text cursor_timestamp
            from ar_audit_events
-          where ($1::uuid is null or organization_id = $1)
+          where ($1::uuid[] is null or organization_id = any($1::uuid[]))
             and ($2::timestamptz is null or (created_at, id) < ($2, $3::uuid))
           order by created_at desc, id desc
           limit $4`,

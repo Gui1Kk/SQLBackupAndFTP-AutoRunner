@@ -24,6 +24,15 @@ Gestão remota completa da automação no boot, download de diagnósticos `.zip`
 - Novas rotas `/api/v1/account*` e `/api/v1/auth/options`; migration `004_account_center` (aplicada automaticamente no deploy de produção da Vercel e no Docker).
 - `?v=central-web-10`.
 
+### Empresas, organizações e usuários
+- Novo nível **Empresa** (cliente da plataforma) acima das organizações: Empresa → Organizações (filiais/agrupamentos) → Clientes → Máquinas. Cada usuário pertence a uma empresa e vê todas as organizações dela.
+- O dono da plataforma não pertence a nenhuma empresa: os painéis dele ficam vazios. Em **Administrador → Empresas** ele cria empresas (com o primeiro Administrador), define a data de acesso e inativa empresas.
+- Menu **Usuários** para o dono (todas as empresas, com seletor) e para o **Administrador** da empresa (só a própria). Papéis: Administrador, Operador, Somente leitura e Auditor. O Administrador não muda o próprio papel nem se inativa.
+- A data de acesso passou a ser **por empresa**: venceu ou foi inativada, todos os usuários e chaves de API dela param. A inativação individual de usuário continua.
+- Organizações são criadas e editadas pelo Administrador da empresa. Saiu o campo "Organização vinculada" do perfil (Minha conta), que agora mostra a empresa, o papel e a data de acesso.
+- Migration `007_companies`: cria a empresa **Alpha Software** (acesso até 26/11/2027) com todas as organizações existentes e coloca nela os usuários atuais; a conta que tinha o antigo `platform_owner` vira Administrador.
+- Rotas novas: `/api/v1/admin/companies*` e `/api/v1/users*` (substituem `/api/v1/admin/users*`). `?v=central-web-16`.
+
 ### Segurança: administrador único fixado no código
 - O papel de administrador da plataforma (`platform_owner`) passa a valer **somente** para a conta do dono, fixada em `services/shared/src/platform-owner.ts` pelo SHA-256 do e-mail. Linhas em `ar_user_roles`, chaves de API e ações do painel não concedem mais esse papel a nenhuma outra conta. Antes, a conta criada pelo bootstrap e usada pela Alpha via o painel Administrador e os dados de todas as organizações.
 - O e-mail do dono é reservado (não pode ser usado por outra conta) e imutável pelo painel. A conta do dono não pode ser inativada nem expirar.

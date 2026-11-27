@@ -280,48 +280,95 @@ paths:
       summary: Encerra todas as outras sessões do usuário
       responses:
         '200': {description: Quantidade de sessões encerradas.}
-  /api/v1/admin/users:
+  /api/v1/admin/companies:
     get:
       tags: [Admin]
       security: [{sessionCookie: []}]
-      summary: Lista contas, organização, situação e data de acesso (até 500)
+      summary: Lista as empresas (clientes da plataforma), situação, data de acesso e totais
       responses:
-        '200': {description: Lista de usuários.}
+        '200': {description: Lista de empresas.}
         '403': {description: Somente o administrador da plataforma.}
     post:
       tags: [Admin]
       security: [{sessionCookie: []}]
-      summary: Cria a conta de um cliente (cadastro público fica desativado)
+      summary: Cria uma empresa junto com o primeiro Administrador dela
       requestBody:
         required: true
         content:
           application/json:
             schema:
               allOf:
-                - $ref: '#/components/schemas/AdminUserUpdate'
+                - $ref: '#/components/schemas/CompanyUpdate'
                 - type: object
-                  required: [name, email, password]
+                  required: [name, admin]
+                  properties:
+                    admin:
+                      allOf:
+                        - $ref: '#/components/schemas/UserProfileFields'
+                        - type: object
+                          required: [name, email, password]
+                          properties:
+                            password: {type: string, minLength: 12, maxLength: 128}
+      responses:
+        '201': {description: Empresa criada.}
+        '409': {description: E-mail já cadastrado ou reservado.}
+  /api/v1/admin/companies/{companyId}:
+    patch:
+      tags: [Admin]
+      security: [{sessionCookie: []}]
+      summary: Edita nome, situação e data de acesso; inativar ou vencer desconecta todos os usuários da empresa
+      parameters:
+        - {name: companyId, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CompanyUpdate'}
+      responses:
+        '200': {description: Empresa atualizada.}
+  /api/v1/users:
+    get:
+      tags: [Admin]
+      security: [{sessionCookie: []}]
+      summary: Lista usuários (dono — todas as empresas; Administrador — só a própria empresa; até 500)
+      responses:
+        '200': {description: Lista de usuários.}
+        '403': {description: Somente o dono da plataforma ou o Administrador da empresa.}
+    post:
+      tags: [Admin]
+      security: [{sessionCookie: []}]
+      summary: Cria um usuário na empresa (o Administrador só cria na própria; o dono escolhe a empresa)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/UserUpdate'
+                - type: object
+                  required: [name, email, password, role]
                   properties:
                     password: {type: string, minLength: 12, maxLength: 128}
       responses:
         '201': {description: Usuário criado.}
-        '409': {description: E-mail já cadastrado.}
-  /api/v1/admin/users/{userId}:
+        '409': {description: E-mail já cadastrado ou reservado.}
+  /api/v1/users/{userId}:
     patch:
       tags: [Admin]
       security: [{sessionCookie: []}]
-      summary: Edita perfil, organização, situação e data de acesso; inativar ou vencer encerra as sessões
+      summary: Edita perfil, papel e situação; inativar encerra as sessões
       parameters:
         - {name: userId, in: path, required: true, schema: {type: string}}
       requestBody:
         required: true
         content:
           application/json:
-            schema: {$ref: '#/components/schemas/AdminUserUpdate'}
+            schema: {$ref: '#/components/schemas/UserUpdate'}
       responses:
         '200': {description: Usuário atualizado.}
-        '409': {description: O administrador da plataforma não pode ser bloqueado.}
-  /api/v1/admin/users/{userId}/password:
+        '404': {description: Usuário de outra empresa.}
+        '409': {description: Alteração do próprio papel/situação ou do administrador da plataforma.}
+  /api/v1/users/{userId}/password:
     post:
       tags: [Admin]
       security: [{sessionCookie: []}]
@@ -1167,10 +1214,8 @@ components:
         city: {type: string, nullable: true}
         stateUf: {type: string, nullable: true}
         contactPhone: {type: string, nullable: true}
-        organizationId: {type: string, format: uuid, nullable: true}
-    AdminUserUpdate:
+    UserProfileFields:
       type: object
-      additionalProperties: false
       properties:
         name: {type: string, minLength: 2, maxLength: 120}
         email: {type: string, format: email}
@@ -1180,10 +1225,21 @@ components:
         cpf: {type: string, nullable: true}
         cnpj: {type: string, nullable: true}
         phone: {type: string, nullable: true}
-        accessStatus: {type: string, enum: [active, inactive]}
-        accessExpiresAt: {type: string, format: date-time, nullable: true, description: Após esta data o login é recusado.}
-        organizationId: {type: string, format: uuid, nullable: true}
-        role: {type: string, enum: [support_admin, support_operator, viewer, auditor]}
+    UserUpdate:
+      allOf:
+        - $ref: '#/components/schemas/UserProfileFields'
+        - type: object
+          properties:
+            role: {type: string, enum: [support_admin, support_operator, viewer, auditor], description: 'support_admin = Administrador da empresa.'}
+            accessStatus: {type: string, enum: [active, inactive]}
+            companyId: {type: string, format: uuid, nullable: true, description: Somente o dono da plataforma escolhe a empresa.}
+    CompanyUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        name: {type: string, minLength: 2, maxLength: 200}
+        status: {type: string, enum: [active, inactive]}
+        accessExpiresAt: {type: string, format: date-time, nullable: true, description: Após esta data nenhum usuário da empresa entra.}
     AccountProfileUpdate:
       type: object
       minProperties: 1

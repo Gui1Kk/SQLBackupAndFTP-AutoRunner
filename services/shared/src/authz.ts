@@ -29,7 +29,7 @@ export const ROLE_PERMISSIONS = Object.freeze({
   support_admin: [
     'clients:read','clients:manage','machines:read','machines:manage','agents:read','agents:enroll','agents:revoke','agents:update','agents:refresh',
     'jobs:read','jobs:execute','jobs:create','jobs:update','jobs:delete','executions:read','executions:cancel','executions:delete','diagnostics:read','diagnostics:request',
-    'webhooks:read','webhooks:manage','audit:read','integrations:manage'
+    'webhooks:read','webhooks:manage','audit:read','integrations:manage','users:manage'
   ],
   support_operator: ['clients:read','machines:read','agents:read','agents:refresh','jobs:read','jobs:execute','executions:read','diagnostics:read','diagnostics:request'],
   viewer: ['clients:read','machines:read','agents:read','jobs:read','executions:read'],
@@ -58,8 +58,13 @@ async function authFromApiKey(key) {
   const verified = await auth.api.verifyApiKey({ body: { configId: 'integration', key: key.trim() } });
   if (!verified?.valid || !verified.key) return null;
   const metadata = verified.key.metadata && typeof verified.key.metadata === 'object' ? verified.key.metadata : {};
+  // Keys stop working when their company is deactivated or its access date has passed.
   const mapped = verified.key.referenceId
-    ? await one('select id, status from ar_organizations where auth_organization_id=$1 limit 1', [verified.key.referenceId])
+    ? await one(
+      `select o.id, o.status, o.tenant_id from ar_organizations o join ar_tenants t on t.id=o.tenant_id
+        where o.auth_organization_id=$1 and t.status='active' and (t.access_expires_at is null or t.access_expires_at>now())
+        limit 1`,
+      [verified.key.referenceId])
     : null;
   if (!mapped || mapped.status !== 'active' || (metadata.organizationId && metadata.organizationId !== mapped.id)) return null;
   const organizationId = mapped.id;
@@ -67,6 +72,8 @@ async function authFromApiKey(key) {
     actorType: 'integration',
     actorId: verified.key.id,
     userId: null,
+    tenantId: mapped.tenant_id,
+    organizationIds: [organizationId],
     organizationId,
     role: 'integration',
     permissions: verified.key.permissions || metadata.permissions || {},
@@ -107,34 +114,28 @@ export async function getPrincipal(request) {
   const session = await auth.api.getSession({ headers: betterAuthHeaders(request.headers) });
   if (!session?.user) return null;
   await assertAccountAccess(session.user.id);
-  // platform_owner comes only from the pinned owner e-mail; ar_user_roles rows never grant it.
-  let role = isPlatformOwnerEmail(session.user.email) ? { role: 'platform_owner', organization_id: null } : null;
-  if (!role) {
-    const authOrganizationId = session.session?.activeOrganizationId || null;
-    if (authOrganizationId) {
-      role = await one(
-        `select r.role,r.organization_id from ar_user_roles r join ar_organizations o on o.id=r.organization_id
-         where r.user_id=$1 and r.active=true and o.auth_organization_id=$2 and o.status='active'
-         order by r.created_at asc limit 1`,
-        [session.user.id, authOrganizationId]
-      );
-    } else {
-      role = await one(
-        `select r.role,r.organization_id from ar_user_roles r join ar_organizations o on o.id=r.organization_id
-         where r.user_id=$1 and r.active=true and o.status='active'
-         order by r.created_at asc limit 1`,
-        [session.user.id]
-      );
-    }
+  const base = { actorType: 'user', actorId: session.user.id, userId: session.user.id, email: session.user.email, authMethod: 'session' };
+  // platform_owner comes only from the pinned owner e-mail. The owner belongs to no company, so the
+  // data scope is empty: customers' organizations are never visible from the owner's account.
+  if (isPlatformOwnerEmail(session.user.email)) {
+    return { ...base, role: 'platform_owner', tenantId: null, organizationIds: [], organizationId: null };
   }
+  const member = await one(
+    `select m.role, m.tenant_id,
+            coalesce(array_agg(o.id order by o.name) filter (where o.id is not null), '{}') as organization_ids
+       from ar_tenant_members m
+       left join ar_organizations o on o.tenant_id=m.tenant_id
+      where m.user_id=$1
+      group by m.role, m.tenant_id`,
+    [session.user.id]
+  );
+  const organizationIds = member ? member.organization_ids.map(String) : [];
   return {
-    actorType: 'user',
-    actorId: session.user.id,
-    userId: session.user.id,
-    email: session.user.email,
-    organizationId: role?.organization_id || null,
-    role: role?.role || null,
-    authMethod: 'session',
+    ...base,
+    role: member?.role || null,
+    tenantId: member?.tenant_id || null,
+    organizationIds,
+    organizationId: organizationIds[0] || null,
   };
 }
 
@@ -147,17 +148,29 @@ export async function requirePrincipal(request, permission, resourceOrganization
     : hasPermission(principal.role, permission);
   if (!permitted) throw new DomainError('FORBIDDEN_SCOPE', `Permissão ausente: ${permission}`, 403);
 
-  if (resourceOrganizationId && principal.role !== 'platform_owner' && principal.organizationId !== resourceOrganizationId) {
+  if (resourceOrganizationId && !(principal.organizationIds || []).includes(resourceOrganizationId)) {
     throw new DomainError('FORBIDDEN_SCOPE', 'O recurso pertence a outra organização.', 403);
   }
   return principal;
 }
 
+// Returns the organizations the principal may see: always an array (never null), so SQL written as
+// `organization_id = any($n::uuid[])` returns nothing for the platform owner and for empty companies.
 export async function resolveOrganizationScope(principal, requestedOrganizationId = null) {
-  if (principal.role === 'platform_owner') return requestedOrganizationId || null;
-  if (!principal.organizationId) throw new DomainError('FORBIDDEN_SCOPE', 'Usuário sem organização vinculada.', 403);
-  if (requestedOrganizationId && requestedOrganizationId !== principal.organizationId) {
-    throw new DomainError('FORBIDDEN_SCOPE', 'Organização fora do escopo.', 403);
+  const allowed = principal.organizationIds || [];
+  if (principal.role !== 'platform_owner' && !principal.tenantId) {
+    throw new DomainError('FORBIDDEN_SCOPE', 'Usuário sem empresa vinculada.', 403);
   }
-  return principal.organizationId;
+  if (requestedOrganizationId) {
+    if (!allowed.includes(requestedOrganizationId)) throw new DomainError('FORBIDDEN_SCOPE', 'Organização fora do escopo.', 403);
+    return [requestedOrganizationId];
+  }
+  return allowed;
+}
+
+// A single organization the principal may write to; required for creates and per-organization settings.
+export async function resolveOrganizationTarget(principal, requestedOrganizationId) {
+  if (!requestedOrganizationId) throw new DomainError('ORGANIZATION_REQUIRED', 'organizationId obrigatório.', 400);
+  const [organizationId] = await resolveOrganizationScope(principal, requestedOrganizationId);
+  return organizationId;
 }

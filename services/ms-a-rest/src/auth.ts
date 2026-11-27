@@ -50,7 +50,16 @@ export const auth = betterAuth({
   },
   plugins: [
     organization({
-      allowUserToCreateOrganization: async (user) => isPlatformOwnerEmail(user.email),
+      // Only a company's Administrador creates organizations (for that company); the owner has no company.
+      allowUserToCreateOrganization: async (user) => {
+        if (isPlatformOwnerEmail(user.email)) return false;
+        const result = await pool.query(
+          `select 1 from ar_tenant_members m join ar_tenants t on t.id=m.tenant_id
+            where m.user_id=$1 and m.role='support_admin' and t.status='active' limit 1`,
+          [user.id],
+        ).catch(() => ({ rowCount: 0 }));
+        return result.rowCount > 0;
+      },
       disableOrganizationDeletion: true,
     }),
     apiKey([{

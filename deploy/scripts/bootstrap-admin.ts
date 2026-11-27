@@ -1,11 +1,9 @@
 import { auth, authPool } from '../../services/ms-a-rest/src/auth.ts';
 import { pool } from '../../services/shared/src/db.ts';
-import { normalizeSlug } from '../../services/shared/src/ids.ts';
 
 const email = process.env.BOOTSTRAP_ADMIN_EMAIL?.trim() || '';
 const password = process.env.BOOTSTRAP_ADMIN_PASSWORD || '';
 const name = process.env.BOOTSTRAP_ADMIN_NAME?.trim() || 'Administrador';
-const orgName = process.env.BOOTSTRAP_ORGANIZATION_NAME?.trim() || 'Organização inicial';
 const reactivateOwner = process.env.BOOTSTRAP_REACTIVATE_OWNER === 'true';
 const promoteExisting = process.env.BOOTSTRAP_PROMOTE_EXISTING === 'true';
 
@@ -81,27 +79,8 @@ async function main() {
     }
   }
 
-  let organization: { id: string; name?: string; slug?: string } | null = null;
-  const orgSlug = normalizeSlug(orgName);
-  if (userCreated || promoteExisting || reactivateOwner || !roleRevoked) {
-    try {
-      organization = await auth.api.createOrganization({
-        body: { name: orgName, slug: orgSlug, userId, keepCurrentActiveOrganization: false },
-      });
-    } catch {
-      const existing = await pool.query(`select id,name,slug from organization where slug=$1 limit 1`, [orgSlug]);
-      organization = existing.rows[0] || null;
-    }
-    if (organization?.id) {
-      await pool.query(
-        `insert into ar_organizations(auth_organization_id,name,slug,status)
-         values($1,$2,$3,'active')
-         on conflict (slug) do update set auth_organization_id=excluded.auth_organization_id, name=excluded.name, updated_at=now()`,
-        [organization.id, orgName, orgSlug]
-      );
-    }
-  }
-  console.log(JSON.stringify({ ok: true, organizationCreated: Boolean(organization?.id), roleRevoked }));
+  // The platform owner belongs to no company, so the bootstrap creates no organization.
+  console.log(JSON.stringify({ ok: true, roleRevoked }));
 }
 
 try {

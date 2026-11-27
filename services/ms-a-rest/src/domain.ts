@@ -407,7 +407,7 @@ export async function clientById(id, organizationScope = null) {
   return one(
     `select c.*,o.name organization_name,o.status organization_status from ar_clients c
      join ar_organizations o on o.id=c.organization_id
-     where c.id=$1 and ($2::uuid is null or c.organization_id=$2)`,
+     where c.id=$1 and ($2::uuid[] is null or c.organization_id = any($2::uuid[]))`,
     [id, organizationScope]
   );
 }
@@ -419,7 +419,7 @@ export async function machineById(id, organizationScope = null) {
      from ar_machines m join ar_clients c on c.id=m.client_id join ar_organizations o on o.id=c.organization_id
      left join lateral (select * from ar_agents aa where aa.machine_id=m.id order by aa.created_at desc limit 1) a on true
      left join ar_sqlbackup_installations s on s.machine_id=m.id
-     where m.id=$1 and ($2::uuid is null or c.organization_id=$2)`,
+     where m.id=$1 and ($2::uuid[] is null or c.organization_id = any($2::uuid[]))`,
     [id, organizationScope]
   );
 }
@@ -427,7 +427,7 @@ export async function agentById(id, organizationScope = null) {
   return one(
     `select a.*,m.client_id,c.organization_id,c.status client_status,o.status organization_status,m.display_name,m.hostname
      from ar_agents a join ar_machines m on m.id=a.machine_id join ar_clients c on c.id=m.client_id join ar_organizations o on o.id=c.organization_id
-     where a.id=$1 and ($2::uuid is null or c.organization_id=$2)`,
+     where a.id=$1 and ($2::uuid[] is null or c.organization_id = any($2::uuid[]))`,
     [id, organizationScope]
   );
 }
@@ -435,7 +435,7 @@ export async function jobById(id, organizationScope = null) {
   return one(
     `select j.*,m.display_name machine_name,m.client_id,c.organization_id,c.status client_status,o.status organization_status
      from ar_jobs j join ar_machines m on m.id=j.machine_id join ar_clients c on c.id=m.client_id join ar_organizations o on o.id=c.organization_id
-     where j.id=$1 and j.active=true and ($2::uuid is null or c.organization_id=$2)`,
+     where j.id=$1 and j.active=true and ($2::uuid[] is null or c.organization_id = any($2::uuid[]))`,
     [id, organizationScope]
   );
 }
@@ -447,9 +447,9 @@ export function requireCapability(agent, name) {
   if (!capability(agent, name)) throw new DomainError('CAPABILITY_NOT_SUPPORTED', `O agente não declarou a capacidade ${name}.`, 409, { capability: name });
 }
 
-export async function createOrganization({ name, slug, authOrganizationId = null, metadata = {}, principal, request }) {
+export async function createOrganization({ name, slug, authOrganizationId = null, tenantId, metadata = {}, principal, request }) {
   return tx(async (client) => {
-    const result = await client.query(`insert into ar_organizations(auth_organization_id,name,slug,metadata) values($1,$2,$3,$4::jsonb) returning *`, [authOrganizationId, name, normalizeSlug(slug || name), JSON.stringify(redactObject(metadata))]);
+    const result = await client.query(`insert into ar_organizations(auth_organization_id,name,slug,metadata,tenant_id) values($1,$2,$3,$4::jsonb,$5) returning *`, [authOrganizationId, name, normalizeSlug(slug || name), JSON.stringify(redactObject(metadata)), tenantId]);
     const row = result.rows[0];
     await writeAudit(client,{organizationId:row.id,principal,action:'organization.create',resourceType:'organization',resourceId:row.id,request,summary:{name:row.name}});
     await appendEvent(client,{organizationId:row.id,type:'organization.created',aggregateType:'organization',aggregateId:row.id,payload:{organizationId:row.id,name:row.name}});
@@ -710,5 +710,5 @@ export async function listClients(orgId=null) {
   return many(`select c.*,count(distinct m.id)::int machines_total,count(distinct j.id) filter(where j.active and lower(coalesce(j.job_type,'')) <> 'restore')::int jobs_total,
     count(distinct a.id) filter(where a.status='online')::int agents_online from ar_clients c
     left join ar_machines m on m.client_id=c.id left join ar_agents a on a.machine_id=m.id left join ar_jobs j on j.machine_id=m.id
-    where ($1::uuid is null or c.organization_id=$1) group by c.id order by c.name`,[orgId]);
+    where ($1::uuid[] is null or c.organization_id = any($1::uuid[])) group by c.id order by c.name`,[orgId]);
 }
