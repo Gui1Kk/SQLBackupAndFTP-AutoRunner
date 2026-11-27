@@ -1,4 +1,17 @@
-# SQLBackupAndFTP AutoRunner 3.5.3
+# SQLBackupAndFTP AutoRunner 3.5.4
+
+## Canal
+
+**Stable**. A 3.5.4 sucede a 3.5.3 com correções de execução remota do agente, exportação de diagnósticos, criação/edição de jobs, fluxo de atualização e melhorias na Central Web (`PR #52`):
+
+- **Remote Agent & Edição/Criação de Jobs**: eliminada a falha `$script:JobsCache` em runspaces assíncronos (`Start-AsyncJobCommandTask`), restaurando pré-preenchimento (`getJobEnvironment`), logs nativos (`getJobLogs`), criação, edição e exclusão de jobs; normalização de `/` → `\`, preservação de arrays de 1 item no `.jobx` (`weekdays`, `databases`) e conversão UTC ↔ horário local na Central Web.
+- **Exportar diagnóstico no OneDrive Desktop**: `Export-AutoRunnerDiagnostics` aceita placeholders Cloud Files (`0x9000001A`) somente no caminho de destino, mantendo bloqueio estrito contra junctions e links simbólicos.
+- **Updater & Setup-Wizard**: janela oculta ao iniciar atualização manual, passagem de `/update`, validação de `VERSION` pós-upgrade e reabertura confiável do Manager.
+- **Central Web (`?v=central-web-8`)**: modo **Selecionar** (ocultando **Ações**) com exclusão em lote em **Máquinas** e **Clientes**, e proteção de modais contra arraste acidental (2 cliques fora do cartão).
+
+---
+
+# Histórico anterior — 3.5.3
 
 ## Canal
 

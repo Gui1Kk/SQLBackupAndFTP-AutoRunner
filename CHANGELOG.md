@@ -1,5 +1,21 @@
 # Changelog
 
+## 3.5.4
+
+Correções no Remote Agent, geração `.jobx`, exportação de diagnóstico no OneDrive, fluxo de atualização e UX da Central Web (`PR #52`):
+
+### Remote Agent & Core Windows
+- Corrigida falha `$script:JobsCache` em comandos remotos assíncronos (`Start-AsyncJobCommandTask` em `agent/remote-control/AutoRunner.RemoteAgent.psm1`), usando helpers exportados (`Set-AgentDiscoveryCacheState` / `Get-AgentDiscoveryCacheState`) dentro do módulo importado no Runspace.
+- `ConvertTo-SqlBakImportDocument` e `Test-SqlBakDatabaseConnection` (`modules/AutoRunner.Core.psm1`) normalizam `/` → `\` em instâncias SQL Server, preservam arrays JSON de 1 item (`weekdays`, `databases`, `excludeDatabases`, `folderBackup`), preenchem padrões nativos `mssql` e mantêm exclusividade entre "Todos os bancos" e lista explícita.
+- `Export-AutoRunnerDiagnostics` (`modules/AutoRunner.Core.psm1`) passa a aceitar exclusivamente reparse points Microsoft Cloud Files (`0x9000001A`) no diretório de destino (Desktop sincronizado no OneDrive) via `-AllowCloudFilesReparsePoint`, mantendo rejeição estrita a junctions (`0xA0000003`), links simbólicos (`0xA000000C`) e à árvore `SupportDir`.
+- `ConvertTo-AutoRunnerReleaseDescriptor` (`modules/AutoRunner.Core.psm1`) aceita `[AllowEmptyString()]` evitando falhas no `Check-Updates.ps1` quando a tag em cache está vazia.
+- Fluxo de atualização (`Manager.ps1`, `Update-AutoRunner.ps1`, `Setup-Wizard.ps1`): execução oculta (`-WindowStyle Hidden`), passagem de `/update` no fluxo interativo, validação da gravação de `VERSION` no destino após promoção e proteção contra falso positivo de PID anterior na reabertura.
+
+### Central Web
+- Conversão UTC ↔ horário local em `schedule.startAt` (`utcIsoToLocalInput` / `localInputToUtcIso`), normalização `/` → `\` na instância e exclusividade entre "Todos os bancos" e seleção específica no editor de jobs.
+- Botão **Selecionar** com ocultação da coluna **Ações** e exclusão em lote em **Máquinas** e **Clientes** (preservando bloqueio de clientes com máquinas vinculadas).
+- Fechamento de modal ao clicar no backdrop restrito a **2 cliques** iniciados fora do cartão (`?v=central-web-8`).
+
 ## 3.5.3
 
 Hotfix crítico preservando a conexão do Remote Agent entre atualizações e destravando **Instalar automação** em pacotes de produção (`PR #48`):

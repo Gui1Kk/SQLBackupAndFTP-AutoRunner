@@ -2,28 +2,29 @@
 
 Os arquivos executáveis, instaladores e pacotes compactados oficiais são publicados na área [Releases](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases) do GitHub. Esta pasta documenta onde obter a versão recomendada e mantém apenas o arquivo histórico das compilações `2.1.0-RC` a `2.2.5`.
 
-## Versão recomendada: 3.5.3 (Stable)
+## Versão recomendada: 3.5.4 (Stable)
 
-Baixe a versão atual em [Release v3.5.3](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/tag/v3.5.3) (ou sempre a mais recente em [Releases / latest](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/latest)):
+Baixe a versão atual em [Release v3.5.4](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/tag/v3.5.4) (ou sempre a mais recente em [Releases / latest](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/latest)):
 
-- `SQLBackupAndFTP-AutoRunner-Setup-v3.5.3.exe` — instalador/atualizador para Windows x64 (`SHA-256: B7EFA44C2C7BF5416E90BAE3FCD3CEAEB14C21ED203ADFFB061BA755863ECF0D`);
-- `SQLBackupAndFTP-AutoRunner-v3.5.3-Portable.zip` — pacote portátil (`SHA-256: 0A838F1F94BF378EEE3CEFC49C2B1DD830AA919F54767BCA71524EB825033896`);
-- `SQLBackupAndFTP-AutoRunner-v3.5.3-Source.zip` — código-fonte empacotado e auditável (`SHA-256: 4A59175AA2B8166BFCB27CC704BD0DF27685526145BF2872D1566EE33E12C72C`);
-- `SQLBackupAndFTP-AutoRunner-v3.5.3-ControlPlane.zip` — pacote pronto de deploy do Control Plane e da Central Web (`SHA-256: 35FAAC9DF9E45D2C7C21FA10453780B9FF4687893B4C114E75FFD479D8045A03`);
-- `SHA256SUMS.txt` e arquivos `*.sha256.txt` — inventário criptográfico oficial publicado na [página da release v3.5.3](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/download/v3.5.3/SHA256SUMS.txt).
+- `SQLBackupAndFTP-AutoRunner-Setup-v3.5.4.exe` — instalador/atualizador para Windows x64 (`SHA-256: 8849861C775A7FF964D9CD4F9F9FB924086AD3A45AB70F4ADC6ECB97099D9274`);
+- `SQLBackupAndFTP-AutoRunner-v3.5.4-Portable.zip` — pacote portátil (`SHA-256: DEBA5F5E3837FA17D7CF24F3E87E4A6657A204C4CC136672C5E2DA6100C7A56F`);
+- `SQLBackupAndFTP-AutoRunner-v3.5.4-Source.zip` — código-fonte empacotado e auditável (`SHA-256: 2D4E4954F43BBEA3BA313E5DC05BE18A71E1F811F73A990107305A8080B14D15`);
+- `SQLBackupAndFTP-AutoRunner-v3.5.4-ControlPlane.zip` — pacote pronto de deploy do Control Plane e da Central Web (`SHA-256: 17D9B035DBB843080AD0792A46293F8009EB0A37F0586BB03052CF121F5E84A3`);
+- `SHA256SUMS.txt` e arquivos `*.sha256.txt` — inventário criptográfico oficial publicado na [página da release v3.5.4](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/download/v3.5.4/SHA256SUMS.txt).
 
 > [!IMPORTANT]
-> Confira sempre o SHA-256 do artefato baixado com o arquivo [`SHA256SUMS.txt`](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/download/v3.5.3/SHA256SUMS.txt) publicado diretamente na release `v3.5.3` no GitHub Releases. Os artefatos da `v3.5.3` não possuem assinatura Authenticode.
+> Confira sempre o SHA-256 do artefato baixado com o arquivo [`SHA256SUMS.txt`](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/download/v3.5.4/SHA256SUMS.txt) publicado diretamente na release `v3.5.4` no GitHub Releases. Os artefatos da `v3.5.4` não possuem assinatura Authenticode.
 
 ## Histórico
 
 | Versão | Situação |
 |---|---|
-| **3.5.3** | Versão recomendada (`Stable`) — publicada no [GitHub Releases](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/tag/v3.5.3) |
-| 3.5.2 | Substituída pela 3.5.3 |
-| 3.5.1 | Substituída pela 3.5.3 |
-| 3.5.0 | Substituída pela 3.5.3 |
-| 3.0.0 – 3.0.3 | Substituídas pela 3.5.3 |
+| **3.5.4** | Versão recomendada (`Stable`) — publicada no [GitHub Releases](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/tag/v3.5.4) |
+| 3.5.3 | Substituída pela 3.5.4 |
+| 3.5.2 | Substituída pela 3.5.4 |
+| 3.5.1 | Substituída pela 3.5.4 |
+| 3.5.0 | Substituída pela 3.5.4 |
+| 3.0.0 – 3.0.3 | Substituídas pela 3.5.4 |
 | 2.2.5 | Legada (substituída) |
 | 2.2.4 | Substituída pela 2.2.5 |
 | 2.2.3 | Substituída pela 2.2.4 |
@@ -34,7 +35,7 @@ Baixe a versão atual em [Release v3.5.3](https://github.com/Gui1Kk/SQLBackupAnd
 
 ## Arquivo histórico de SHA-256 (`<= 2.2.5`)
 
-Os checksums da versão `3.5.3` residem em [SHA256SUMS.txt](SHA256SUMS.txt) e nos anexos da release `v3.5.3` no GitHub Releases. Os hashes na tabela abaixo referem-se às compilações históricas preservadas (`<= 2.2.5`):
+Os checksums da versão `3.5.4` residem em [SHA256SUMS.txt](SHA256SUMS.txt) e nos anexos da release `v3.5.4` no GitHub Releases. Os hashes na tabela abaixo referem-se às compilações históricas preservadas (`<= 2.2.5`):
 
 | Versão | Setup SHA-256 | Portable SHA-256 | Source SHA-256 |
 |---|---|---|---|
