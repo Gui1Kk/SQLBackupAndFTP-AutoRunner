@@ -7,7 +7,7 @@
   <title>Central AutoRunner</title>
   <link rel="icon" href="/assets/AutoRunner.png">
   <script src="/docs-theme.js?v=central-web-2"></script>
-  <link rel="stylesheet" href="/app.css?v=central-web-4">
+  <link rel="stylesheet" href="/app.css?v=central-web-5">
 </head>
 <body>
   <a class="skip-link" href="#main">Pular para o conteúdo</a>
@@ -18,12 +18,25 @@
         <strong>AutoRunner</strong>
       </div>
       <div class="auth-heading">
+        <p class="auth-eyebrow">SQLBackupAndFTP AutoRunner</p>
         <h1>Central de backups</h1>
         <p>Monitore os agentes, acompanhe execuções e gerencie os backups dos seus clientes.</p>
+        <ul class="auth-features" aria-label="Recursos da Central">
+          <li><strong>Execução no boot</strong><span>Jobs rodam como SYSTEM pelo Agendador de Tarefas, sem login.</span></li>
+          <li><strong>Agente seguro</strong><span>Conexão de saída cifrada, sem portas abertas no cliente.</span></li>
+          <li><strong>Tempo real</strong><span>Falhas, execuções e presença dos agentes na hora.</span></li>
+          <li><strong>Integrações</strong><span>Webhooks assinados e API com chaves por organização.</span></li>
+        </ul>
+      </div>
+      <div class="auth-preview" aria-hidden="true">
+        <div class="auth-preview-row"><span class="auth-preview-dot online"></span><b>SRV-CLIENTE-01</b><span class="status succeeded">Concluído</span></div>
+        <div class="auth-preview-row"><span class="auth-preview-dot online"></span><b>ERP-MATRIZ</b><span class="status running">Executando</span></div>
+        <div class="auth-preview-row"><span class="auth-preview-dot"></span><b>FILIAL-SUL</b><span class="status queued">Em fila</span></div>
       </div>
     </div>
     <div class="auth-content">
       <form id="loginForm" class="auth-card">
+        <p class="auth-card-kicker">Acesso seguro</p>
         <h2>Entrar na Central</h2>
         <label>E-mail<input id="email" type="email" autocomplete="username" required></label>
         <label>Senha<input id="password" type="password" autocomplete="current-password" required></label>
@@ -154,6 +167,6 @@
     <div id="modalCard" class="modal-card"><button type="button" id="modalClose" class="modal-x" aria-label="Fechar">×</button><div id="modalBody"></div></div>
   </div>
   <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
-  <script type="module" src="/app.js?v=central-web-5"></script>
+  <script type="module" src="/app.js?v=central-web-6"></script>
 </body>
 </html>

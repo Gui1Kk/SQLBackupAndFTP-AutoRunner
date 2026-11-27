@@ -51,3 +51,9 @@
 - **Evidências:** repro StrictMode no PS 5.1; simulação do tick real do Manager (AST) em `main` e no fix; 5 verificações novas no `V301` (falham no `main`, passam no fix); `npm test` 14/14; `tsc` 0 erros; `Invoke-QA` 16 PASS.
 - **Não verificado:** deploy real na Vercel com agente conectado.
 - **Restante para o Antigravity:** A3, toda a seção B e C3–C5 da issue #38.
+
+## 2026-11-26 — Issue #50: animações da Central Web e redesign do login
+
+- **Objetivo:** animações curtas (120–220 ms) em toda a Central Web e tela de acesso sem fundo chapado.
+- **Entregas:** tokens de movimento em `app.css`; botões com press e spinner (`aria-busy`); modal com entrada e saída (fechamento adiado em 140 ms, cancelado se reabrir) e troca de conteúdo animada via `MutationObserver`; views e abas com fade/rise; cards com entrada escalonada só na primeira renderização; linhas que mudam em tempo real piscam (assinatura por linha em `data-row-sig`); toast e indicador de conexão animados; `prefers-reduced-motion` desliga tudo. Login com gradientes, grade em CSS, lista de recursos e prévia decorativa da frota. `?v=central-web-5` (css) e `-6` (js).
+- **Verificação:** preview local claro/escuro e 1360/800 px, teste do ciclo do modal no navegador, `npm test` 14/14, `tsc` 0 erros, V300 e V301 verdes.

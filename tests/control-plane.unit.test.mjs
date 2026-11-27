@@ -467,7 +467,8 @@ test('Jobs: validateJobSpec enforces name, object sections and list limits', asy
 test('Central Web handles superseded AbortError cleanly', () => {
   const indexHtml = fs.readFileSync(path.join(ROOT, 'apps/central-web/index.html'), 'utf8');
   const appJs = fs.readFileSync(path.join(ROOT, 'apps/central-web/app.js'), 'utf8');
-  assert.equal(indexHtml.includes('/app.js?v=central-web-5'), true);
+  assert.match(indexHtml, /\/app\.js\?v=central-web-(\d+)"/);
+  assert.ok(Number(indexHtml.match(/\/app\.js\?v=central-web-(\d+)"/)[1]) >= 5);
   assert.equal(appJs.includes('function isAbortError('), true);
   assert.equal(appJs.includes('if (isAbortError(error, req.signal) || !req.isCurrent()) return false;'), true);
   assert.equal(appJs.includes('if (!isAbortError(error)) toast(error.message, 6000, { error: true });'), true);

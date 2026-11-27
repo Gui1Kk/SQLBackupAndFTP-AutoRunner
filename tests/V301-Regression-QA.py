@@ -76,6 +76,13 @@ hb_start=gateway.find("if (msg.type === 'heartbeat') {"); hb=gateway[hb_start:ga
 add('Heartbeat redespacha comandos pendentes','dispatchPending(agent.id)' in hb,'fallback quando o NOTIFY caiu em outra instância')
 add('Socket fecha antes do maxDuration da Vercel',"socketMaxLifetimeSeconds: envInt('SOCKET_MAX_LIFETIME_SECONDS', process.env.VERCEL ? 270 : 0)" in rd('services/shared/src/config.ts') and "ws.close(1012, 'max-lifetime')" in realtime,'270 s < maxDuration 300 s')
 
+# 4.0 (#50): motion respects reduced-motion and the modal exit animation never leaves stale content behind.
+css=rd('apps/central-web/app.css'); appjs=rd('apps/central-web/app.js')
+add('Animações respeitam prefers-reduced-motion','@media (prefers-reduced-motion: reduce)' in css and 'reducedMotion.matches' in appjs,'CSS + fechamento imediato do modal')
+add('Modal cancela limpeza ao reabrir durante a saída','function finishModalClose' in appjs and 'clearTimeout(modalCloseTimer)' in appjs and 'isModalClosing()' in appjs,'conteúdo novo não é apagado pelo timer')
+cw_versions={re.search(r'app\.css\?v=(central-web-\d+)',rd(f'apps/central-web/{h}')).group(1) for h in ('index.html','scalar.html','webhook-guide.html')}
+add('app.css com a mesma versão nas três páginas',len(cw_versions)==1,', '.join(sorted(cw_versions)))
+
 report={'tool':'V301-Regression-QA.py','passed':sum(x['passed'] for x in R),'failed':sum(not x['passed'] for x in R),'results':R}
 (ROOT/'test-results').mkdir(exist_ok=True); (ROOT/'test-results/v301-regression.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
 sys.exit(1 if report['failed'] else 0)
