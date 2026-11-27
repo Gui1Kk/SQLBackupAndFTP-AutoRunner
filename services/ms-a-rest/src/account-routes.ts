@@ -6,7 +6,7 @@ import { DomainError } from '../../shared/src/problem.ts';
 import { config } from '../../shared/src/config.ts';
 import { writeAudit } from '../../shared/src/audit.ts';
 import { assertAccountAccess } from '../../shared/src/authz.ts';
-import { isPlatformOwnerEmail, platformOwnerSql } from '../../shared/src/platform-owner.ts';
+import { isPlatformOwnerEmail } from '../../shared/src/platform-owner.ts';
 import {
   AvatarError, BRAZIL_UF, MAX_AVATAR_BYTES, isValidCnpj, isValidCpf, normalizeCnpj, normalizeCpf,
   normalizePhone, sanitizeAvatar,
@@ -31,7 +31,6 @@ const PROFILE_FIELDS = {
   city: 'city',
   stateUf: 'state_uf',
   contactPhone: 'contact_phone',
-  organizationId: 'organization_id',
 };
 
 // Account routes act on the signed-in human only: API keys and agents never reach them.
@@ -47,26 +46,18 @@ async function requireAccount(req) {
   };
 }
 
-function accountOrganizationsSql(filterById) {
-  return `select o.id, o.name from ar_organizations o
-    where o.status='active'
-      and (${platformOwnerSql('$1')}
-           or exists(select 1 from ar_user_roles r where r.user_id=$1 and r.active=true and r.organization_id=o.id))
-      ${filterById ? 'and o.id=$2' : ''}
-    order by o.name limit 200`;
-}
-
 function profileView(row) {
   const profile = row || { account_type: 'personal' };
   return Object.fromEntries(Object.entries(PROFILE_FIELDS).map(([key, column]) => [key, profile[column] ?? null]));
 }
 
 async function accountView(account) {
-  const [profile, avatar, user, organizations] = await Promise.all([
+  const [profile, avatar, user, company] = await Promise.all([
     one('select * from ar_account_profiles where user_id=$1', [account.user.id]),
     one('select sha256, updated_at, width, height from ar_account_avatars where user_id=$1', [account.user.id]),
     one('select id, name, email, "emailVerified", "createdAt" from "user" where id=$1', [account.user.id]),
-    many(accountOrganizationsSql(false), [account.user.id]),
+    one(`select t.id, t.name, t.status, t.access_expires_at, m.role from ar_tenant_members m
+          join ar_tenants t on t.id=m.tenant_id where m.user_id=$1`, [account.user.id]),
   ]);
   return {
     user: {
@@ -80,9 +71,9 @@ async function accountView(account) {
     avatar: avatar
       ? { url: `/api/v1/account/avatar?v=${avatar.sha256.slice(0, 16)}`, width: avatar.width, height: avatar.height, updatedAt: avatar.updated_at }
       : null,
-    organizations,
+    company: company ? { id: company.id, name: company.name, role: company.role } : null,
     platformAdmin: isPlatformOwnerEmail(user?.email ?? account.user.email),
-    access: { status: profile?.access_status || 'active', expiresAt: profile?.access_expires_at || null },
+    access: { status: profile?.access_status || 'active', expiresAt: company?.access_expires_at || null },
   };
 }
 
@@ -135,7 +126,6 @@ export function registerAccountRoutes(app) {
           city: text(120),
           stateUf: { anyOf: [{ type: 'string', enum: [...BRAZIL_UF] }, { type: 'null' }] },
           contactPhone: text(30),
-          organizationId: { anyOf: [{ type: 'string', format: 'uuid' }, { type: 'null' }] },
         },
       },
     },
@@ -161,10 +151,6 @@ export function registerAccountRoutes(app) {
     next.contactPhone = assertPhone(next.contactPhone, 'Telefone de contato');
     if (body.accountType === 'personal' && !next.fullName) throw new DomainError('FULL_NAME_REQUIRED', 'Informe o nome completo.', 400);
     if (body.accountType === 'business' && !next.legalName) throw new DomainError('LEGAL_NAME_REQUIRED', 'Informe a razão social.', 400);
-    if (next.organizationId && next.organizationId !== current.organizationId) {
-      const allowed = await one(accountOrganizationsSql(true), [account.user.id, next.organizationId]);
-      if (!allowed) throw new DomainError('FORBIDDEN_SCOPE', 'Organização fora do seu escopo.', 403);
-    }
     const name = body.name === undefined ? undefined : cleanText(body.name);
     if (body.name !== undefined && (!name || name.length < 2)) throw new DomainError('INVALID_NAME', 'Informe um nome válido.', 400);
 

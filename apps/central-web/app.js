@@ -1,7 +1,7 @@
 const $ = (q) => document.querySelector(q);
 const $$ = (q) => [...document.querySelectorAll(q)];
 
-const VALID_VIEWS = new Set(['dashboard', 'organizations', 'clients', 'machines', 'commands', 'enrollment', 'webhooks', 'admin']);
+const VALID_VIEWS = new Set(['dashboard', 'organizations', 'clients', 'machines', 'commands', 'enrollment', 'webhooks', 'admin', 'users']);
 
 const ROLE_PERMISSIONS = {
   platform_owner: ['*'],
@@ -11,7 +11,7 @@ const ROLE_PERMISSIONS = {
     'jobs:read', 'jobs:execute', 'jobs:create', 'jobs:update', 'jobs:delete',
     'executions:read', 'executions:cancel', 'executions:delete',
     'diagnostics:read', 'diagnostics:request', 'webhooks:read', 'webhooks:manage',
-    'audit:read', 'integrations:manage',
+    'audit:read', 'integrations:manage', 'users:manage',
   ],
   support_operator: [
     'clients:read', 'machines:read', 'agents:read', 'jobs:read',
@@ -24,7 +24,8 @@ const ROLE_PERMISSIONS = {
 const state = {
   me: null,
   account: null,
-  adminUsers: [],
+  companies: [],
+  users: [],
   principal: null,
   summary: null,
   organizations: [],
@@ -208,8 +209,10 @@ function handleUnauthorized(message = 'Sua sessão expirou. Faça login novament
   state.enrollmentToken = '';
 
   state.account = null;
-  state.adminUsers = [];
-  $('#adminUsersTable').replaceChildren();
+  state.companies = [];
+  state.users = [];
+  $('#companiesTable').replaceChildren();
+  $('#usersTable').replaceChildren();
   $('#userBadge').textContent = '';
   $('#userAvatar').replaceChildren();
   $('#summary').replaceChildren();
@@ -441,7 +444,7 @@ async function signup(event) {
 }
 
 function showNoAccessState() {
-  $('#summary').innerHTML = `<div class="empty no-access"><strong>Sua conta ainda não tem acesso a uma organização.</strong>
+  $('#summary').innerHTML = `<div class="empty no-access"><strong>Sua conta ainda não está vinculada a uma empresa.</strong>
     <span>Peça ao administrador da Central para vincular seu usuário. Enquanto isso, complete seu perfil em <button type="button" class="text-button" data-open-account>Minha conta</button>.</span></div>`;
   $('#summary').querySelector('[data-open-account]').onclick = () => openAccountCenter();
   $('#dashboardMachines').replaceChildren();
@@ -474,7 +477,6 @@ function describeUserAgent(ua) {
 function accountProfilePanel(account) {
   const p = account.profile;
   const business = p.accountType === 'business';
-  const orgOptions = ['<option value="">Nenhuma</option>', ...account.organizations.map((org) => `<option value="${esc(org.id)}" ${org.id === p.organizationId ? 'selected' : ''}>${esc(org.name)}</option>`)].join('');
   const ufOptions = ['<option value="">—</option>', ...BRAZIL_UF.map((uf) => `<option value="${uf}" ${uf === p.stateUf ? 'selected' : ''}>${uf}</option>`)].join('');
   return `<form id="accountProfileForm" class="tab-panel">
     <div class="form-grid">
@@ -500,7 +502,6 @@ function accountProfilePanel(account) {
         ${accountField('Endereço', 'addressLine', p.addressLine, { max: 240, auto: 'street-address' })}
         ${accountField('Cidade', 'city', p.city, { max: 120, auto: 'address-level2' })}
         <label>UF<select name="stateUf">${ufOptions}</select></label>
-        <label>Organização vinculada<select name="organizationId">${orgOptions}</select></label>
       </div>
     </div>
     <div class="inline-actions"><button type="submit" class="primary">Salvar perfil</button></div>
@@ -600,7 +601,7 @@ function bindAccountPanel(tab, panel) {
       const value = (key) => { const v = String(data.get(key) ?? '').trim(); return v || null; };
       const accountType = value('accountType');
       const keys = accountType === 'business'
-        ? ['legalName', 'tradeName', 'cnpj', 'contactPhone', 'billingEmail', 'technicalEmail', 'addressLine', 'city', 'stateUf', 'organizationId']
+        ? ['legalName', 'tradeName', 'cnpj', 'contactPhone', 'billingEmail', 'technicalEmail', 'addressLine', 'city', 'stateUf']
         : ['fullName', 'cpf', 'phone', 'jobTitle'];
       const payload = { accountType, ...Object.fromEntries(keys.map((key) => [key, value(key)])) };
       if (value('name')) payload.name = value('name');
@@ -696,9 +697,10 @@ function renderAccountCenter(tab = 'perfil') {
   const active = ACCOUNT_TABS.some(([id]) => id === tab) ? tab : 'perfil';
   const user = account.user;
   const kind = account.profile.accountType === 'business' ? 'Conta empresarial' : 'Conta pessoal';
+  const company = account.company ? ` · ${account.company.name} (${ROLE_LABELS[account.company.role] || account.company.role})` : '';
   const until = account.access?.expiresAt ? ` · Acesso até ${formatDay(account.access.expiresAt)}` : '';
   $('#modalBody').innerHTML = `<h2 id="modalTitle" tabindex="-1">Minha conta</h2>
-    <div class="account-head">${avatarMarkup(account, 'avatar-lg')}<div><strong>${esc(user.name || user.email)}</strong><p class="muted">${esc(user.email)} · ${esc(kind)}${esc(until)}</p></div></div>
+    <div class="account-head">${avatarMarkup(account, 'avatar-lg')}<div><strong>${esc(user.name || user.email)}</strong><p class="muted">${esc(user.email)} · ${esc(kind)}${esc(company)}${esc(until)}</p></div></div>
     <div class="section-tabs" role="tablist" aria-label="Seções da conta">${ACCOUNT_TABS.map(([id, label]) => `<button type="button" role="tab" class="tab-btn ${id === active ? 'active' : ''}" aria-selected="${id === active}" data-account-tab="${id}">${esc(label)}</button>`).join('')}</div>
     <div id="accountPanel"></div>`;
   const panel = $('#accountPanel');
@@ -726,8 +728,8 @@ async function openAccountCenter(tab = 'perfil') {
   }
 }
 
-// ---- Administrador da plataforma ----
-const ORG_ROLE_LABELS = { support_admin: 'Administrador do cliente', support_operator: 'Operador', viewer: 'Somente leitura', auditor: 'Auditor' };
+// ---- Empresas (dono da plataforma) e Usuários (dono e Administrador da empresa) ----
+const ROLE_LABELS = { support_admin: 'Administrador', support_operator: 'Operador', viewer: 'Somente leitura', auditor: 'Auditor' };
 const BR_TZ = 'America/Sao_Paulo';
 const DAY_MS = 86400000;
 
@@ -744,146 +746,95 @@ function accessExpiry(day) {
   return day ? `${day}T23:59:59-03:00` : null;
 }
 
-function accessEnded(user) {
-  return Boolean(user.access.expiresAt) && new Date(user.access.expiresAt).getTime() <= Date.now();
-}
-
-function adminAccessState(user) {
-  const current = user.access.state;
-  if (current === 'active' && user.access.expiresAt && new Date(user.access.expiresAt).getTime() - Date.now() <= 7 * DAY_MS) return 'soon';
-  return current;
-}
-
 function randomPassword() {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
   return Array.from(crypto.getRandomValues(new Uint32Array(16)), (n) => alphabet[n % alphabet.length]).join('');
 }
 
-async function loadAdminUsers() {
+function isCompanyAdmin() {
+  return state.principal?.role === 'support_admin';
+}
+
+function canManageUsers() {
+  return isPlatformOwner() || isCompanyAdmin();
+}
+
+function companyAccessState(company) {
+  if (company.state === 'active' && company.accessExpiresAt && new Date(company.accessExpiresAt).getTime() - Date.now() <= 7 * DAY_MS) return 'soon';
+  return company.state;
+}
+
+async function loadCompanies() {
   if (!isPlatformOwner()) return false;
-  const container = $('#adminUsersTable');
-  if (!state.adminUsers.length) container.innerHTML = '<div class="loading-box">Carregando usuários…</div>';
+  const container = $('#companiesTable');
+  if (!state.companies.length) container.innerHTML = '<div class="loading-box">Carregando empresas…</div>';
   try {
-    const data = await json('/api/v1/admin/users', { method: 'GET' });
-    state.adminUsers = data?.items || [];
-    renderAdminUsers();
+    state.companies = (await json('/api/v1/admin/companies', { method: 'GET' }))?.items || [];
+    renderCompanies();
   } catch (error) {
     if (!isAbortError(error)) container.innerHTML = `<div class="info-banner err">${esc(error.message)}</div>`;
   }
   return true;
 }
 
-function renderAdminUsers() {
-  const container = $('#adminUsersTable');
-  const filter = searchText($('#adminUserFilter').value);
-  const wanted = $('#adminUserState').value;
-  const users = state.adminUsers.filter((user) => {
-    const current = adminAccessState(user);
-    const matches = current === wanted || (wanted === 'active' && current === 'soon') || (wanted === 'expired' && accessEnded(user));
-    if (wanted && !matches) return false;
-    if (!filter) return true;
-    return searchText([user.name, user.email, user.fullName, user.legalName, user.cpf, user.cnpj, user.organization?.name].join(' ')).includes(filter);
+function renderCompanies() {
+  const container = $('#companiesTable');
+  const filter = searchText($('#companyFilter').value);
+  const wanted = $('#companyState').value;
+  const companies = state.companies.filter((company) => {
+    const current = companyAccessState(company);
+    if (wanted && current !== wanted && !(wanted === 'active' && current === 'soon')) return false;
+    return !filter || searchText(company.name).includes(filter);
   });
-  $('#adminUserCount').textContent = `${number.format(users.length)} de ${number.format(state.adminUsers.length)} usuários`;
-  const rows = users.map((user) => {
-    const current = adminAccessState(user);
-    const doc = user.accountType === 'business' ? (user.cnpj ? `CNPJ ${formatCnpj(user.cnpj)}` : 'PJ') : (user.cpf ? `CPF ${formatCpf(user.cpf)}` : 'PF');
-    const org = user.platformAdmin ? 'Plataforma (todas)' : user.organization ? `${user.organization.name} · ${ORG_ROLE_LABELS[user.organization.role] || user.organization.role}` : 'Sem organização';
-    const actions = [`<button type="button" class="small ghost" data-admin-edit="${esc(user.id)}">Editar</button>`];
-    if (user.id !== state.principal?.userId) actions.push(`<button type="button" class="small ghost" data-admin-password="${esc(user.id)}">Senha</button>`);
-    if (!user.platformAdmin) {
-      actions.push(user.access.status === 'inactive'
-        ? `<button type="button" class="small ghost" data-admin-toggle="${esc(user.id)}">Reativar</button>`
-        : `<button type="button" class="small ghost danger-text" data-admin-toggle="${esc(user.id)}">Inativar</button>`);
-    }
-    return `<tr data-row-key="${esc(user.id)}" data-row-sig="${esc(`${current}|${user.access.expiresAt}|${user.organization?.id}`)}">
-      <td>${esc(user.name)}<br><span class="muted">${esc(user.email)}</span></td>
-      <td>${esc(doc)}</td>
-      <td>${esc(org)}</td>
-      <td>${user.platformAdmin ? '<span class="status active">Administrador</span>' : `${status(current)}<br><span class="muted">${esc(!user.access.expiresAt ? 'sem limite' : `${accessEnded(user) ? 'expirou em' : 'até'} ${formatDay(user.access.expiresAt)}`)}</span>`}</td>
-      <td>${esc(user.lastActiveAt ? formatDate(user.lastActiveAt) : 'Nunca')}</td>
-      <td><div class="inline-actions">${actions.join('')}</div></td></tr>`;
+  $('#companyCount').textContent = `${number.format(companies.length)} de ${number.format(state.companies.length)} empresas`;
+  const rows = companies.map((company) => {
+    const current = companyAccessState(company);
+    const ended = company.accessExpiresAt && new Date(company.accessExpiresAt).getTime() <= Date.now();
+    const until = !company.accessExpiresAt ? 'sem limite' : `${ended ? 'expirou em' : 'até'} ${formatDay(company.accessExpiresAt)}`;
+    const toggle = company.status === 'inactive'
+      ? `<button type="button" class="small ghost" data-company-toggle="${esc(company.id)}">Reativar</button>`
+      : `<button type="button" class="small ghost danger-text" data-company-toggle="${esc(company.id)}">Inativar</button>`;
+    return `<tr data-row-key="${esc(company.id)}" data-row-sig="${esc(`${current}|${company.accessExpiresAt}|${company.users}|${company.organizations}`)}">
+      <td>${esc(company.name)}</td>
+      <td>${status(current)}<br><span class="muted">${esc(until)}</span></td>
+      <td>${number.format(company.organizations)}</td>
+      <td>${number.format(company.users)}</td>
+      <td>${esc(company.lastActiveAt ? formatDate(company.lastActiveAt) : 'Nunca')}</td>
+      <td><div class="inline-actions"><button type="button" class="small ghost" data-company-edit="${esc(company.id)}">Editar</button>${toggle}</div></td></tr>`;
   });
-  container.innerHTML = table(['Usuário', 'Documento', 'Organização', 'Acesso', 'Último acesso', 'Ações'], rows, { empty: 'Nenhum usuário encontrado.' });
-  flashChangedRows(container, 'admin-users');
-  const byId = (id) => state.adminUsers.find((user) => user.id === id);
-  container.querySelectorAll('[data-admin-edit]').forEach((button) => { button.onclick = () => openAdminUserForm(byId(button.dataset.adminEdit)); });
-  container.querySelectorAll('[data-admin-password]').forEach((button) => { button.onclick = () => openAdminPassword(byId(button.dataset.adminPassword)); });
-  container.querySelectorAll('[data-admin-toggle]').forEach((button) => { button.onclick = () => toggleAdminUser(button, byId(button.dataset.adminToggle)); });
+  container.innerHTML = table(['Empresa', 'Acesso', 'Organizações', 'Usuários', 'Último acesso', 'Ações'], rows, { empty: 'Nenhuma empresa cadastrada.' });
+  flashChangedRows(container, 'companies');
+  const byId = (id) => state.companies.find((company) => company.id === id);
+  container.querySelectorAll('[data-company-edit]').forEach((button) => { button.onclick = () => openCompanyForm(byId(button.dataset.companyEdit)); });
+  container.querySelectorAll('[data-company-toggle]').forEach((button) => {
+    button.onclick = async () => {
+      const company = byId(button.dataset.companyToggle);
+      if (!company || button.disabled) return;
+      const next = company.status === 'inactive' ? 'active' : 'inactive';
+      button.disabled = true;
+      setBusy(button, true);
+      try {
+        await json(`/api/v1/admin/companies/${encodeURIComponent(company.id)}`, { method: 'PATCH', body: JSON.stringify({ status: next }) });
+        toast(next === 'inactive' ? 'Empresa inativada; os usuários dela foram desconectados.' : 'Empresa reativada.');
+        await loadCompanies();
+      } catch (error) {
+        if (!isAbortError(error)) toast(error.message, 6000, { error: true });
+        if (button.isConnected) { button.disabled = false; setBusy(button, false); }
+      }
+    };
+  });
 }
 
-async function toggleAdminUser(button, user) {
-  if (!user || button.disabled) return;
-  const accessStatus = user.access.status === 'inactive' ? 'active' : 'inactive';
-  button.disabled = true;
-  setBusy(button, true);
-  try {
-    await json(`/api/v1/admin/users/${encodeURIComponent(user.id)}`, { method: 'PATCH', body: JSON.stringify({ accessStatus }) });
-    toast(accessStatus === 'inactive' ? 'Usuário inativado e sessões encerradas.' : 'Usuário reativado.');
-    await loadAdminUsers();
-  } catch (error) {
-    if (!isAbortError(error)) toast(error.message, 6000, { error: true });
-    if (button.isConnected) { button.disabled = false; setBusy(button, false); }
-  }
-}
-
-function openAdminUserForm(user) {
-  const editing = Boolean(user);
-  const u = user || { accountType: 'business', access: { status: 'active', expiresAt: null }, organization: null };
-  const business = u.accountType === 'business';
-  const orgOptions = ['<option value="">Sem organização</option>', ...state.organizations.map((org) => `<option value="${esc(org.id)}" ${org.id === u.organization?.id ? 'selected' : ''}>${esc(org.name)}</option>`)].join('');
-  const roleOptions = Object.entries(ORG_ROLE_LABELS).map(([role, label]) => `<option value="${role}" ${role === (u.organization?.role || 'support_admin') ? 'selected' : ''}>${esc(label)}</option>`).join('');
-  const access = u.platformAdmin ? '<p class="muted">A conta do administrador da plataforma não expira e não pode ser inativada.</p>' : `
-    <div class="form-grid">
-      <label>Acesso liberado até<input name="accessUntil" type="date" value="${esc(dateInputValue(u.access.expiresAt))}"></label>
-      <label>Situação<select name="accessStatus"><option value="active" ${u.access.status === 'inactive' ? '' : 'selected'}>Ativo</option><option value="inactive" ${u.access.status === 'inactive' ? 'selected' : ''}>Inativo</option></select></label>
+function accessDateFields(expiresAt, status) {
+  return `<div class="form-grid">
+      <label>Acesso liberado até<input name="accessUntil" type="date" value="${esc(dateInputValue(expiresAt))}"></label>
+      <label>Situação<select name="status"><option value="active" ${status === 'inactive' ? '' : 'selected'}>Ativa</option><option value="inactive" ${status === 'inactive' ? 'selected' : ''}>Inativa</option></select></label>
     </div>
     <div class="inline-actions"><button type="button" class="small ghost" data-extend="30">+30 dias</button><button type="button" class="small ghost" data-extend="365">+1 ano</button><button type="button" class="small ghost" data-extend="0">Sem limite</button></div>
-    <p class="muted">Depois dessa data o login é recusado e as sessões abertas são encerradas. Em branco, o acesso não tem limite.</p>`;
-  formModal(editing ? `Editar ${u.name}` : 'Novo usuário', `
-    <div class="form-grid">
-      <label>Tipo de conta<select name="accountType"><option value="business" ${business ? 'selected' : ''}>Empresarial (PJ)</option><option value="personal" ${business ? '' : 'selected'}>Pessoal (PF)</option></select></label>
-      ${textInput('Nome de exibição', 'name', u.name || '', { min: 2, max: 120 })}
-      <label><span data-holder-label>${business ? 'Razão social' : 'Nome completo'}</span><input name="holder" value="${esc((business ? u.legalName : u.fullName) || '')}" maxlength="200"></label>
-      <label><span data-doc-label>${business ? 'CNPJ' : 'CPF'}</span><input name="document" value="${esc(business ? formatCnpj(u.cnpj) : formatCpf(u.cpf))}" maxlength="24"></label>
-      <label>E-mail de login<input name="email" type="email" value="${esc(u.email || '')}" maxlength="254" autocomplete="off" required></label>
-      <label>Telefone / WhatsApp<input name="phone" type="tel" value="${esc(u.phone || '')}" maxlength="30" placeholder="(11) 91234-5678"></label>
-      ${editing ? '' : `<label>Senha inicial<input name="password" type="text" minlength="12" maxlength="128" autocomplete="off" spellcheck="false" required value="${esc(randomPassword())}"></label><p class="muted">Envie a senha ao cliente; ele pode trocá-la em Minha conta.</p>`}
-      ${u.platformAdmin ? '' : `<label>Organização<select name="organizationId">${orgOptions}</select></label><label>Papel na organização<select name="role">${roleOptions}</select></label>`}
-    </div>
-    ${access}`, async (fd) => {
-    const value = (key) => { const v = String(fd.get(key) ?? '').trim(); return v || null; };
-    const accountType = value('accountType');
-    const payload = {
-      accountType,
-      name: value('name'),
-      email: value('email'),
-      phone: value('phone'),
-      [accountType === 'business' ? 'legalName' : 'fullName']: value('holder'),
-      [accountType === 'business' ? 'cnpj' : 'cpf']: value('document'),
-    };
-    if (!u.platformAdmin) {
-      payload.organizationId = value('organizationId');
-      if (payload.organizationId) payload.role = value('role');
-      payload.accessStatus = value('accessStatus');
-      payload.accessExpiresAt = accessExpiry(value('accessUntil'));
-    }
-    if (editing) {
-      await json(`/api/v1/admin/users/${encodeURIComponent(u.id)}`, { method: 'PATCH', body: JSON.stringify(payload) });
-      toast('Usuário atualizado.');
-    } else {
-      payload.password = value('password');
-      await json('/api/v1/admin/users', { method: 'POST', body: JSON.stringify(payload) });
-      toast('Usuário criado. Envie o e-mail e a senha inicial ao cliente.', 6000);
-    }
-  }, { submitLabel: editing ? 'Salvar' : 'Criar usuário', refresh: loadAdminUsers });
-  const form = $('#dynamicForm');
-  const type = form.querySelector('select[name="accountType"]');
-  type.onchange = () => {
-    const isBusiness = type.value === 'business';
-    form.querySelector('[data-holder-label]').textContent = isBusiness ? 'Razão social' : 'Nome completo';
-    form.querySelector('[data-doc-label]').textContent = isBusiness ? 'CNPJ' : 'CPF';
-  };
+    <p class="muted">Depois dessa data nenhum usuário da empresa entra, e as sessões abertas são encerradas. Em branco, o acesso não tem limite.</p>`;
+}
+
+function bindAccessDateButtons(form) {
   form.querySelectorAll('[data-extend]').forEach((button) => {
     button.onclick = () => {
       const input = form.querySelector('input[name="accessUntil"]');
@@ -897,14 +848,185 @@ function openAdminUserForm(user) {
   });
 }
 
-function openAdminPassword(user) {
+// Profile fields shared by the company's first Administrador and by every user form.
+function personFields(u, { prefix = '', withPassword = false } = {}) {
+  const business = u.accountType === 'business';
+  return `<label>Tipo de conta<select name="${prefix}accountType"><option value="business" ${business ? 'selected' : ''}>Empresarial (PJ)</option><option value="personal" ${business ? '' : 'selected'}>Pessoal (PF)</option></select></label>
+      ${textInput('Nome de exibição', `${prefix}name`, u.name || '', { min: 2, max: 120 })}
+      <label><span data-holder-label>${business ? 'Razão social' : 'Nome completo'}</span><input name="${prefix}holder" value="${esc((business ? u.legalName : u.fullName) || '')}" maxlength="200"></label>
+      <label><span data-doc-label>${business ? 'CNPJ' : 'CPF'}</span><input name="${prefix}document" value="${esc(business ? formatCnpj(u.cnpj) : formatCpf(u.cpf))}" maxlength="24"></label>
+      <label>E-mail de login<input name="${prefix}email" type="email" value="${esc(u.email || '')}" maxlength="254" autocomplete="off" required${u.platformAdmin ? ' readonly' : ''}></label>
+      <label>Telefone / WhatsApp<input name="${prefix}phone" type="tel" value="${esc(u.phone || '')}" maxlength="30" placeholder="(11) 91234-5678"></label>
+      ${withPassword ? `<label>Senha inicial<input name="${prefix}password" type="text" minlength="12" maxlength="128" autocomplete="off" spellcheck="false" required value="${esc(randomPassword())}"></label><p class="muted">Envie a senha à pessoa; ela pode trocá-la em Minha conta.</p>` : ''}`;
+}
+
+function readPerson(fd, prefix = '') {
+  const value = (key) => { const v = String(fd.get(prefix + key) ?? '').trim(); return v || null; };
+  const accountType = value('accountType');
+  const person = {
+    accountType,
+    name: value('name'),
+    email: value('email'),
+    phone: value('phone'),
+    [accountType === 'business' ? 'legalName' : 'fullName']: value('holder'),
+    [accountType === 'business' ? 'cnpj' : 'cpf']: value('document'),
+  };
+  if (fd.has(prefix + 'password')) person.password = value('password');
+  return person;
+}
+
+function bindPersonType(form) {
+  const type = form.querySelector('select[name$="accountType"]');
+  type.onchange = () => {
+    const isBusiness = type.value === 'business';
+    form.querySelector('[data-holder-label]').textContent = isBusiness ? 'Razão social' : 'Nome completo';
+    form.querySelector('[data-doc-label]').textContent = isBusiness ? 'CNPJ' : 'CPF';
+  };
+}
+
+function openCompanyForm(company) {
+  const editing = Boolean(company);
+  const c = company || { status: 'active', accessExpiresAt: null };
+  formModal(editing ? `Editar ${c.name}` : 'Nova empresa', `
+    ${textInput('Nome da empresa', 'name', c.name || '', { min: 2, max: 200 })}
+    ${accessDateFields(c.accessExpiresAt, c.status)}
+    ${editing ? '' : `<h3>Administrador da empresa</h3><p class="muted">Primeiro acesso da empresa. Depois, ele cria os demais usuários em Usuários.</p><div class="form-grid">${personFields({ accountType: 'personal' }, { prefix: 'admin_', withPassword: true })}</div>`}`, async (fd) => {
+    const body = { name: String(fd.get('name') || '').trim(), status: fd.get('status'), accessExpiresAt: accessExpiry(String(fd.get('accessUntil') || '')) };
+    if (editing) {
+      await json(`/api/v1/admin/companies/${encodeURIComponent(c.id)}`, { method: 'PATCH', body: JSON.stringify(body) });
+      toast('Empresa atualizada.');
+    } else {
+      await json('/api/v1/admin/companies', { method: 'POST', body: JSON.stringify({ ...body, admin: readPerson(fd, 'admin_') }) });
+      toast('Empresa criada. Envie o e-mail e a senha inicial ao administrador dela.', 6000);
+    }
+  }, { submitLabel: editing ? 'Salvar' : 'Criar empresa', refresh: loadCompanies });
+  const form = $('#dynamicForm');
+  bindAccessDateButtons(form);
+  if (!editing) bindPersonType(form);
+}
+
+async function loadUsers() {
+  if (!canManageUsers()) return false;
+  const container = $('#usersTable');
+  if (!state.users.length) container.innerHTML = '<div class="loading-box">Carregando usuários…</div>';
+  try {
+    const [users, companies] = await Promise.all([
+      json('/api/v1/users', { method: 'GET' }),
+      isPlatformOwner() ? json('/api/v1/admin/companies', { method: 'GET' }) : null,
+    ]);
+    state.users = users?.items || [];
+    if (companies) state.companies = companies.items || [];
+    renderUserCompanyFilter();
+    renderUsers();
+  } catch (error) {
+    if (!isAbortError(error)) container.innerHTML = `<div class="info-banner err">${esc(error.message)}</div>`;
+  }
+  return true;
+}
+
+function renderUserCompanyFilter() {
+  const select = $('#userCompanyFilter');
+  select.closest('label').classList.toggle('hidden', !isPlatformOwner());
+  if (!isPlatformOwner()) return;
+  const current = select.value;
+  select.innerHTML = ['<option value="">Todas as empresas</option>', ...state.companies.map((company) => `<option value="${esc(company.id)}">${esc(company.name)}</option>`)].join('');
+  select.value = state.companies.some((company) => company.id === current) ? current : '';
+}
+
+function renderUsers() {
+  const container = $('#usersTable');
+  const filter = searchText($('#userFilter').value);
+  const company = isPlatformOwner() ? $('#userCompanyFilter').value : '';
+  const users = state.users.filter((user) => {
+    if (company && user.company?.id !== company) return false;
+    if (!filter) return true;
+    return searchText([user.name, user.email, user.fullName, user.legalName, user.cpf, user.cnpj, user.company?.name].join(' ')).includes(filter);
+  });
+  $('#userCount').textContent = `${number.format(users.length)} de ${number.format(state.users.length)} usuários`;
+  const headers = isPlatformOwner() ? ['Usuário', 'Empresa', 'Papel', 'Situação', 'Último acesso', 'Ações'] : ['Usuário', 'Papel', 'Situação', 'Último acesso', 'Ações'];
+  const rows = users.map((user) => {
+    const self = user.id === state.principal?.userId;
+    const actions = [`<button type="button" class="small ghost" data-user-edit="${esc(user.id)}">Editar</button>`];
+    if (!self) actions.push(`<button type="button" class="small ghost" data-user-password="${esc(user.id)}">Senha</button>`);
+    if (!self && !user.platformAdmin) {
+      actions.push(user.accessStatus === 'inactive'
+        ? `<button type="button" class="small ghost" data-user-toggle="${esc(user.id)}">Reativar</button>`
+        : `<button type="button" class="small ghost danger-text" data-user-toggle="${esc(user.id)}">Inativar</button>`);
+    }
+    const role = user.platformAdmin ? 'Administrador da plataforma' : ROLE_LABELS[user.role] || 'Sem empresa';
+    return `<tr data-row-key="${esc(user.id)}" data-row-sig="${esc(`${user.accessStatus}|${user.role}|${user.company?.id}`)}">
+      <td>${esc(user.name)}<br><span class="muted">${esc(user.email)}</span></td>
+      ${isPlatformOwner() ? `<td>${esc(user.platformAdmin ? '—' : user.company?.name || 'Sem empresa')}</td>` : ''}
+      <td>${esc(role)}</td>
+      <td>${status(user.accessStatus)}</td>
+      <td>${esc(user.lastActiveAt ? formatDate(user.lastActiveAt) : 'Nunca')}</td>
+      <td><div class="inline-actions">${actions.join('')}</div></td></tr>`;
+  });
+  container.innerHTML = table(headers, rows, { empty: 'Nenhum usuário encontrado.' });
+  flashChangedRows(container, 'users');
+  const byId = (id) => state.users.find((user) => user.id === id);
+  container.querySelectorAll('[data-user-edit]').forEach((button) => { button.onclick = () => openUserForm(byId(button.dataset.userEdit)); });
+  container.querySelectorAll('[data-user-password]').forEach((button) => { button.onclick = () => openUserPassword(byId(button.dataset.userPassword)); });
+  container.querySelectorAll('[data-user-toggle]').forEach((button) => {
+    button.onclick = async () => {
+      const user = byId(button.dataset.userToggle);
+      if (!user || button.disabled) return;
+      const accessStatus = user.accessStatus === 'inactive' ? 'active' : 'inactive';
+      button.disabled = true;
+      setBusy(button, true);
+      try {
+        await json(`/api/v1/users/${encodeURIComponent(user.id)}`, { method: 'PATCH', body: JSON.stringify({ accessStatus }) });
+        toast(accessStatus === 'inactive' ? 'Usuário inativado e sessões encerradas.' : 'Usuário reativado.');
+        await loadUsers();
+      } catch (error) {
+        if (!isAbortError(error)) toast(error.message, 6000, { error: true });
+        if (button.isConnected) { button.disabled = false; setBusy(button, false); }
+      }
+    };
+  });
+}
+
+function openUserForm(user) {
+  const editing = Boolean(user);
+  const u = user || { accountType: 'personal', accessStatus: 'active', role: 'support_operator' };
+  const self = editing && u.id === state.principal?.userId;
+  const roleOptions = Object.entries(ROLE_LABELS).map(([role, label]) => `<option value="${role}" ${role === u.role ? 'selected' : ''}>${esc(label)}</option>`).join('');
+  const companyOptions = state.companies.map((company) => `<option value="${esc(company.id)}" ${company.id === u.company?.id ? 'selected' : ''}>${esc(company.name)}</option>`).join('');
+  const membership = u.platformAdmin ? '<p class="muted">O administrador da plataforma não pertence a nenhuma empresa.</p>' : `<div class="form-grid">
+      ${isPlatformOwner() ? `<label>Empresa<select name="companyId" required><option value="">Escolha a empresa</option>${companyOptions}</select></label>` : ''}
+      <label>Papel<select name="role"${self ? ' disabled' : ''}>${roleOptions}</select></label>
+      ${editing ? `<label>Situação<select name="accessStatus"${self ? ' disabled' : ''}><option value="active" ${u.accessStatus === 'inactive' ? '' : 'selected'}>Ativo</option><option value="inactive" ${u.accessStatus === 'inactive' ? 'selected' : ''}>Inativo</option></select></label>` : ''}
+    </div>
+    <p class="muted">Administrador cria usuários e organizações da empresa; Operador executa backups; Somente leitura e Auditor apenas consultam.</p>`;
+  formModal(editing ? `Editar ${u.name}` : 'Novo usuário', `
+    <div class="form-grid">${personFields(u, { withPassword: !editing })}</div>
+    ${membership}`, async (fd) => {
+    const payload = readPerson(fd);
+    if (editing && u.platformAdmin) delete payload.email;
+    if (!u.platformAdmin) {
+      if (isPlatformOwner()) payload.companyId = fd.get('companyId') || null;
+      if (!self) payload.role = fd.get('role');
+      if (editing && !self) payload.accessStatus = fd.get('accessStatus');
+    }
+    if (editing) {
+      await json(`/api/v1/users/${encodeURIComponent(u.id)}`, { method: 'PATCH', body: JSON.stringify(payload) });
+      toast('Usuário atualizado.');
+    } else {
+      await json('/api/v1/users', { method: 'POST', body: JSON.stringify(payload) });
+      toast('Usuário criado. Envie o e-mail e a senha inicial à pessoa.', 6000);
+    }
+  }, { submitLabel: editing ? 'Salvar' : 'Criar usuário', refresh: loadUsers });
+  bindPersonType($('#dynamicForm'));
+}
+
+function openUserPassword(user) {
   if (!user) return;
   formModal(`Nova senha para ${user.name}`, `
     <label>Nova senha<input name="password" type="text" minlength="12" maxlength="128" autocomplete="off" spellcheck="false" required value="${esc(randomPassword())}"></label>
-    <p class="muted">As sessões abertas desse usuário serão encerradas. Envie a nova senha ao cliente.</p>`, async (fd) => {
-    await json(`/api/v1/admin/users/${encodeURIComponent(user.id)}/password`, { method: 'POST', body: JSON.stringify({ password: fd.get('password') }) });
+    <p class="muted">As sessões abertas desse usuário serão encerradas. Envie a nova senha à pessoa.</p>`, async (fd) => {
+    await json(`/api/v1/users/${encodeURIComponent(user.id)}/password`, { method: 'POST', body: JSON.stringify({ password: fd.get('password') }) });
     toast('Senha redefinida.');
-  }, { submitLabel: 'Redefinir senha', refresh: loadAdminUsers });
+  }, { submitLabel: 'Redefinir senha', refresh: loadUsers });
 }
 
 async function login(event) {
@@ -956,8 +1078,9 @@ function applyPermissions() {
   const canManageIntegrations = can('integrations:manage');
   const canViewIntegrations = canViewWebhooks || canManageIntegrations;
 
-  $$('[data-new-organization]').forEach((btn) => btn.classList.toggle('hidden', !isPlatformOwner()));
+  $$('[data-new-organization]').forEach((btn) => btn.classList.toggle('hidden', !isCompanyAdmin()));
   $('#adminButton').classList.toggle('hidden', !isPlatformOwner());
+  $$('[data-view="users"]').forEach((btn) => btn.classList.toggle('hidden', !canManageUsers()));
   $('#newClient').classList.toggle('hidden', !can('clients:manage'));
   $$('[data-open-view="enrollment"]').forEach((btn) => btn.classList.toggle('hidden', !canEnroll));
   $$('[data-view="enrollment"]').forEach((btn) => btn.classList.toggle('hidden', !canEnroll));
@@ -974,7 +1097,8 @@ function applyPermissions() {
 }
 
 async function view(name, { updateHash = true } = {}) {
-  const target = VALID_VIEWS.has(name) && (name !== 'admin' || isPlatformOwner()) ? name : 'dashboard';
+  const allowed = name === 'admin' ? isPlatformOwner() : name === 'users' ? canManageUsers() : true;
+  const target = VALID_VIEWS.has(name) && allowed ? name : 'dashboard';
   state.view = target;
   if (target !== 'commands') {
     state.executionDeleteMode = false;
@@ -998,12 +1122,14 @@ async function view(name, { updateHash = true } = {}) {
     commands: ['Execuções', 'Acompanhe resultados de backup e comandos remotos.'],
     enrollment: ['Matrículas', 'Vincule um AutoRunner ao cliente correto.'],
     webhooks: ['Integrações', 'Gerencie webhooks e chaves de API.'],
-    admin: ['Administrador', 'Crie contas, defina até quando cada cliente acessa e inative cadastros.'],
+    admin: ['Empresas', 'Cadastre seus clientes da plataforma, o administrador de cada um e até quando cada empresa acessa.'],
+    users: ['Usuários', 'Crie usuários, defina o papel de cada um e inative acessos.'],
   };
   $('#title').textContent = map[target]?.[0] || target;
   $('#subtitle').textContent = map[target]?.[1] || '';
   $('#adminButton').toggleAttribute('aria-current', target === 'admin');
-  if (target === 'admin') return loadAdminUsers();
+  if (target === 'admin') return loadCompanies();
+  if (target === 'users') return loadUsers();
   if (target === 'commands') return loadCommands();
   if (target === 'webhooks') return loadIntegrations();
   return true;
@@ -1155,7 +1281,7 @@ function rowActions(type, id, allowed = true) {
 
 function renderOrganizations() {
   const container = $('#organizationsTable');
-  const allowManage = isPlatformOwner();
+  const allowManage = isCompanyAdmin();
   const rows = state.organizations.map((org) => `<tr><td>${esc(org.name)}</td><td>${status(org.status)}</td><td>${state.clients.filter((client) => client.organizationId === org.id).length}</td><td>${rowActions('organization', org.id, allowManage) || '—'}</td></tr>`);
   container.innerHTML = table(['Organização', 'Status', 'Clientes', 'Ações'], rows);
   if (allowManage) {
@@ -4047,9 +4173,12 @@ $('#signupForm').addEventListener('submit', signup);
 $$('[data-auth-mode]').forEach((button) => { button.onclick = () => setAuthMode(button.dataset.authMode); });
 $$('#signupForm input[name="signupType"]').forEach((radio) => { radio.onchange = syncSignupType; });
 $('#accountButton').onclick = () => { void openAccountCenter(); };
-$('#newAdminUser').onclick = () => openAdminUserForm(null);
-$('#adminUserFilter').addEventListener('input', debounce(renderAdminUsers, 180));
-$('#adminUserState').onchange = renderAdminUsers;
+$('#newCompany').onclick = () => openCompanyForm(null);
+$('#companyFilter').addEventListener('input', debounce(renderCompanies, 180));
+$('#companyState').onchange = renderCompanies;
+$('#newUser').onclick = () => openUserForm(null);
+$('#userFilter').addEventListener('input', debounce(renderUsers, 180));
+$('#userCompanyFilter').onchange = renderUsers;
 $('#logout').onclick = logout;
 
 function setTheme(dark) {
