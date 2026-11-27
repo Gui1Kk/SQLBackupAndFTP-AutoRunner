@@ -4,7 +4,7 @@ Atualizado em 2026-11-26.
 
 ## Marco
 
-- Versão em preparação para release `3.6.0` Stable (correções OneDrive + upgrade in-place + Issue `#47` em `feat/v360-remote-automation-logs-and-fixes`).
+- Versão atual: **3.6.0** Stable (`tag v3.6.0`), com `PR #65` (fecha `#47`: automação remota no boot, download de diagnóstico `.zip`, gerenciador de logs locais em `ProgramData\logs`, correção OneDrive Desktop e upgrade in-place), `#50` (animações) e `#51` (Central de Contas/Admin).
 - Release publicada anteriormente: **3.5.4** Stable (`tag v3.5.4`).
 - Issues `#5` a `#19` fechadas pelos PRs `#20` a `#29`.
 - `PR #31` (`e0d7512`): corrigida paginação GraphQL `CURSOR_INVALID` para aceitar `timestamptz::text` do PostgreSQL mantendo precisão de microssegundos.

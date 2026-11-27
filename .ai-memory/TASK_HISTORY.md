@@ -114,3 +114,11 @@
 - **Objetivo:** animações curtas (120–220 ms) em toda a Central Web e tela de acesso sem fundo chapado.
 - **Entregas:** tokens de movimento em `app.css`; botões com press e spinner (`aria-busy`); modal com entrada e saída (fechamento adiado em 140 ms, cancelado se reabrir) e troca de conteúdo animada via `MutationObserver`; views e abas com fade/rise; cards com entrada escalonada só na primeira renderização; linhas que mudam em tempo real piscam (assinatura por linha em `data-row-sig`); toast e indicador de conexão animados; `prefers-reduced-motion` desliga tudo. Login com gradientes, grade em CSS, lista de recursos e prévia decorativa da frota. `?v=central-web-5` (css) e `-6` (js).
 - **Verificação:** preview local claro/escuro e 1360/800 px, teste do ciclo do modal no navegador, `npm test` 14/14, `tsc` 0 erros, V300 e V301 verdes.
+
+- **`v3.6.0` Stable (`release/3.6.0`, pós `PR #65`)**:
+  - Bump de versão para `3.6.0`, rebuild nativo LLVM e geração dos pacotes em `dist\`:
+    - `SQLBackupAndFTP-AutoRunner-Setup-v3.6.0.exe` (`SHA-256: FA333D1D1A30E915DDC9E2512BF7A5F5F81692A14D56C09762887D087CAB89E3`)
+    - `SQLBackupAndFTP-AutoRunner-v3.6.0-ControlPlane.zip` (`SHA-256: ABA56EABE1AB23F9551FC321238D3D394BA093D8E06D761949AF0860D830699A`)
+    - `SQLBackupAndFTP-AutoRunner-v3.6.0-Portable.zip` (`SHA-256: EF10700690DAA0A1B99570BFE478998AFF07356E3F81AAA3861EDD942E7AB8E3`)
+    - `SQLBackupAndFTP-AutoRunner-v3.6.0-Source.zip` (`SHA-256: 1579EF58A8645CF8EAF505B91102CC5F6E8D5780BEC55518686C3D9DFC02B834`)
+  - Correções críticas mantidas e validadas sem full QA: destino Cloud Files OneDrive Desktop em `Export-AutoRunnerDiagnostics` (`-AllowCloudFilesReparsePoint`), suspensão preventiva de tarefas agendadas (`Remote Agent` e `AutoUpdate`), troca de CWD fora da pasta instalada e fallback transacional `Sync-ApplicationDirectoryInPlace` preservando registro `HKLM\...\RemoteAgent`, `ProgramData` e conexão com a Central.

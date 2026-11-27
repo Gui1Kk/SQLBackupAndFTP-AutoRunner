@@ -1,6 +1,17 @@
 # Changelog
 
-## Não lançado (main)
+## 3.6.0
+
+Gestão remota completa da automação no boot, download de diagnósticos `.zip`, gerenciador de logs locais (`#47`, `PR #65`), correções de OneDrive/upgrade in-place, animações (`#50`) e Central de Contas/Admin (`#51`):
+
+### Windows / Core, Updater & Setup
+- `Export-AutoRunnerDiagnostics` (`modules/AutoRunner.Core.psm1`): adicionado `-AllowCloudFilesReparsePoint` também na validação final do destino (linha 3454), liberando Desktop sincronizado no OneDrive (`0x9000001A`) sem abrir mão do bloqueio estrito contra junctions e links simbólicos.
+- Upgrade in-place transacional (`Setup-Wizard.ps1`, `Update-AutoRunner.ps1`, `Manager.ps1`, `AutoRunner.Core.psm1`, `AutoRunner.RemoteAgent.psm1`): `-WorkingDirectory` das tarefas agendadas e updater movido para `System32`/`$env:ProgramFiles`, lançamento destacado no fluxo interativo e silencioso do updater, suspensão preventiva das tarefas `Remote Agent` e `AutoUpdate`, encerramento em árvore no `Stop-ApplicationProcessesUnderPath`, captura explícita de exceções em `-Silent` com log `WORKER_EXIT`/`WORKER_FATAL`, e fallback transacional `Sync-ApplicationDirectoryInPlace` preservando `HKLM\...\RemoteAgent`, `ProgramData` e configurações.
+
+### Remote Agent, Control Plane & Central Web (`#47`)
+- **Automação remota no boot**: novas capabilities (`automationManage`, `diagnosticsDownload`, `localLogs`); publicação de `metadata.automation` no inventário e GraphQL (`Machine.metadata`); execução assíncrona como `SYSTEM` de `configureAutomation`, `repairAutomation`, `removeAutomation` e `validateAutomation` (bloqueando `Restore`); endpoints `POST /api/v1/machines/:machineId/automation/(configure|repair|remove|validate)` e configurador completo na aba **Máquinas**.
+- **Diagnóstico remoto (.zip)**: `Start-AsyncDiagnosticsTask` envia pacote `.zip` em base64 respeitando o limite WS de 1 MiB (compactando logs longos automaticamente se necessário), armazenado em `ar_diagnostics.payload` e servido autenticado em `GET /api/v1/commands/:commandId/diagnostic-download`.
+- **Gerenciador de logs locais**: comandos `listLocalLogs`, `readLocalLogs` e `deleteLocalLogs` sobre `C:\ProgramData\SQLBackupAndFTPAuto\logs` (incluindo `logs\jobs\`) com validação anti-traversal/anti-reparse (`Resolve-AgentLocalLogPath`), rotas `/api/v1/machines/:machineId/local-logs/(list|read|delete)` e seleção múltipla para download/exclusão na Central Web (`?v=central-web-15`).
 
 ### Central Web: animações e tela de acesso (#50, PR #54)
 - Animações curtas (120–220 ms) em botões, campos, navegação, views, abas, cards, toasts e modais (entrada, saída e troca de conteúdo), spinner em ações assíncronas e destaque das linhas que mudam em tempo real. `prefers-reduced-motion` desliga tudo.
