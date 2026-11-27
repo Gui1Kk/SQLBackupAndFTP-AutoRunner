@@ -1216,6 +1216,41 @@ function Clear-AgentDiscoveryCache {
     $script:JobEnvCacheExpiresUtc = [DateTime]::MinValue
 }
 
+function Set-AgentDiscoveryCacheState {
+    param(
+        $Install = $null,
+        $Jobs = $null,
+        $Env = $null,
+        [int]$TtlSeconds = 60
+    )
+    $ttl = if ($TtlSeconds -gt 0) { $TtlSeconds } else { $script:DiscoveryCacheTtlSeconds }
+    $expires = [DateTime]::UtcNow.AddSeconds($ttl)
+    $dir = ''
+    if ($null -ne $Install) {
+        $script:InstallCache = $Install
+        $script:InstallCacheExpiresUtc = $expires
+        $dir = [string](Get-AutoRunnerPropertyValue -InputObject $Install -Name 'InstallDir' -Default '')
+    }
+    if ($null -ne $Jobs) {
+        $script:JobsCache = $Jobs
+        if ($dir) { $script:JobsCacheInstallDir = $dir }
+        $script:JobsCacheExpiresUtc = $expires
+    }
+    if ($null -ne $Env) {
+        $script:JobEnvCache = $Env
+        if ($dir) { $script:JobEnvCacheInstallDir = $dir }
+        $script:JobEnvCacheExpiresUtc = $expires
+    }
+}
+
+function Get-AgentDiscoveryCacheState {
+    return [pscustomobject]@{
+        Install = $script:InstallCache
+        Jobs = $script:JobsCache
+        Environment = $script:JobEnvCache
+    }
+}
+
 function Resolve-AgentSqlBakInstall {
     param([switch]$ForceRefresh)
     Import-RemoteAgentCore
@@ -1460,15 +1495,7 @@ function Start-AsyncJobCommandTask {
             } else {
                 Resolve-AgentSqlBakInstall
             }
-            if ($null -ne $install) {
-                $script:InstallCache = $install
-                $script:InstallCacheExpiresUtc = [DateTime]::UtcNow.AddSeconds(60)
-            }
-            if ($null -ne $CachedJobs -and $null -ne $install) {
-                $script:JobsCache = $CachedJobs
-                $script:JobsCacheInstallDir = [string]$install.InstallDir
-                $script:JobsCacheExpiresUtc = [DateTime]::UtcNow.AddSeconds(60)
-            }
+            Set-AgentDiscoveryCacheState -Install $install -Jobs $CachedJobs -Env $CachedEnv -TtlSeconds 60
 
             $resultObj = $null
             $inventorySnapshot = $null
@@ -1489,6 +1516,7 @@ function Start-AsyncJobCommandTask {
                         Get-SqlBakJobEnvironment -InstallDir ([string]$install.InstallDir) -CliPath ([string]$install.CliPath)
                     }
                     $freshEnv = $envData
+                    Set-AgentDiscoveryCacheState -Install $install -Env $envData -TtlSeconds 60
                     $donePreview = [ordered]@{ commandId = $CommandId; status = 'succeeded'; success = $true; result = @{ environment = $envData } }
                     $envPreview = New-AgentEnvelope 'command.completed' $donePreview $CommandId
                     $byteLen = [Text.Encoding]::UTF8.GetByteCount(($envPreview | ConvertTo-Json -Depth 16 -Compress))
@@ -1553,13 +1581,14 @@ function Start-AsyncJobCommandTask {
                 }
             }
 
+            $cacheState = Get-AgentDiscoveryCacheState
             return [pscustomobject]@{
                 Ok = $true
                 CompletedPayload = [ordered]@{ commandId = $CommandId; status = 'succeeded'; success = $true; result = $resultObj }
                 InventorySnapshot = $inventorySnapshot
                 InvalidateCache = $invalidateCache
                 CacheInstall = $install
-                CacheJobs = $script:JobsCache
+                CacheJobs = $cacheState.Jobs
                 CacheEnv = $freshEnv
             }
         } catch {

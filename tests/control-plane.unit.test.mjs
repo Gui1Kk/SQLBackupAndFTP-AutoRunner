@@ -472,10 +472,12 @@ test('Central Web handles superseded AbortError cleanly', () => {
   const scalarHtml = fs.readFileSync(path.join(ROOT, 'apps/central-web/scalar.html'), 'utf8');
   const webhookHtml = fs.readFileSync(path.join(ROOT, 'apps/central-web/webhook-guide.html'), 'utf8');
   const appJs = fs.readFileSync(path.join(ROOT, 'apps/central-web/app.js'), 'utf8');
-  assert.equal(indexHtml.includes('/app.js?v=central-web-7'), true);
-  assert.equal(indexHtml.includes('/app.css?v=central-web-7'), true);
-  assert.equal(scalarHtml.includes('/app.css?v=central-web-7'), true);
-  assert.equal(webhookHtml.includes('/app.css?v=central-web-7'), true);
+  assert.equal(indexHtml.includes('/app.js?v=central-web-8'), true);
+  assert.equal(indexHtml.includes('/app.css?v=central-web-8'), true);
+  assert.equal(scalarHtml.includes('/app.css?v=central-web-8'), true);
+  assert.equal(webhookHtml.includes('/app.css?v=central-web-8'), true);
+  assert.equal(indexHtml.includes('id="machineSelectControls"'), true);
+  assert.equal(indexHtml.includes('id="clientSelectControls"'), true);
   assert.equal(indexHtml.includes('id="executionOrgFilter"'), true);
   assert.equal(indexHtml.includes('id="executionClientFilter"'), true);
   assert.equal(indexHtml.includes('id="executionStatusFilter"'), true);
@@ -579,4 +581,22 @@ test('Central Web shortExecutionSummary returns single job-level message for fai
     summary: 'Copia concluída sem texto final',
   });
   assert.equal(succeededTruncated, 'Job "Backup 09:00" concluído com sucesso');
+});
+
+test('Central Web schedule UTC <-> local helpers roundtrip cleanly', () => {
+  const appJs = fs.readFileSync(path.join(ROOT, 'apps', 'central-web', 'app.js'), 'utf8');
+  const fmtMatch = appJs.match(/function formatLocalDatetimeInput\(date\) \{[\s\S]*?\n\}/);
+  const u2lMatch = appJs.match(/function utcIsoToLocalInput\(value\) \{[\s\S]*?\n\}/);
+  const l2uMatch = appJs.match(/function localInputToUtcIso\(value\) \{[\s\S]*?\n\}/);
+  assert.ok(fmtMatch && u2lMatch && l2uMatch, 'schedule timezone helpers must exist in app.js');
+  const { utcIsoToLocalInput, localInputToUtcIso } = new Function(
+    `${fmtMatch[0]}; ${u2lMatch[0]}; ${l2uMatch[0]}; return { utcIsoToLocalInput, localInputToUtcIso };`,
+  )();
+
+  const roundtripUtc = localInputToUtcIso(utcIsoToLocalInput('2025-11-27T13:00:00'));
+  assert.equal(roundtripUtc, '2025-11-27T13:00:00');
+  const expectedLocal = fmtMatch ? new Date('2025-11-27T13:00:00Z') : null;
+  const pad = (n) => String(n).padStart(2, '0');
+  const expectedStr = `${expectedLocal.getFullYear()}-${pad(expectedLocal.getMonth() + 1)}-${pad(expectedLocal.getDate())}T${pad(expectedLocal.getHours())}:${pad(expectedLocal.getMinutes())}`;
+  assert.equal(utcIsoToLocalInput('2025-11-27T13:00:00'), expectedStr);
 });

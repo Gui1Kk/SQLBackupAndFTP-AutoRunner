@@ -7,7 +7,7 @@
   <title>Central AutoRunner</title>
   <link rel="icon" href="/assets/AutoRunner.png">
   <script src="/docs-theme.js?v=central-web-2"></script>
-  <link rel="stylesheet" href="/app.css?v=central-web-7">
+  <link rel="stylesheet" href="/app.css?v=central-web-8">
 </head>
 <body>
   <a class="skip-link" href="#main">Pular para o conteúdo</a>
@@ -92,14 +92,14 @@
       <section id="clientsView" class="view hidden" aria-label="Clientes">
         <div class="panel"><div class="panel-title">
           <h2>Clientes cadastrados</h2>
-          <div class="inline-actions"><button type="button" data-new-organization class="ghost small">Nova organização</button><button type="button" id="newClient" class="primary small">Novo cliente</button></div>
+          <div class="inline-actions"><span class="inline-actions" id="clientSelectControls"></span><button type="button" data-new-organization class="ghost small">Nova organização</button><button type="button" id="newClient" class="primary small">Novo cliente</button></div>
         </div><div class="list-tools">
           <label class="search-label">Buscar cliente<input id="clientFilter" type="search" placeholder="Código ou nome"></label>
           <p id="clientCount" class="muted" aria-live="polite"></p>
         </div><div id="clientsTable"></div></div>
       </section>
       <section id="machinesView" class="view hidden" aria-label="Máquinas">
-        <div class="panel"><div class="panel-title"><h2>Inventário</h2></div><div class="list-tools">
+        <div class="panel"><div class="panel-title"><h2>Inventário</h2><div class="inline-actions" id="machineSelectControls"></div></div><div class="list-tools">
           <label class="search-label">Buscar máquina<input id="machineFilter" type="search" placeholder="Nome, host, cliente ou status"></label>
           <p id="machineCount" class="muted" aria-live="polite"></p>
         </div><div id="machinesTable"></div></div>
@@ -164,6 +164,6 @@
     <div id="modalCard" class="modal-card"><button type="button" id="modalClose" class="modal-x" aria-label="Fechar">×</button><div id="modalBody"></div></div>
   </div>
   <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
-  <script type="module" src="/app.js?v=central-web-7"></script>
+  <script type="module" src="/app.js?v=central-web-8"></script>
 </body>
 </html>
