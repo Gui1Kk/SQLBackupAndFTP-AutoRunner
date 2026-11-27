@@ -7,7 +7,7 @@
   <title>Central AutoRunner</title>
   <link rel="icon" href="/assets/AutoRunner.png">
   <script src="/docs-theme.js?v=central-web-2"></script>
-  <link rel="stylesheet" href="/app.css?v=central-web-10">
+  <link rel="stylesheet" href="/app.css?v=central-web-11">
 </head>
 <body>
   <a class="skip-link" href="#main">Pular para o conteúdo</a>
@@ -42,7 +42,7 @@
         <button type="submit" class="primary">Entrar</button>
         <div id="loginError" class="error" role="alert"></div>
         <p class="auth-hint muted">Esqueceu a senha? Fale com o administrador da Central para redefini-la.</p>
-        <p id="signupSwitch" class="auth-switch hidden">Ainda não tem conta? <button type="button" class="text-button" data-auth-mode="signup">Criar conta</button></p>
+        <p id="signupSwitch" class="auth-switch">Ainda não tem conta? <button type="button" class="text-button" data-auth-mode="signup">Criar conta</button></p>
         <div class="auth-download">
           <a href="/download/windows">Baixar AutoRunner para Windows</a>
           <span class="muted" data-installer-meta>Instalador .exe · x64</span>
@@ -65,6 +65,14 @@
         <div id="signupError" class="error" role="alert"></div>
         <p class="auth-switch">Já tem conta? <button type="button" class="text-button" data-auth-mode="login">Entrar</button></p>
       </form>
+      <section id="contactCard" class="auth-card hidden" aria-labelledby="contactTitle">
+        <p class="auth-card-kicker">Nova conta</p>
+        <h2 id="contactTitle" tabindex="-1">Fale com o administrador</h2>
+        <p>As contas da Central são criadas pelo administrador. Converse com ele para conhecer os planos e os preços; depois do acerto, ele cadastra seu acesso e envia os dados de login.</p>
+        <a id="contactWhatsapp" class="button-link primary hidden" href="#" target="_blank" rel="noopener noreferrer">Falar no WhatsApp</a>
+        <p class="auth-hint muted">O mesmo contato vale para renovar o acesso ou redefinir a senha.</p>
+        <p class="auth-switch">Já tem conta? <button type="button" class="text-button" data-auth-mode="login">Entrar</button></p>
+      </section>
     </div>
   </section>
 
@@ -91,6 +99,7 @@
 
     <main id="main" tabindex="-1">
       <div class="topbar">
+        <button type="button" id="adminButton" class="ghost hidden" data-open-view="admin">Administrador</button>
         <button type="button" id="accountButton" class="account-button ghost" aria-haspopup="dialog" title="Minha conta"><span id="userAvatar" class="avatar" aria-hidden="true"></span><span id="userBadge" class="account"></span></button>
         <button id="themeToggle" class="ghost" type="button" aria-pressed="false">Modo escuro</button>
         <button type="button" id="refresh" class="ghost">Atualizar painel</button>
@@ -189,12 +198,28 @@
           </div>
         </div>
       </section>
+      <section id="adminView" class="view hidden" aria-label="Administrador">
+        <div class="panel"><div class="panel-title">
+          <h2>Usuários e acessos</h2>
+          <button type="button" id="newAdminUser" class="primary small">Novo usuário</button>
+        </div><div class="list-tools">
+          <label class="search-label">Buscar usuário<input id="adminUserFilter" type="search" placeholder="Nome, e-mail, documento ou organização"></label>
+          <label>Situação<select id="adminUserState">
+            <option value="">Todas</option>
+            <option value="active">Ativos</option>
+            <option value="soon">Expiram em 7 dias</option>
+            <option value="expired">Expirados</option>
+            <option value="inactive">Inativos</option>
+          </select></label>
+          <p id="adminUserCount" class="muted" aria-live="polite"></p>
+        </div><div id="adminUsersTable"></div></div>
+      </section>
     </main>
   </div>
   <div id="modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
     <div id="modalCard" class="modal-card"><button type="button" id="modalClose" class="modal-x" aria-label="Fechar">×</button><div id="modalBody"></div></div>
   </div>
   <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
-  <script type="module" src="/app.js?v=central-web-10"></script>
+  <script type="module" src="/app.js?v=central-web-11"></script>
 </body>
 </html>

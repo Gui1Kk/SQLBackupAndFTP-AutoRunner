@@ -444,6 +444,17 @@ td { overflow-wrap: anywhere; }
 .no-access { display: grid; gap: 6px; text-align: left; }
 [data-theme="dark"] .account-type-toggle legend { color: #e0ebe6; }
 
+/* Platform administration: WhatsApp contact on the sign-in page and access states. */
+a.button-link { display: inline-flex; align-items: center; justify-content: center; min-height: 41px; padding: 9px 14px; border-radius: 7px; font-size: .9rem; font-weight: 650; text-decoration: none; }
+a.button-link.primary { background: var(--accent); color: #fff; }
+a.button-link.primary:hover { background: var(--accent-hover); }
+#adminButton[aria-current] { border-color: var(--accent); color: var(--accent); }
+.status.expired { background: #fcebee; color: #932a39; }
+.status.soon { background: #fcf0d9; color: #674918; }
+[data-theme="dark"] .status.expired { background: #4b2a32; color: #ffc5cc; }
+[data-theme="dark"] .status.soon { background: #4a3a1c; color: #f6d79a; }
+[data-theme="dark"] #adminButton[aria-current] { border-color: #85d7be; color: #85d7be; }
+
 /* Motion (#50): short, direct transitions; disabled by prefers-reduced-motion at the end. */
 button { transition: background-color var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out), box-shadow var(--dur-2) var(--ease-out), transform var(--dur-1) var(--ease-out), opacity var(--dur-1) var(--ease-out); }
 button:active:not(:disabled) { transform: translateY(1px) scale(.985); }

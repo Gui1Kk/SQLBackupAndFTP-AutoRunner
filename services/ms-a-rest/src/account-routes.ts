@@ -5,6 +5,7 @@ import { one, many, tx } from '../../shared/src/db.ts';
 import { DomainError } from '../../shared/src/problem.ts';
 import { config } from '../../shared/src/config.ts';
 import { writeAudit } from '../../shared/src/audit.ts';
+import { assertAccountAccess } from '../../shared/src/authz.ts';
 import {
   AvatarError, BRAZIL_UF, MAX_AVATAR_BYTES, isValidCnpj, isValidCpf, normalizeCnpj, normalizeCpf,
   normalizePhone, sanitizeAvatar,
@@ -37,6 +38,7 @@ async function requireAccount(req) {
   if (req.headers['x-api-key']) throw new DomainError('FORBIDDEN_SCOPE', 'Chaves de API não acessam a Central de Contas.', 403);
   const result = await auth.api.getSession({ headers: fromNodeHeaders(req.headers) });
   if (!result?.user || !result?.session) throw new DomainError('UNAUTHENTICATED', 'Autenticação obrigatória.', 401);
+  await assertAccountAccess(result.user.id);
   return {
     user: result.user,
     sessionId: result.session.id,
@@ -59,11 +61,12 @@ function profileView(row) {
 }
 
 async function accountView(account) {
-  const [profile, avatar, user, organizations] = await Promise.all([
+  const [profile, avatar, user, organizations, platformAdmin] = await Promise.all([
     one('select * from ar_account_profiles where user_id=$1', [account.user.id]),
     one('select sha256, updated_at, width, height from ar_account_avatars where user_id=$1', [account.user.id]),
     one('select id, name, email, "emailVerified", "createdAt" from "user" where id=$1', [account.user.id]),
     many(accountOrganizationsSql(false), [account.user.id]),
+    one(`select 1 from ar_user_roles where user_id=$1 and active=true and role='platform_owner' limit 1`, [account.user.id]),
   ]);
   return {
     user: {
@@ -78,17 +81,19 @@ async function accountView(account) {
       ? { url: `/api/v1/account/avatar?v=${avatar.sha256.slice(0, 16)}`, width: avatar.width, height: avatar.height, updatedAt: avatar.updated_at }
       : null,
     organizations,
+    platformAdmin: Boolean(platformAdmin),
+    access: { status: profile?.access_status || 'active', expiresAt: profile?.access_expires_at || null },
   };
 }
 
-function cleanText(value) {
+export function cleanText(value) {
   if (value === undefined) return undefined;
   if (value === null) return null;
   const trimmed = String(value).trim();
   return trimmed || null;
 }
 
-function assertPhone(value, label) {
+export function assertPhone(value, label) {
   if (value === null || value === undefined) return value;
   const digits = normalizePhone(value);
   if (!digits || digits.length < 10 || digits.length > 13) throw new DomainError('INVALID_PHONE', `${label} inválido. Use DDD + número.`, 400);
@@ -98,6 +103,9 @@ function assertPhone(value, label) {
 export function registerAccountRoutes(app) {
   app.get('/api/v1/auth/options', { config: { public: true } }, async () => ({
     signUpEnabled: config.allowPublicSignup,
+    contactWhatsappUrl: config.adminContactWhatsapp.length >= 10
+      ? `https://wa.me/${config.adminContactWhatsapp}?text=${encodeURIComponent('Olá! Quero conhecer a Central AutoRunner, os planos e os preços.')}`
+      : null,
     passwordMinLength: 12,
     passwordMaxLength: 128,
     // Reset and verification need an e-mail transport, which the Control Plane does not have yet.

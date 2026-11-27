@@ -73,6 +73,9 @@ async function verifyActivePrincipal(claims: any): Promise<boolean> {
         and active = true
         and role = $2
         and ($2 = 'platform_owner' or organization_id = $3::uuid)
+        and ($2 = 'platform_owner' or not exists(
+          select 1 from ar_account_profiles p
+           where p.user_id = $1 and (p.access_status = 'inactive' or p.access_expires_at <= now())))
       limit 1`,
     [String(claims.actorId), String(claims.role), orgId],
   );

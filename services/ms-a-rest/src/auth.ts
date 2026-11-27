@@ -1,8 +1,10 @@
 import { betterAuth } from 'better-auth';
+import { APIError } from 'better-auth/api';
 import { organization, openAPI } from 'better-auth/plugins';
 import { apiKey } from '@better-auth/api-key';
 import { config } from '../../shared/src/config.ts';
 import { pool } from '../../shared/src/db.ts';
+import { accountAccessBlock } from '../../shared/src/account-access.ts';
 
 export const authPool = pool;
 
@@ -17,6 +19,17 @@ export const auth = betterAuth({
     minPasswordLength: 12,
     maxPasswordLength: 128,
     autoSignIn: true,
+  },
+  databaseHooks: {
+    session: {
+      create: {
+        // Login is refused once the administrator deactivates the account or its access date passes.
+        async before(session) {
+          const block = await accountAccessBlock(session.userId);
+          if (block) throw APIError.from('FORBIDDEN', { message: block.message, code: block.code });
+        },
+      },
+    },
   },
   session: {
     expiresIn: 60 * 60 * 12,

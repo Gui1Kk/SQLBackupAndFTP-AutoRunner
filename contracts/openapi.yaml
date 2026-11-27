@@ -17,6 +17,8 @@ security:
 tags:
   - name: System
   - name: Account
+  - name: Admin
+    description: Administração da plataforma (somente platform_owner por sessão).
   - name: Organizations
   - name: Clients
   - name: Machines
@@ -177,6 +179,7 @@ paths:
                 type: object
                 properties:
                   signUpEnabled: {type: boolean}
+                  contactWhatsappUrl: {type: string, nullable: true, description: Link wa.me do administrador (ADMIN_CONTACT_WHATSAPP).}
                   passwordMinLength: {type: integer}
                   passwordMaxLength: {type: integer}
                   passwordResetEnabled: {type: boolean}
@@ -278,6 +281,66 @@ paths:
       summary: Encerra todas as outras sessões do usuário
       responses:
         '200': {description: Quantidade de sessões encerradas.}
+  /api/v1/admin/users:
+    get:
+      tags: [Admin]
+      security: [{sessionCookie: []}]
+      summary: Lista contas, organização, situação e data de acesso (até 500)
+      responses:
+        '200': {description: Lista de usuários.}
+        '403': {description: Somente o administrador da plataforma.}
+    post:
+      tags: [Admin]
+      security: [{sessionCookie: []}]
+      summary: Cria a conta de um cliente (cadastro público fica desativado)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/AdminUserUpdate'
+                - type: object
+                  required: [name, email, password]
+                  properties:
+                    password: {type: string, minLength: 12, maxLength: 128}
+      responses:
+        '201': {description: Usuário criado.}
+        '409': {description: E-mail já cadastrado.}
+  /api/v1/admin/users/{userId}:
+    patch:
+      tags: [Admin]
+      security: [{sessionCookie: []}]
+      summary: Edita perfil, organização, situação e data de acesso; inativar ou vencer encerra as sessões
+      parameters:
+        - {name: userId, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AdminUserUpdate'}
+      responses:
+        '200': {description: Usuário atualizado.}
+        '409': {description: O administrador da plataforma não pode ser bloqueado.}
+  /api/v1/admin/users/{userId}/password:
+    post:
+      tags: [Admin]
+      security: [{sessionCookie: []}]
+      summary: Define uma nova senha e encerra as sessões do usuário
+      parameters:
+        - {name: userId, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [password]
+              properties:
+                password: {type: string, minLength: 12, maxLength: 128}
+      responses:
+        '200': {description: Senha redefinida.}
   /graphql:
     post:
       tags: [GraphQL]
@@ -1012,6 +1075,22 @@ components:
         stateUf: {type: string, nullable: true}
         contactPhone: {type: string, nullable: true}
         organizationId: {type: string, format: uuid, nullable: true}
+    AdminUserUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        name: {type: string, minLength: 2, maxLength: 120}
+        email: {type: string, format: email}
+        accountType: {type: string, enum: [personal, business]}
+        fullName: {type: string, nullable: true}
+        legalName: {type: string, nullable: true}
+        cpf: {type: string, nullable: true}
+        cnpj: {type: string, nullable: true}
+        phone: {type: string, nullable: true}
+        accessStatus: {type: string, enum: [active, inactive]}
+        accessExpiresAt: {type: string, format: date-time, nullable: true, description: Após esta data o login é recusado.}
+        organizationId: {type: string, format: uuid, nullable: true}
+        role: {type: string, enum: [support_admin, support_operator, viewer, auditor]}
     AccountProfileUpdate:
       type: object
       minProperties: 1

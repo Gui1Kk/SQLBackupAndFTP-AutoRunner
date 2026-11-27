@@ -80,6 +80,8 @@ export const config = Object.freeze({
   trustedOrigins: csvEnv('TRUSTED_ORIGINS', vercelBaseUrl ? [vercelBaseUrl] : ['http://localhost:8080']),
   trustProxy: parseTrustProxy(),
   allowPublicSignup: envBool('ALLOW_PUBLIC_SIGNUP', false),
+  // WhatsApp number (country code + DDD + number) shown on the sign-in page for new customers.
+  adminContactWhatsapp: env('ADMIN_CONTACT_WHATSAPP', '').replace(/\D/g, '').slice(0, 15),
   agentSecretPepper: requiredSecret('AGENT_SECRET_PEPPER'),
   realtimeSigningSecret: requiredSecret('REALTIME_SIGNING_SECRET'),
   internalServiceSecret: requiredSecret('INTERNAL_SERVICE_SECRET'),
