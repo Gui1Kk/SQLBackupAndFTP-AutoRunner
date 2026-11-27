@@ -384,7 +384,7 @@ async function load() {
       pageInfo{hasNextPage endCursor}
     }`;
     const machineFields = `{
-      edges{node{id clientId organizationId displayName hostname osName osVersion architecture agent{id status version channel capabilities lastSeenAt} sqlBackup{present appVersion cliVersion installPath serviceStatus} jobs{id nativeJobId name jobType isScheduled scheduleState lastNativeRunAt source confidence metadata} lastExecution{id jobId status startedAt summary exitCode}}}
+      edges{node{id clientId organizationId displayName hostname osName osVersion architecture metadata agent{id status version channel capabilities lastSeenAt} sqlBackup{present appVersion cliVersion installPath serviceStatus} jobs{id nativeJobId name jobType isScheduled scheduleState lastNativeRunAt source confidence metadata} lastExecution{id jobId status startedAt summary exitCode}}}
       pageInfo{hasNextPage endCursor}
     }`;
     const query = `query Dashboard{
@@ -676,6 +676,10 @@ const machineOrg = (machine) => orgName(machine.organizationId || state.clients.
 const canRunMachineJob = (machine) => can('jobs:execute') && machine.agent?.status === 'online' && machine.agent.capabilities?.jobRun === true;
 const JOB_CAPABILITY_PERMISSION = { jobCreate: 'jobs:create', jobUpdate: 'jobs:update', jobDelete: 'jobs:delete' };
 const canManageMachineJob = (machine, cap) => can(JOB_CAPABILITY_PERMISSION[cap]) && machine.agent?.status === 'online' && machine.agent.capabilities?.[cap] === true;
+const canExportDiagnostics = (machine) => can('diagnostics:request') && machine.agent?.status === 'online' && machine.agent?.capabilities?.diagnostics === true;
+const canViewLocalLogs = (machine) => can('diagnostics:read') && machine.agent?.status === 'online' && machine.agent?.capabilities?.localLogs === true;
+const canManageLocalLogs = (machine) => can('machines:manage') && machine.agent?.status === 'online' && machine.agent?.capabilities?.localLogs === true;
+const canManageAutomation = (machine, perm = 'machines:manage') => can(perm) && machine.agent?.status === 'online' && machine.agent?.capabilities?.automationManage === true;
 
 const isRestoreJob = (job) => String(job?.jobType || '').trim().toLowerCase() === 'restore';
 const isJobAvailable = (job) => !isRestoreJob(job) && String(job?.jobType || '').trim().toLowerCase() === 'backup' && job?.metadata?.selectable !== false;
@@ -963,6 +967,483 @@ function bindMachineJobButtons(machine) {
   });
 }
 
+function renderAutomationSection(machine) {
+  const auto = machine.metadata?.automation || null;
+  const installed = Boolean(auto?.installed);
+  const taskState = auto?.taskState || (auto?.hasTask ? 'Ready' : 'Ausente');
+  const jobs = Array.isArray(auto?.jobs) ? auto.jobs : [];
+  const jobSummary = jobs.length
+    ? jobs.map((j) => `${esc(j.name)}${j.backupType && j.backupType !== 'Default' ? ` (${esc(j.backupType)})` : ''}`).join(', ')
+    : 'Nenhum job configurado';
+  const canConfig = canManageAutomation(machine, 'machines:manage');
+  const canValidate = canManageAutomation(machine, 'machines:read');
+  return `<div class="automation-panel" id="machineAutomationPanel">
+    <div class="panel-title">
+      <h3>Automação local (boot)</h3>
+      <div class="inline-actions">
+        <button type="button" id="configureAutomationBtn" class="primary small" ${canConfig ? '' : 'disabled'}>${installed ? 'Reconfigurar automação' : 'Instalar automação'}</button>
+        <button type="button" id="repairAutomationBtn" class="ghost small" ${(canConfig && auto?.hasConfiguration) ? '' : 'disabled'}>Reparar</button>
+        <button type="button" id="validateAutomationBtn" class="ghost small" ${(canValidate && (installed || auto?.hasConfiguration)) ? '' : 'disabled'}>Validar</button>
+        <button type="button" id="removeAutomationBtn" class="ghost small danger-text" ${(canConfig && (installed || auto?.hasConfiguration || auto?.hasTask)) ? '' : 'disabled'}>Remover</button>
+      </div>
+    </div>
+    <div class="automation-meta">
+      <span class="status ${installed ? 'online' : ''}">${installed ? 'Instalada' : 'Não instalada'}</span>
+      <span class="muted">Tarefa agendada: <strong>${esc(taskState)}</strong></span>
+      ${auto?.appVersion ? `<span class="muted">· Versão config: <strong>v${esc(auto.appVersion)}</strong></span>` : ''}
+      ${auto?.lastTaskRunAt ? `<span class="muted">· Última execução: ${esc(formatDate(auto.lastTaskRunAt))}</span>` : ''}
+    </div>
+    <div class="muted">Jobs no boot (${jobs.length}): ${jobSummary}</div>
+    <div id="automationStatusMsg" class="muted"></div>
+  </div>`;
+}
+
+function bindMachineAutomationButtons(machine) {
+  const signal = modalAbort?.signal;
+  $('#exportDiagBtn')?.addEventListener('click', () => triggerMachineDiagnosticDownload(machine.id));
+  $('#openLocalLogsBtn')?.addEventListener('click', () => openMachineLocalLogs(machine.id));
+  $('#configureAutomationBtn')?.addEventListener('click', () => openAutomationConfigurator(machine.id));
+
+  const runAutoOp = async (endpoint, label, confirmTitle, confirmBody, confirmBtnLabel, danger = false) => {
+    const execOp = async () => {
+      const box = $('#automationStatusMsg');
+      if (box) box.textContent = `${label} em andamento no agente...`;
+      try {
+        const queued = await command(`/api/v1/machines/${encodeURIComponent(machine.id)}/automation/${endpoint}`, {});
+        const completed = await waitForCommand(queued.commandId, { signal, timeoutMs: 120000 });
+        if (signal?.aborted) return;
+        if (endpoint === 'validate') {
+          const checks = Array.isArray(completed.result?.checks) ? completed.result.checks : [];
+          const valid = Boolean(completed.result?.isValid);
+          if (box) {
+            box.innerHTML = `<div class="info-banner ${valid ? 'ok' : 'err'} spaced-top">Validação: ${valid ? 'Íntegra' : 'Com falhas'} (${checks.length} verificações)</div>`
+              + `<div class="validation-list">${checks.map((c) => `<div class="validation-row"><span class="log-icon ${c.ok ? 'ok' : 'err'}">${c.ok ? '✓' : '✕'}</span><div><strong>${esc(c.name)}</strong><div class="muted">${esc(c.detail)}</div></div></div>`).join('')}</div>`;
+          }
+          toast(valid ? 'Automação validada sem falhas.' : 'Validação identificou falhas.', 5000, { error: !valid });
+        } else {
+          toast(`${label} concluído.`);
+          await load();
+          openMachine(machine.id);
+        }
+      } catch (error) {
+        if (!signal?.aborted && !isAbortError(error)) {
+          if (box) box.innerHTML = `<span class="error">${esc(error.message)}</span>`;
+          toast(error.message, 6000, { error: true });
+        }
+      }
+    };
+    if (confirmTitle) {
+      confirmModal(confirmTitle, confirmBody, confirmBtnLabel, execOp, danger);
+    } else {
+      await execOp();
+    }
+  };
+
+  $('#repairAutomationBtn')?.addEventListener('click', () => runAutoOp(
+    'repair',
+    'Reparo da automação',
+    'Reparar automação',
+    `Deseja reparar scripts, ACLs e a tarefa agendada de boot em ${machine.displayName}? Os jobs configurados serão preservados.`,
+    'Reparar automação',
+  ));
+  $('#validateAutomationBtn')?.addEventListener('click', () => runAutoOp('validate', 'Validação da automação'));
+  $('#removeAutomationBtn')?.addEventListener('click', () => runAutoOp(
+    'remove',
+    'Remoção da automação',
+    'Remover automação',
+    `Deseja remover a automação de boot em ${machine.displayName}? Os jobs do SQLBackupAndFTP não serão alterados.`,
+    'Remover automação',
+    true,
+  ));
+}
+
+async function triggerMachineDiagnosticDownload(machineId) {
+  const machine = state.machines.find((x) => x.id === machineId);
+  if (!machine?.agent) return;
+  const btn = $('#exportDiagBtn');
+  const box = $('#machineToolsStatus');
+  if (btn) btn.disabled = true;
+  if (box) box.textContent = 'Coletando diagnóstico seguro no agente (pode levar alguns segundos)...';
+  const signal = modalAbort?.signal;
+  try {
+    const queued = await command(`/api/v1/agents/${encodeURIComponent(machine.agent.id)}/diagnostics`, { includeLogs: true });
+    if (box) box.textContent = 'Empacotando e transferindo ZIP redigido...';
+    const completed = await waitForCommand(queued.commandId, { signal, timeoutMs: 120000 });
+    if (signal?.aborted) return;
+    const res = completed.result || {};
+    if (!res.downloadable && !res.downloadPath) {
+      throw new Error(res.note || 'O diagnóstico não pôde ser transferido em ZIP.');
+    }
+    const resp = await fetch(`/api/v1/commands/${encodeURIComponent(queued.commandId)}/diagnostic-download`, {
+      method: 'GET',
+      credentials: 'same-origin',
+      signal,
+    });
+    if (!resp.ok) {
+      let msg = `HTTP ${resp.status}`;
+      try { const j = await resp.json(); msg = j?.detail || j?.message || msg; } catch {}
+      throw new Error(msg);
+    }
+    const blob = await resp.blob();
+    const filename = String(res.filename || res.path || `diagnostico-${machine.displayName}.zip`).replace(/[^A-Za-z0-9._-]/g, '_');
+    const url = URL.createObjectURL(blob);
+    try {
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    }
+    if (box) box.innerHTML = `<div class="info-banner ok">Diagnóstico baixado: <strong>${esc(filename)}</strong> (${esc(formatBytes(res.size))})${res.archiveTruncated ? ' · logs longos compactados' : ''}</div>`;
+    toast(`Diagnóstico baixado: ${filename}`);
+  } catch (error) {
+    if (!signal?.aborted && !isAbortError(error)) {
+      if (box) box.innerHTML = `<span class="error">${esc(error.message)}</span>`;
+      toast(error.message, 6000, { error: true });
+    }
+  } finally {
+    const latest = state.machines.find((x) => x.id === machineId);
+    if (btn && btn.isConnected) btn.disabled = !latest || !canExportDiagnostics(latest);
+  }
+}
+
+function openAutomationConfigurator(machineId) {
+  const machine = state.machines.find((x) => x.id === machineId);
+  if (!machine) return;
+  const signal = resetModalAbort();
+  const auto = machine.metadata?.automation || {};
+  const isReconfigure = Boolean(auto?.installed || auto?.hasConfiguration);
+  const existingMap = new Map((Array.isArray(auto?.jobs) ? auto.jobs : []).map((j) => [String(j.name).toLowerCase(), j]));
+  const backupJobs = visibleMachineJobs(machine).filter((j) => !isRestoreJob(j));
+  const mergedJobs = backupJobs.map((j) => ({
+    name: j.name,
+    jobType: j.jobType || 'Backup',
+    isScheduled: Boolean(j.isScheduled),
+    source: j.source || 'Discovery',
+    selected: existingMap.has(String(j.name).toLowerCase()),
+    backupType: existingMap.get(String(j.name).toLowerCase())?.backupType || 'Default',
+  }));
+  for (const [k, ej] of existingMap.entries()) {
+    if (!mergedJobs.some((m) => m.name.toLowerCase() === k)) {
+      mergedJobs.push({
+        name: ej.name,
+        jobType: 'Backup',
+        isScheduled: false,
+        source: 'Configurado',
+        selected: true,
+        backupType: ej.backupType || 'Default',
+      });
+    }
+  }
+  const execDef = auto?.execution || {};
+  const logDef = auto?.logging || {};
+  $('#modalCard').classList.add('wide');
+  $('#modalBody').innerHTML = `<div class="modal-nav"><button type="button" id="backToMachine" class="ghost small">← Voltar para ${esc(machine.displayName)}</button></div>
+    <h2 id="modalTitle" tabindex="-1">${isReconfigure ? 'Reconfigurar automação no boot' : 'Instalar automação no boot'}</h2>
+    <p class="muted">Selecione os jobs de backup que devem executar na inicialização do Windows em <strong>${esc(machine.displayName)}</strong>. Jobs do tipo Restore não são permitidos.</p>
+    <form id="automationConfigForm" class="spaced-top">
+      <div class="inline-actions">
+        <button type="button" id="autoSelectAll" class="ghost small">Marcar todos</button>
+        <button type="button" id="autoClearAll" class="ghost small">Desmarcar todos</button>
+      </div>
+      <div class="job-list" id="autoJobsList">
+        ${mergedJobs.length ? mergedJobs.map((j, idx) => `<div class="job">
+          <label class="check-row"><input type="checkbox" class="check-inline auto-job-cb" data-idx="${idx}" ${j.selected ? 'checked' : ''}><span><strong>${esc(j.name)}</strong> <span class="muted">· ${esc(j.jobType)} · ${j.isScheduled ? 'Agendado' : 'Manual'}</span></span></label>
+          <select class="auto-job-type" data-idx="${idx}" aria-label="Tipo de backup para ${esc(j.name)}">${['Default', 'Full', 'FullCopy', 'Diff', 'TranLog', 'TranLogCopy'].map((t) => `<option value="${t}" ${j.backupType === t ? 'selected' : ''}>${t}</option>`).join('')}</select>
+        </div>`).join('') : '<div class="empty">Nenhum job de backup descoberto nesta máquina.</div>'}
+      </div>
+      <label class="check-row"><input type="checkbox" class="check-inline" id="autoAdvancedToggle"> Usar configurações avançadas</label>
+      <div id="autoAdvancedPanel" class="sub-panel hidden">
+        <h3>Execução, resiliência e logs</h3>
+        <div class="form-grid three">
+          <label>Atraso inicial (min)<input type="number" name="startupDelayMinutes" min="0" max="120" value="${esc(execDef.startupDelayMinutes ?? 0)}"></label>
+          <label>Intervalo mínimo (h)<input type="number" name="minimumIntervalHours" min="0" max="720" value="${esc(execDef.minimumIntervalHours ?? 0)}"></label>
+          <label>Novas tentativas<input type="number" name="retryCount" min="0" max="10" value="${esc(execDef.retryCount ?? 0)}"></label>
+          <label>Espera entre tentativas (min)<input type="number" name="retryDelayMinutes" min="0" max="60" value="${esc(execDef.retryDelayMinutes ?? 5)}"></label>
+          <label>Espera serviço SQLBackup (s)<input type="number" name="serviceWaitSeconds" min="0" max="1800" value="${esc(execDef.serviceWaitSeconds ?? 60)}"></label>
+          <label>Espera serviços SQL (s)<input type="number" name="sqlServiceWaitSeconds" min="0" max="1800" value="${esc(execDef.sqlServiceWaitSeconds ?? 60)}"></label>
+          <label>Modo espera SQL<select name="sqlServiceWaitMode">${['None', 'AnyAutomaticLocal', 'AllAutomaticLocal'].map((v) => `<option value="${v}" ${(execDef.sqlServiceWaitMode || 'AnyAutomaticLocal') === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+          <label>Limite execução (h)<input type="number" name="executionTimeLimitHours" min="1" max="168" value="${esc(execDef.executionTimeLimitHours ?? 8)}"></label>
+          <label>Pausa entre jobs (s)<input type="number" name="postJobDelaySeconds" min="0" max="600" value="${esc(execDef.postJobDelaySeconds ?? 0)}"></label>
+          <label>Tamanho máx. log (MB)<input type="number" name="maxSizeMB" min="1" max="1024" value="${esc(logDef.maxSizeMB ?? 10)}"></label>
+          <label>Arquivos mantidos<input type="number" name="keepFiles" min="1" max="50" value="${esc(logDef.keepFiles ?? 10)}"></label>
+          <label>Retenção de logs (dias)<input type="number" name="retentionDays" min="1" max="3650" value="${esc(logDef.retentionDays ?? 90)}"></label>
+        </div>
+        <div class="form-grid three">
+          <label class="check-row"><input type="checkbox" class="check-inline" name="retryOnCliError" ${execDef.retryOnCliError ? 'checked' : ''}> Retentar erro CLI</label>
+          <label class="check-row"><input type="checkbox" class="check-inline" name="stopOnFirstFailure" ${execDef.stopOnFirstFailure ? 'checked' : ''}> Parar na primeira falha</label>
+          <label class="check-row"><input type="checkbox" class="check-inline" name="taskRestartOnFailure" ${execDef.taskRestartOnFailure ? 'checked' : ''}> Reiniciar tarefa em falha</label>
+        </div>
+      </div>
+      <div id="autoFormStatus" class="muted"></div>
+      <div class="inline-actions">
+        <button type="submit" id="saveAutomationBtn" class="primary" ${mergedJobs.length ? '' : 'disabled'}>Aplicar automação</button>
+        <button type="button" id="cancelAutomationBtn" class="ghost">Cancelar</button>
+      </div>
+    </form>`;
+  $('#backToMachine').onclick = () => openMachine(machineId);
+  $('#cancelAutomationBtn').onclick = () => openMachine(machineId);
+  $('#autoSelectAll').onclick = () => $$('#autoJobsList .auto-job-cb').forEach((cb) => { cb.checked = true; });
+  $('#autoClearAll').onclick = () => $$('#autoJobsList .auto-job-cb').forEach((cb) => { cb.checked = false; });
+  $('#autoAdvancedToggle').onchange = (e) => {
+    $('#autoAdvancedPanel').classList.toggle('hidden', !e.target.checked);
+  };
+  $('#automationConfigForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const selectedJobs = [];
+    $$('#autoJobsList .auto-job-cb').forEach((cb) => {
+      if (!cb.checked) return;
+      const idx = Number(cb.dataset.idx);
+      const item = mergedJobs[idx];
+      const typeSel = $(`#autoJobsList .auto-job-type[data-idx="${idx}"]`);
+      if (item) {
+        selectedJobs.push({
+          name: item.name,
+          backupType: $('#autoAdvancedToggle').checked ? (typeSel?.value || 'Default') : 'Default',
+          type: item.jobType,
+          source: item.source,
+          isScheduled: item.isScheduled,
+        });
+      }
+    });
+    if (!selectedJobs.length) {
+      toast('Selecione ao menos um job de backup.', 5000, { error: true });
+      return;
+    }
+    const fd = new FormData(e.currentTarget);
+    const body = {
+      mode: isReconfigure ? 'Reconfigure' : 'Install',
+      jobs: selectedJobs,
+    };
+    if ($('#autoAdvancedToggle').checked) {
+      body.execution = {
+        startupDelayMinutes: Number(fd.get('startupDelayMinutes') || 0),
+        minimumIntervalHours: Number(fd.get('minimumIntervalHours') || 0),
+        retryCount: Number(fd.get('retryCount') || 0),
+        retryDelayMinutes: Number(fd.get('retryDelayMinutes') || 5),
+        serviceWaitSeconds: Number(fd.get('serviceWaitSeconds') || 60),
+        sqlServiceWaitSeconds: Number(fd.get('sqlServiceWaitSeconds') || 60),
+        sqlServiceWaitMode: String(fd.get('sqlServiceWaitMode') || 'AnyAutomaticLocal'),
+        executionTimeLimitHours: Number(fd.get('executionTimeLimitHours') || 8),
+        postJobDelaySeconds: Number(fd.get('postJobDelaySeconds') || 0),
+        retryOnCliError: Boolean(fd.get('retryOnCliError')),
+        stopOnFirstFailure: Boolean(fd.get('stopOnFirstFailure')),
+        taskRestartOnFailure: Boolean(fd.get('taskRestartOnFailure')),
+      };
+      body.logging = {
+        maxSizeMB: Number(fd.get('maxSizeMB') || 10),
+        keepFiles: Number(fd.get('keepFiles') || 10),
+        retentionDays: Number(fd.get('retentionDays') || 90),
+      };
+    }
+    const saveBtn = $('#saveAutomationBtn');
+    const cancelBtn = $('#cancelAutomationBtn');
+    saveBtn.disabled = true; cancelBtn.disabled = true;
+    $('#autoFormStatus').textContent = 'Instalando e validando automação no agente...';
+    try {
+      const queued = await command(`/api/v1/machines/${encodeURIComponent(machineId)}/automation/configure`, body);
+      await waitForCommand(queued.commandId, { signal, timeoutMs: 120000 });
+      if (signal.aborted) return;
+      toast('Automação configurada e validada na máquina.');
+      await load();
+      openMachine(machineId);
+    } catch (error) {
+      if (!signal.aborted && !isAbortError(error)) {
+        $('#autoFormStatus').innerHTML = `<span class="error">${esc(error.message)}</span>`;
+        saveBtn.disabled = false; cancelBtn.disabled = false;
+      }
+    }
+  };
+}
+
+function triggerTextFileDownload(filename, content) {
+  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+async function openMachineLocalLogs(machineId) {
+  const machine = state.machines.find((x) => x.id === machineId);
+  if (!machine) return;
+  const signal = resetModalAbort();
+  $('#modalCard').classList.add('wide');
+  $('#modalBody').innerHTML = `<div class="modal-nav">
+      <button type="button" id="backToMachine" class="ghost small">← Voltar para ${esc(machine.displayName)}</button>
+      <button type="button" id="refreshLocalLogsBtn" class="ghost small">Atualizar lista</button>
+    </div>
+    <h2 id="modalTitle" tabindex="-1">Logs locais (AutoRunner) — ${esc(machine.displayName)}</h2>
+    <p class="muted">Arquivos em <code>C:\\ProgramData\\SQLBackupAndFTPAuto\\logs</code> (incluindo a subpasta <code>jobs\\</code>).</p>
+    <div id="localLogsHost" class="spaced-top"><div class="loading-box">Consultando arquivos de log no agente...</div></div>`;
+  $('#backToMachine').onclick = () => openMachine(machineId);
+
+  let files = [];
+  let filterQuery = '';
+  const selectedPaths = new Set();
+
+  function visibleFiles() {
+    const q = searchText(filterQuery);
+    return files.filter((f) => !q || searchText(`${f.relativePath} ${f.folder}`).includes(q));
+  }
+
+  function syncToolbarState() {
+    const count = selectedPaths.size;
+    const countEl = $('#localLogsSelectedCount');
+    const dlBtn = $('#downloadLocalLogsBtn');
+    const delBtn = $('#deleteLocalLogsBtn');
+    const selectAll = $('#selectAllLocalLogs');
+    if (countEl) countEl.textContent = `${number.format(count)} selecionado(s)`;
+    if (dlBtn) dlBtn.disabled = count === 0;
+    if (delBtn) delBtn.disabled = count === 0 || !canManageLocalLogs(machine);
+    const vis = visibleFiles();
+    if (selectAll) selectAll.checked = vis.length > 0 && vis.every((f) => selectedPaths.has(f.relativePath));
+  }
+
+  function renderLocalLogsTable() {
+    const host = $('#localLogsHost');
+    if (!host) return;
+    const vis = visibleFiles();
+    const toolbar = `<div class="local-logs-toolbar">
+        <label class="search-label">Filtrar logs<input id="localLogsFilter" type="search" value="${esc(filterQuery)}" placeholder="Nome ou subpasta (ex.: jobs/)"></label>
+        <div class="inline-actions">
+          <span id="localLogsSelectedCount" class="muted">0 selecionado(s)</span>
+          <button type="button" id="downloadLocalLogsBtn" class="primary small" disabled>Importar / baixar selecionados</button>
+          <button type="button" id="deleteLocalLogsBtn" class="danger small" disabled>Apagar selecionados</button>
+        </div>
+      </div>
+      <div id="localLogsActionStatus" class="muted spaced-bottom"></div>`;
+    const rows = vis.map((f) => {
+      const checked = selectedPaths.has(f.relativePath) ? 'checked' : '';
+      return `<tr>
+        <td class="checkbox-cell"><input type="checkbox" class="local-log-cb" data-log-path="${esc(f.relativePath)}" aria-label="Selecionar ${esc(f.relativePath)}" ${checked}></td>
+        <td><button type="button" class="text-button single-local-log" data-download-one="${esc(f.relativePath)}">${esc(f.name)}</button><div class="muted">${esc(f.relativePath)}</div></td>
+        <td>${esc(f.folder === 'raiz' ? 'Raiz' : f.folder)}</td>
+        <td class="code-cell">${esc(formatBytes(f.sizeBytes))}</td>
+        <td>${esc(formatDate(f.createdAt))}</td>
+        <td>${esc(formatDate(f.modifiedAt))}</td>
+      </tr>`;
+    });
+    const headers = [
+      { selectAllId: 'selectAllLocalLogs', label: 'Selecionar todos os logs visíveis' },
+      'Arquivo',
+      'Pasta',
+      'Tamanho',
+      'Criação',
+      'Modificação',
+    ];
+    host.innerHTML = toolbar + table(headers, rows, { empty: files.length ? 'Nenhum arquivo corresponde ao filtro.' : 'Nenhum arquivo encontrado na pasta logs.' });
+    syncToolbarState();
+
+    const filterInput = $('#localLogsFilter');
+    if (filterInput) {
+      filterInput.oninput = () => {
+        const pos = filterInput.selectionStart;
+        filterQuery = filterInput.value;
+        renderLocalLogsTable();
+        const next = $('#localLogsFilter');
+        if (next) { next.focus(); if (pos !== null) next.setSelectionRange(pos, pos); }
+      };
+    }
+    const selectAll = $('#selectAllLocalLogs');
+    if (selectAll) {
+      selectAll.onchange = () => {
+        for (const f of vis) {
+          if (selectAll.checked) selectedPaths.add(f.relativePath);
+          else selectedPaths.delete(f.relativePath);
+        }
+        host.querySelectorAll('.local-log-cb').forEach((cb) => { cb.checked = selectAll.checked; });
+        syncToolbarState();
+      };
+    }
+    host.querySelectorAll('.local-log-cb').forEach((cb) => {
+      cb.onchange = () => {
+        const rel = cb.getAttribute('data-log-path');
+        if (!rel) return;
+        if (cb.checked) selectedPaths.add(rel);
+        else selectedPaths.delete(rel);
+        syncToolbarState();
+      };
+    });
+    const downloadPaths = async (paths) => {
+      if (!paths.length) return;
+      const statusEl = $('#localLogsActionStatus');
+      if (statusEl) statusEl.textContent = `Baixando ${paths.length} arquivo(s) do agente...`;
+      try {
+        for (let i = 0; i < paths.length; i += 25) {
+          const batch = paths.slice(i, i + 25);
+          const queued = await command(`/api/v1/machines/${encodeURIComponent(machineId)}/local-logs/read`, { relativePaths: batch });
+          const completed = await waitForCommand(queued.commandId, { signal, timeoutMs: 60000 });
+          if (signal.aborted) return;
+          const gotFiles = Array.isArray(completed.result?.files) ? completed.result.files : [];
+          gotFiles.forEach((gf, idx) => {
+            const safeName = String(gf.relativePath || gf.name || 'log.txt').replaceAll('/', '_');
+            setTimeout(() => triggerTextFileDownload(safeName, String(gf.content || '')), idx * 140);
+          });
+        }
+        if (statusEl) statusEl.innerHTML = `<div class="info-banner ok">${paths.length} arquivo(s) importado(s) para o seu computador.</div>`;
+        toast(`${paths.length} log(s) baixado(s).`);
+      } catch (error) {
+        if (!signal.aborted && !isAbortError(error)) {
+          if (statusEl) statusEl.innerHTML = `<span class="error">${esc(error.message)}</span>`;
+          toast(error.message, 6000, { error: true });
+        }
+      }
+    };
+    host.querySelectorAll('[data-download-one]').forEach((btn) => {
+      btn.onclick = () => downloadPaths([btn.dataset.downloadOne]);
+    });
+    $('#downloadLocalLogsBtn')?.addEventListener('click', () => downloadPaths([...selectedPaths]));
+    $('#deleteLocalLogsBtn')?.addEventListener('click', () => {
+      const paths = [...selectedPaths];
+      if (!paths.length) return;
+      confirmAction(
+        'Apagar logs selecionados',
+        `Deseja apagar ${paths.length} arquivo(s) de log diretamente na máquina ${machine.displayName}? Esta ação não pode ser desfeita.`,
+        'Apagar selecionados',
+        async () => {
+          const queued = await command(`/api/v1/machines/${encodeURIComponent(machineId)}/local-logs/delete`, { relativePaths: paths });
+          const completed = await waitForCommand(queued.commandId, { signal, timeoutMs: 60000 });
+          if (signal.aborted) return;
+          const deletedCount = Number(completed.result?.deletedCount ?? 0);
+          const failedCount = Number(completed.result?.failedCount ?? 0);
+          selectedPaths.clear();
+          toast(failedCount ? `${deletedCount} apagado(s), ${failedCount} falha(s).` : `${deletedCount} arquivo(s) apagado(s) no cliente.`, 5000, { error: failedCount > 0 });
+          await fetchList();
+        },
+        true,
+      );
+    });
+  }
+
+  async function fetchList() {
+    $('#localLogsHost').innerHTML = '<div class="loading-box">Listando logs em C:\\ProgramData\\SQLBackupAndFTPAuto\\logs...</div>';
+    try {
+      const queued = await command(`/api/v1/machines/${encodeURIComponent(machineId)}/local-logs/list`, {});
+      const completed = await waitForCommand(queued.commandId, { signal, timeoutMs: 45000 });
+      if (signal.aborted) return;
+      files = Array.isArray(completed.result?.files) ? completed.result.files : [];
+      const valid = new Set(files.map((f) => f.relativePath));
+      for (const s of [...selectedPaths]) { if (!valid.has(s)) selectedPaths.delete(s); }
+      renderLocalLogsTable();
+    } catch (error) {
+      if (!signal.aborted && !isAbortError(error)) {
+        $('#localLogsHost').innerHTML = `<div class="error">${esc(error.message)}</div>`;
+      }
+    }
+  }
+
+  $('#refreshLocalLogsBtn').onclick = () => fetchList();
+  await fetchList();
+}
+
 async function openMachine(id) {
   const m = state.machines.find((x) => x.id === id);
   if (!m) return;
@@ -975,10 +1456,19 @@ async function openMachine(id) {
     <div class="cards" data-machine-details="${esc(m.id)}"><div class="panel metric"><small>Agente</small><b id="machineAgentStatus" class="metric-small">${status(machineStatus(m))}</b></div>
     <div class="panel metric"><small>Último contato</small><b id="machineLastSeen" class="metric-small">${esc(formatDate(m.agent?.lastSeenAt))}</b></div>
     <div class="panel metric"><small>SQLBackupAndFTP</small><b id="machineSqlBackup" class="metric-small">${m.sqlBackup?.present ? esc(m.sqlBackup.appVersion || 'Detectado') : 'Ausente'}</b></div></div>
+    <div class="machine-tools">
+      <div class="inline-actions">
+        <button type="button" id="exportDiagBtn" class="ghost small" ${canExportDiagnostics(m) ? '' : 'disabled'}>Exportar diagnóstico (.zip)</button>
+        <button type="button" id="openLocalLogsBtn" class="ghost small" ${canViewLocalLogs(m) ? '' : 'disabled'}>Logs locais (AutoRunner)</button>
+      </div>
+      <div id="machineToolsStatus" class="muted"></div>
+    </div>
+    ${renderAutomationSection(m)}
     <div class="panel-title"><h3>Jobs</h3><div class="inline-actions"><button type="button" id="newMachineJob" class="primary small" ${canManageMachineJob(m, 'jobCreate') ? '' : 'disabled'}>+ Novo Job</button><button type="button" id="refreshMachine" class="ghost small" ${canRefresh ? '' : 'disabled'}>Atualizar inventário</button></div></div>
     <div class="job-list">${renderMachineJobs(m)}</div>`;
   openModal($('#modalClose'));
   bindMachineJobButtons(m);
+  bindMachineAutomationButtons(m);
   $('#refreshMachine').onclick = async () => {
     const button = $('#refreshMachine');
     const latest = state.machines.find((machine) => machine.id === id);
@@ -1012,6 +1502,19 @@ function refreshOpenMachinePresence() {
   $('#machineLastSeen').textContent = formatDate(machine.agent?.lastSeenAt);
   $('#machineSqlBackup').textContent = machine.sqlBackup?.present ? (machine.sqlBackup.appVersion || 'Detectado') : 'Ausente';
   $('#refreshMachine').disabled = !(can('jobs:read') && machine.agent?.capabilities?.inventoryRefresh);
+  const diagBtn = $('#exportDiagBtn');
+  if (diagBtn) diagBtn.disabled = !canExportDiagnostics(machine);
+  const logsBtn = $('#openLocalLogsBtn');
+  if (logsBtn) logsBtn.disabled = !canViewLocalLogs(machine);
+  const autoHost = $('#machineAutomationPanel');
+  if (autoHost) {
+    const wrapper = document.createElement('div');
+    wrapper.innerHTML = renderAutomationSection(machine);
+    if (wrapper.firstElementChild) {
+      autoHost.replaceWith(wrapper.firstElementChild);
+      bindMachineAutomationButtons(machine);
+    }
+  }
   const newJob = $('#newMachineJob');
   if (newJob) newJob.disabled = !canManageMachineJob(machine, 'jobCreate');
 

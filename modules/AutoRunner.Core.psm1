@@ -699,7 +699,7 @@ function Register-AutoRunnerAutoUpdateTask {
     $taskPath = '\Alpha Software\'
     $powershell = Get-AutoRunnerWindowsPowerShellPath
     $arguments = Join-AutoRunnerProcessArguments -Arguments @('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',$checker,'-Silent','-AutoApply','-RelaunchGuiIfRunning','-SupportDir',$SupportDir)
-    $action = New-ScheduledTaskAction -Execute $powershell -Argument $arguments -WorkingDirectory (Split-Path -Parent (Split-Path -Parent $checker))
+    $action = New-ScheduledTaskAction -Execute $powershell -Argument $arguments -WorkingDirectory (Join-Path $env:SystemRoot 'System32')
     $bootTrigger = New-ScheduledTaskTrigger -AtStartup
     $bootTrigger.Delay = 'PT5M'
     $hourlyTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(15) -RepetitionInterval (New-TimeSpan -Hours 1)
@@ -3451,7 +3451,7 @@ function Export-AutoRunnerDiagnostics {
         }
 
         New-Item -ItemType Directory -Path $destFull -Force | Out-Null
-        if (Test-AutoRunnerPathHasReparsePoint -Path $destFull -StopAtPath $destRoot) { throw "Destino do diagnóstico se tornou reparse point: $destFull" }
+        if (Test-AutoRunnerPathHasReparsePoint -Path $destFull -StopAtPath $destRoot -AllowCloudFilesReparsePoint) { throw "Destino do diagnóstico se tornou reparse point: $destFull" }
         $zip = Join-Path $destFull ('Diagnostico_SQLBackupAndFTP_AutoRunner_{0}.zip' -f $stamp)
         Compress-Archive -Path (Join-Path $work '*') -DestinationPath $zip -Force
         return $zip

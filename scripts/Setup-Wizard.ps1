@@ -14,16 +14,23 @@ param(
 )
 $setupLogDirectory=Join-Path $env:TEMP 'SQLBackupAndFTPAuto'
 $setupLogPath=Join-Path $setupLogDirectory 'setup-startup.log'
+function Write-SetupLog([string]$Message){
+    try{
+        New-Item -ItemType Directory -Path $setupLogDirectory -Force -ErrorAction SilentlyContinue|Out-Null
+        Add-Content -LiteralPath $setupLogPath -Value ((Get-Date).ToString('s')+' '+$Message) -Encoding UTF8 -ErrorAction SilentlyContinue
+    }catch{}
+}
 try{
     New-Item -ItemType Directory -Path $setupLogDirectory -Force -ErrorAction SilentlyContinue|Out-Null
-    Add-Content -LiteralPath $setupLogPath -Value ((Get-Date).ToString('s')+' START Setup-Wizard.ps1 PID='+$PID) -Encoding UTF8 -ErrorAction SilentlyContinue
+    Write-SetupLog ('START Setup-Wizard.ps1 PID='+$PID+' Mode='+$Mode+' Silent='+$Silent+' Deferred='+$Deferred)
     Set-StrictMode -Version 2.0
     $ErrorActionPreference='Stop'
+    try{[IO.Directory]::SetCurrentDirectory($env:ProgramFiles)}catch{}
     $module=Join-Path $PayloadRoot 'modules\AutoRunner.Core.psm1'
     if(-not(Test-Path -LiteralPath $module -PathType Leaf)){throw "Pacote inválido: módulo ausente em $module"}
     Import-Module $module -Force -DisableNameChecking
 }catch{
-    try{Add-Content -LiteralPath $setupLogPath -Value ((Get-Date).ToString('s')+' FATAL '+$_.Exception.ToString()) -Encoding UTF8 -ErrorAction SilentlyContinue}catch{}
+    Write-SetupLog ('FATAL '+$_.Exception.ToString())
     throw
 }
 $version=Get-AutoRunnerVersion
@@ -119,12 +126,53 @@ function Get-ApplicationProcessesReferencingPath([string]$Path){
 }
 function Stop-ApplicationProcessesUnderPath([string]$Path){
     $safe=[IO.Path]::GetFullPath($Path).TrimEnd('\')
-    for($round=0;$round -lt 4;$round++){
+    for($round=0;$round -lt 5;$round++){
         $references=@(Get-ApplicationProcessesReferencingPath -Path $safe)
         if($references.Count -eq 0){return}
+        $rows=$null
+        try{$rows=@(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop)}catch{$rows=@()}
+        $childrenByParent=@{}
+        $excluded=@{}
+        $cursor=[int]$PID
+        $parentByPid=@{}
+        foreach($r in @($rows)){
+            $rid=[int]$r.ProcessId
+            $pidP=[int]$r.ParentProcessId
+            $parentByPid[$rid]=$pidP
+            if(-not $childrenByParent.ContainsKey($pidP)){$childrenByParent[$pidP]=[System.Collections.Generic.List[int]]::new()}
+            $childrenByParent[$pidP].Add($rid)
+        }
+        while($cursor -gt 0 -and -not $excluded.ContainsKey($cursor)){
+            $excluded[$cursor]=$true
+            if($parentByPid.ContainsKey($cursor)){$cursor=[int]$parentByPid[$cursor]}else{$cursor=0}
+        }
+        $queue=[System.Collections.Generic.Queue[int]]::new()
+        $killOrder=[System.Collections.Generic.List[int]]::new()
+        $seen=@{}
         foreach($process in $references){
-            try{Stop-Process -Id ([int]$process.Id) -Force -ErrorAction Stop}
-            catch{throw "Não foi possível encerrar $($process.Name) (PID $($process.Id)), que referencia a instalação anterior: $($_.Exception.Message)"}
+            $id=[int]$process.Id
+            if(-not $seen.ContainsKey($id) -and -not $excluded.ContainsKey($id)){$seen[$id]=$true;$queue.Enqueue($id)}
+        }
+        while($queue.Count -gt 0){
+            $curr=$queue.Dequeue()
+            $killOrder.Add($curr)
+            if($childrenByParent.ContainsKey($curr)){
+                foreach($cid in $childrenByParent[$curr]){
+                    if(-not $seen.ContainsKey($cid) -and -not $excluded.ContainsKey($cid)){$seen[$cid]=$true;$queue.Enqueue($cid)}
+                }
+            }
+        }
+        for($idx=$killOrder.Count-1;$idx -ge 0;$idx--){
+            $targetPid=$killOrder[$idx]
+            try{
+                if(Get-Process -Id $targetPid -ErrorAction SilentlyContinue){
+                    Stop-Process -Id $targetPid -Force -ErrorAction Stop
+                }
+            }catch{
+                if(Get-Process -Id $targetPid -ErrorAction SilentlyContinue){
+                    throw "Não foi possível encerrar processo PID $targetPid que referencia a instalação anterior: $($_.Exception.Message)"
+                }
+            }
         }
         Start-Sleep -Milliseconds 500
     }
@@ -192,13 +240,65 @@ function Recover-ApplicationTransactionResidue([string]$Destination){
     }
     foreach($backup in $backups){Remove-ApplicationTransactionDirectorySafe -Path $backup.FullName -Destination $safe -Kind rollback}
 }
+function Suspend-ApplicationScheduledTasks {
+    $suspended=[System.Collections.Generic.List[object]]::new()
+    foreach($spec in @(
+        @{TaskPath='\Alpha Software\';TaskName='SQLBackupAndFTP AutoRunner Remote Agent'},
+        @{TaskPath='\Alpha Software\';TaskName='SQLBackupAndFTP AutoRunner AutoUpdate'}
+    )){
+        try{
+            $t=Get-ScheduledTask -TaskName $spec.TaskName -TaskPath $spec.TaskPath -ErrorAction SilentlyContinue
+            if($t){
+                $wasEnabled=[bool]$t.Settings.Enabled
+                $suspended.Add([pscustomobject]@{TaskPath=$spec.TaskPath;TaskName=$spec.TaskName;WasEnabled=$wasEnabled})
+                try{Disable-ScheduledTask -TaskName $spec.TaskName -TaskPath $spec.TaskPath -ErrorAction SilentlyContinue|Out-Null}catch{}
+                try{Stop-ScheduledTask -TaskName $spec.TaskName -TaskPath $spec.TaskPath -ErrorAction SilentlyContinue}catch{}
+            }
+        }catch{}
+    }
+    Start-Sleep -Milliseconds 300
+    return @($suspended.ToArray())
+}
+function Restore-ApplicationScheduledTasks($SuspendedList,[bool]$RestartEnabled){
+    foreach($entry in @($SuspendedList)){
+        if(-not $entry -or -not $entry.WasEnabled){continue}
+        try{
+            $t=Get-ScheduledTask -TaskName $entry.TaskName -TaskPath $entry.TaskPath -ErrorAction SilentlyContinue
+            if($t){
+                Enable-ScheduledTask -TaskName $entry.TaskName -TaskPath $entry.TaskPath -ErrorAction SilentlyContinue|Out-Null
+                if($RestartEnabled -and $entry.TaskName -eq 'SQLBackupAndFTP AutoRunner Remote Agent'){
+                    Start-ScheduledTask -TaskName $entry.TaskName -TaskPath $entry.TaskPath -ErrorAction SilentlyContinue
+                }
+            }
+        }catch{}
+    }
+}
+function Sync-ApplicationDirectoryInPlace([string]$Stage,[string]$Destination){
+    if(-not(Test-Path -LiteralPath $Destination -PathType Container)){New-Item -ItemType Directory -Path $Destination -Force|Out-Null}
+    $stagePrefix=$Stage.TrimEnd('\')+'\'
+    $destPrefix=$Destination.TrimEnd('\')+'\'
+    $stageRelSet=@{}
+    foreach($file in @(Get-ChildItem -LiteralPath $Stage -Recurse -File -Force)){
+        $rel=$file.FullName.Substring($stagePrefix.Length)
+        $stageRelSet[$rel.ToLowerInvariant()]=$true
+        $target=Join-Path $Destination $rel
+        $targetDir=Split-Path -Parent $target
+        if(-not(Test-Path -LiteralPath $targetDir -PathType Container)){New-Item -ItemType Directory -Path $targetDir -Force|Out-Null}
+        Copy-AutoRunnerFileAtomic -Source $file.FullName -Destination $target
+    }
+    foreach($existingFile in @(Get-ChildItem -LiteralPath $Destination -Recurse -File -Force)){
+        $rel=$existingFile.FullName.Substring($destPrefix.Length)
+        if(-not $stageRelSet.ContainsKey($rel.ToLowerInvariant())){
+            Remove-Item -LiteralPath $existingFile.FullName -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
 function Move-ApplicationDirectoryForUpgrade([string]$Path){
     $safe=Assert-SafeApplicationPath $Path
     if(-not(Test-Path -LiteralPath $safe -PathType Container)){return $null}
     $inspection=Get-AutoRunnerTreeInspection -Path $safe
     if(-not $inspection.InspectionSucceeded){throw ('Atualização recusada porque a instalação anterior não pôde ser inspecionada: '+($inspection.Errors -join '; '))}
     if($inspection.HasReparsePoint){throw ('Atualização recusada: a instalação anterior contém junction ou link simbólico: '+($inspection.ReparsePoints -join '; '))}
-    try{Stop-ScheduledTask -TaskName 'SQLBackupAndFTP AutoRunner Remote Agent' -TaskPath '\Alpha Software\' -ErrorAction SilentlyContinue}catch{}
     Stop-ApplicationProcessesUnderPath -Path $safe
     $backup=Get-ApplicationTransactionPath -Destination $safe -Kind rollback
     Move-ApplicationDirectoryAtomic -Source $safe -Destination $backup -Description 'Renomeação da instalação anterior para rollback'
@@ -469,13 +569,14 @@ function Install-Application([string]$Destination,[bool]$CreateDesktop,[bool]$La
     }
 
     Recover-ApplicationTransactionResidue -Destination $Destination
-    $stage=$null;$backup=$null;$integrationBackup=$null
+    $stage=$null;$backup=$null;$integrationBackup=$null;$suspendedTasks=@()
     $regExe=Join-Path $env:SystemRoot 'System32\reg.exe'
     $machineRegFile=$null;$uninstallRegFile=$null
     $hadMachineKey=Test-Path -LiteralPath $machineKey
     $hadUninstallKey=Test-Path -LiteralPath $uninstallKey
-    $destinationModified=$false;$backupReady=$false;$integrationModified=$false;$settingsModified=$false
+    $destinationModified=$false;$backupReady=$false;$inPlaceFallback=$false;$integrationModified=$false;$settingsModified=$false
     try{
+        $suspendedTasks=@(Suspend-ApplicationScheduledTasks)
         $stage=New-ApplicationStageDirectory -Destination $Destination
         $integrationBackup=New-SetupPrivateTemporaryDirectory -Prefix 'AlphaAutoRunner-IntegrationBackup-'
         $machineRegFile=Join-Path $integrationBackup 'machine.reg'
@@ -507,9 +608,31 @@ function Install-Application([string]$Destination,[bool]$CreateDesktop,[bool]$La
 
         Protect-ApplicationDirectory -Path $stage
 
-        if(Test-Path -LiteralPath $Destination -PathType Container){$backup=Move-ApplicationDirectoryForUpgrade -Path $Destination;$backupReady=($null -ne $backup)}
-        Move-ApplicationDirectoryAtomic -Source $stage -Destination $Destination -Description 'Promoção atômica da nova instalação'
-        $stage=$null;$destinationModified=$true
+        if(Test-Path -LiteralPath $Destination -PathType Container){
+            try{
+                $backup=Move-ApplicationDirectoryForUpgrade -Path $Destination
+                $backupReady=($null -ne $backup)
+            }catch{
+                Write-SetupLog ('MOVE_FALLBACK '+$_.Exception.Message)
+                $safeDest=Assert-SafeApplicationPath $Destination
+                $inspection=Get-AutoRunnerTreeInspection -Path $safeDest
+                if(-not $inspection.InspectionSucceeded -or $inspection.HasReparsePoint){throw}
+                Stop-ApplicationProcessesUnderPath -Path $safeDest
+                $backup=Get-ApplicationTransactionPath -Destination $safeDest -Kind rollback
+                Copy-AutoRunnerTreeSafe -Source $safeDest -Destination $backup
+                $backupReady=$true
+                $inPlaceFallback=$true
+            }
+        }
+        if($inPlaceFallback){
+            $destinationModified=$true
+            Invoke-SetupFileSystemRetry -Description 'Atualização em lugar dos arquivos da aplicação' -Operation {Sync-ApplicationDirectoryInPlace -Stage $stage -Destination $Destination}
+            Remove-ApplicationTransactionDirectorySafe -Path $stage -Destination $Destination -Kind stage
+            $stage=$null
+        }else{
+            Move-ApplicationDirectoryAtomic -Source $stage -Destination $Destination -Description 'Promoção atômica da nova instalação'
+            $stage=$null;$destinationModified=$true
+        }
         Protect-ApplicationDirectory -Path $Destination
         $installedVersionFile=Join-Path $Destination 'VERSION'
         if(-not(Test-Path -LiteralPath $installedVersionFile -PathType Leaf)){throw 'Arquivo VERSION ausente após promoção da instalação.'}
@@ -560,11 +683,12 @@ function Install-Application([string]$Destination,[bool]$CreateDesktop,[bool]$La
                     if($agentProc.ExitCode -ne 0){Write-Warning "Reparo automático da tarefa do Remote Agent retornou código $($agentProc.ExitCode)."}
                 }
             }elseif($agentTask){
-                try{Stop-ScheduledTask -TaskName 'SQLBackupAndFTP AutoRunner Remote Agent' -TaskPath '\Alpha Software\' -ErrorAction SilentlyContinue}catch{}
-                Start-Sleep -Milliseconds 300
-                Start-ScheduledTask -TaskName 'SQLBackupAndFTP AutoRunner Remote Agent' -TaskPath '\Alpha Software\' -ErrorAction SilentlyContinue
+                Restore-ApplicationScheduledTasks $suspendedTasks $true
             }
-        }catch{Write-Warning ('Falha ao restaurar a tarefa do Remote Agent: '+$_.Exception.Message)}
+        }catch{
+            Restore-ApplicationScheduledTasks $suspendedTasks $true
+            Write-Warning ('Falha ao restaurar a tarefa do Remote Agent: '+$_.Exception.Message)
+        }
         if($isAutoUpdate){
             try{
                 $updState=Get-AutoRunnerAutoUpdateState -SupportDir $supportDir
@@ -585,9 +709,16 @@ function Install-Application([string]$Destination,[bool]$CreateDesktop,[bool]$La
         $originalException=$_.Exception
         $rollbackIssues=[System.Collections.Generic.List[string]]::new()
         try{
-            if($destinationModified -and (Test-Path -LiteralPath $Destination)){Remove-ApplicationDirectorySafe -Path $Destination -IgnoreMissing}
-            if($backupReady -and $backup){Restore-ApplicationDirectoryFromUpgradeBackup -BackupPath $backup -Destination $Destination;$backupReady=$false;$backup=$null}
+            if($inPlaceFallback -and $backupReady -and $backup -and (Test-Path -LiteralPath $backup)){
+                Sync-ApplicationDirectoryInPlace -Stage $backup -Destination $Destination
+                Remove-ApplicationTransactionDirectorySafe -Path $backup -Destination $Destination -Kind rollback
+                $backupReady=$false;$backup=$null
+            }else{
+                if($destinationModified -and (Test-Path -LiteralPath $Destination)){Remove-ApplicationDirectorySafe -Path $Destination -IgnoreMissing}
+                if($backupReady -and $backup){Restore-ApplicationDirectoryFromUpgradeBackup -BackupPath $backup -Destination $Destination;$backupReady=$false;$backup=$null}
+            }
         }catch{$rollbackIssues.Add('aplicação: '+$_.Exception.Message)}
+        Restore-ApplicationScheduledTasks $suspendedTasks $true
         if($integrationModified){
             try{
                 Remove-Item -LiteralPath $machineKey -Recurse -Force -ErrorAction SilentlyContinue
@@ -815,6 +946,12 @@ if($Silent){
         Invoke-SelectedMode $Mode $InstallDir ([bool]$DesktopShortcut) ([bool]$LaunchAfterInstall) ([bool]$DoNotShowTutorial) ([bool]$PreserveData)
         if($script:SetupPostInstallWarning){[Console]::Out.WriteLine($script:SetupPostInstallWarning)}
         Start-DeferredInstallerCleanup
+        Write-SetupLog ("SILENT_OK Mode=$Mode")
+    }catch{
+        Write-SetupLog ('WORKER_FATAL '+$_.Exception.ToString())
+        try{[Console]::Error.WriteLine($_.Exception.Message)}catch{}
+        Release-SetupMutex
+        exit 1
     }finally{
         Release-SetupMutex
     }
@@ -1171,6 +1308,7 @@ $setupWorkerTimer.Add_Tick({
     try{if($script:SetupWorkerOutLog -and (Test-Path -LiteralPath $script:SetupWorkerOutLog)){$outText=(Get-Content -LiteralPath $script:SetupWorkerOutLog -Raw -ErrorAction SilentlyContinue);Remove-Item -LiteralPath $script:SetupWorkerOutLog -Force -ErrorAction SilentlyContinue}}catch{}
     try{if($script:SetupWorkerErrLog -and (Test-Path -LiteralPath $script:SetupWorkerErrLog)){$errText=(Get-Content -LiteralPath $script:SetupWorkerErrLog -Raw -ErrorAction SilentlyContinue);Remove-Item -LiteralPath $script:SetupWorkerErrLog -Force -ErrorAction SilentlyContinue}}catch{}
     $script:SetupWorkerOutLog='';$script:SetupWorkerErrLog=''
+    Write-SetupLog ("WORKER_EXIT mode=$($script:SetupWorkerMode) rc=$rc")
     if($form.IsDisposed){return}
     if($rc -eq 0){
         $script:SetupOperationSucceeded=$true

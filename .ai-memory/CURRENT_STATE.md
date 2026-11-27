@@ -4,7 +4,8 @@ Atualizado em 2026-11-26.
 
 ## Marco
 
-- Versão no código e release: **3.5.4** Stable (`tag v3.5.4`, artefatos não assinados publicados em GitHub Releases com `--latest`).
+- Versão em preparação para release `3.6.0` Stable (correções OneDrive + upgrade in-place + Issue `#47` em `feat/v360-remote-automation-logs-and-fixes`).
+- Release publicada anteriormente: **3.5.4** Stable (`tag v3.5.4`).
 - Issues `#5` a `#19` fechadas pelos PRs `#20` a `#29`.
 - `PR #31` (`e0d7512`): corrigida paginação GraphQL `CURSOR_INVALID` para aceitar `timestamptz::text` do PostgreSQL mantendo precisão de microssegundos.
 - `PR #32` (`3b181ff`): bump para `3.5.0`, documentação, correções de build nativo CRT-free (`g_probe` estático contra `__chkstk` e `/O1` preservando literais UTF-16LE), correção de máscara ACE (`[uint32]` -> 64-bit) em `Get-AutoRunnerUnsafeAclEntries`, e QA completo local.
@@ -14,7 +15,13 @@ Atualizado em 2026-11-26.
 - `PR #45` (`4aea7d4`): resumo curto por job em **Visão geral → Falhas recentes**, **Execuções** e **Máquinas → Logs**, formatação + **Ver log** nas execuções remotas por job, exclusão em lote exclusiva para execuções remotas (`POST /api/v1/executions/delete`, `?v=central-web-7`), e ativação real do gate `PSScriptAnalyzer 1.25.0` em `scripts/Invoke-QA.ps1` (corrigido uso de `$error` na linha 55).
 - `PR #48` (`11b477f`): hotfix de upgrade/manifesto/agente (`New-Item -Force` protegido com `Test-Path` para não apagar `HKLM\...\RemoteAgent`, reparo/reinício incondicional da tarefa `Remote Agent` no `Setup-Wizard.ps1`, validação de identidade + log de erro em `agent.log`, reparo silencioso elevado de conexão no `Manager.ps1` e remoção de `scripts/Invoke-QA.ps1` do manifesto de produção em `Test-AutoRunnerManifest`).
 - `PR #52` (`3df6a67`): hotfix `3.5.4` corrigindo acesso indevido a `$script:JobsCache` fora do escopo do módulo em `Start-AsyncJobCommandTask`, normalização de servidor SQL (`/`→`\`) + arrays de `.jobx` (`weekdays`/`databases`) + conversão UTC/local de `schedule.startAt` na Central Web, permissão exclusiva para Cloud Files reparse tag (`0x9000001A`) no destino de `Export-AutoRunnerDiagnostics` (OneDrive Desktop), proteção para `Tag` vazio em `ConvertTo-AutoRunnerReleaseDescriptor`, endurecimento do fluxo de atualização (`-WindowStyle Hidden`, `/update`, pós-condição de `VERSION`, fallback na reabertura), modo **Selecionar** para exclusão em lote em **Máquinas** e **Clientes** (ocultando a coluna **Ações** durante a seleção) e fechamento de modal apenas com 2 cliques no backdrop (sem fechar ao arrastar de dentro para fora, `?v=central-web-8`).
-- Issues roadmap abertas: `#47` atualizada para `v3.6.0` (automação remota completa, diagnóstico remoto e gerenciador/download/exclusão de logs locais em `ProgramData\logs` e `logs\jobs`), `#50` (`v4.0.0` animações globais e redesign visual da landing page) e `#51` (`v4.5.0` central de contas PF/PJ, perfil/avatar sobre Better Auth).
+- `v3.6.0` (Issue `#47` + hotfixes finais em `feat/v360-remote-automation-logs-and-fixes`):
+  - `Export-AutoRunnerDiagnostics` (`modules/AutoRunner.Core.psm1`): adicionado `-AllowCloudFilesReparsePoint` também na segunda validação final do destino (linha 3454), validado ao vivo em `C:\Users\supor\OneDrive\Desktop` (`ZIP 9.123 bytes`).
+  - Upgrade in-place transacional (`Manager.ps1`, `Update-AutoRunner.ps1`, `Setup-Wizard.ps1`, `AutoRunner.RemoteAgent.psm1`, `AutoRunner.Core.psm1`): `-WorkingDirectory` das tarefas e updater fora da pasta do app (`System32` / `$env:ProgramFiles`), lançamento destacado no updater interativo e silencioso, suspensão preventiva das tarefas agendadas (`Remote Agent` e `AutoUpdate`) + encerramento em árvore no `Stop-ApplicationProcessesUnderPath`, bloco `-Silent` com `try/catch` explícito e log `WORKER_EXIT`/`WORKER_FATAL`, além de fallback transacional em lugar (`Sync-ApplicationDirectoryInPlace` + backup de rollback) caso `[IO.Directory]::Move` enfrente lock externo, preservando integralmente `HKLM\...\RemoteAgent`, `C:\ProgramData\SQLBackupAndFTPAuto` e configurações.
+  - Automação remota no boot (Issue `#47`): capabilities `automationManage`, `diagnosticsDownload`, `localLogs`; `Get-AgentAutomationStatus` publicado em `ar_machines.metadata.automation` e exposto no GraphQL (`Machine.metadata`); comandos `configureAutomation`, `repairAutomation`, `removeAutomation` e `validateAutomation` em background via Runspaces executando `Install-SQLBackupAndFTP-Auto.ps1` / `Uninstall-SQLBackupAndFTP-Auto.ps1` como `SYSTEM` com bloqueio de `Restore`; rotas `POST /api/v1/machines/:machineId/automation/(configure|repair|remove|validate)` e painel + configurador completo (modo simples e avançado opt-in) na Central Web.
+  - Diagnóstico remoto (.zip): `Start-AsyncDiagnosticsTask` envia pacote ZIP em `archiveBase64` (compactando logs longos se passar de `688 KB` para respeitar o limite WS de `1 MiB`), gateway persiste em `ar_diagnostics.payload`, nova rota autenticada `GET /api/v1/commands/:commandId/diagnostic-download` (`diagnostics:read` + escopo), botão **Exportar diagnóstico (.zip)** direto no modal da máquina.
+  - Gerenciador de logs locais (`C:\ProgramData\SQLBackupAndFTPAuto\logs` + `logs\jobs`): comandos `listLocalLogs`, `readLocalLogs` e `deleteLocalLogs` com validação anti-traversal/anti-reparse (`Resolve-AgentLocalLogPath`), rotas `POST /api/v1/machines/:machineId/local-logs/(list|read|delete)` e tela na Central Web (`?v=central-web-9`) listando nome, pasta, tamanho, criação e modificação, com filtro e seleção múltipla para download/exclusão.
+- Issues roadmap abertas: `#50` (`v4.0.0` animações globais e redesign visual da landing page) e `#51` (`v4.5.0` central de contas PF/PJ, perfil/avatar sobre Better Auth).
 
 ## Confirmado
 
@@ -25,10 +32,9 @@ Atualizado em 2026-11-26.
   - `Optimize-AgentCacheRecord`: compactação de payload entregue reduziu `13.555` para `141` caracteres.
   - `Get-SqlBakJobs`: jobs `Backup 09:00` (`id=1`) e `Restore` (`id=2`, `IsBackup=False`) confirmados; inventário expõe capacidades e segredos continuam bloqueados fora do host.
 - `Build-Native.py` (LLVM 22.1.8) + `Build-Release.py` + `ControlPlane.zip` (`3.5.4`): Setup validado com `Setup-Installer-QA.py`.
-- `npm test`: `ControlPlane-Syntax-QA.py`, `ControlPlane-Contract-QA.py`, `control-plane.unit.test.mjs` (`18/18`); `npm run typecheck`: 0 erros; `V301-Regression-QA.py` e probes direcionados aprovados.
-- **Vercel (`APPROVED_AGENT_VERSION` / `GITHUB_TOKEN` opcional)**: MCP da Vercel retornou `Unauthorized: rejected by transport`; conferir manualmente no painel da Vercel que `APPROVED_AGENT_VERSION` esteja em `3.5.4` (ou removida).
-- **Validação interativa pós-instalação (`3.5.4`)**: delegada ao mantenedor (`SUPORTE-05` + navegador autenticado).
-- **Homologação em VM Windows limpa (`docs/HOMOLOGACAO_3_5_0.md` itens A–F)**: delegada ao mantenedor.
+- `npm test`: `ControlPlane-Syntax-QA.py`, `ControlPlane-Contract-QA.py`, `control-plane.unit.test.mjs` (`19/19`); `npm run typecheck`: 0 erros; `V301-Regression-QA.py`: 65/65; probe ao vivo `Export-AutoRunnerDiagnostics` no OneDrive Desktop (`SIZE=9123`); verificação UTF-8 BOM + AST PowerShell aprovada.
+- **Vercel (`APPROVED_AGENT_VERSION` / `GITHUB_TOKEN` opcional)**: MCP da Vercel retornou `Unauthorized: rejected by transport`; conferir manualmente no painel da Vercel que `APPROVED_AGENT_VERSION` esteja alinhada ou removida.
+- **Validação interativa pelo mantenedor**: teste completo pelo usuário em máquina real + navegador autenticado.
 
 ## Próximo foco
 

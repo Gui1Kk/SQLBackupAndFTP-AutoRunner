@@ -248,6 +248,160 @@ export function validateJobSpec(rawSpec, { requireName = true, fallbackName = nu
   };
 }
 
+const VALID_BACKUP_TYPES = new Set(['Default', 'Full', 'FullCopy', 'Diff', 'TranLog', 'TranLogCopy']);
+const VALID_SQL_WAIT_MODES = new Set(['None', 'AnyAutomaticLocal', 'AllAutomaticLocal']);
+const LOCAL_LOG_REL_RE = /^[A-Za-z0-9._ -]+(?:\/[A-Za-z0-9._ -]+)*\.(?:log|txt|json)$/i;
+
+function assertIntRange(value, min, max, label) {
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < min || n > max) {
+    throw new DomainError('INVALID_AUTOMATION_SPEC', `${label} deve ser inteiro entre ${min} e ${max}.`, 400);
+  }
+  return n;
+}
+
+export function validateAutomationConfigurePayload(rawBody) {
+  if (!isPlainObject(rawBody)) {
+    throw new DomainError('INVALID_AUTOMATION_SPEC', 'Configuração de automação deve ser um objeto JSON.', 400);
+  }
+  const mode = String(rawBody.mode || 'Reconfigure').trim();
+  if (mode !== 'Install' && mode !== 'Reconfigure') {
+    throw new DomainError('INVALID_AUTOMATION_SPEC', 'Modo de automação inválido (use Install ou Reconfigure).', 400);
+  }
+  if (!Array.isArray(rawBody.jobs) || rawBody.jobs.length === 0 || rawBody.jobs.length > 100) {
+    throw new DomainError('INVALID_AUTOMATION_SPEC', 'Selecione entre 1 e 100 jobs para a automação.', 400);
+  }
+  const seenNames = new Set();
+  const jobs = [];
+  for (const rawJob of rawBody.jobs) {
+    if (!isPlainObject(rawJob)) {
+      throw new DomainError('INVALID_AUTOMATION_SPEC', 'Item de job inválido na configuração da automação.', 400);
+    }
+    const name = String(rawJob.name || '').trim();
+    if (!name || name.length > 250 || /[\x00-\x1F\x7F]/.test(name)) {
+      throw new DomainError('INVALID_AUTOMATION_SPEC', 'Nome de job inválido na automação.', 400);
+    }
+    const key = name.toLowerCase();
+    if (seenNames.has(key)) {
+      throw new DomainError('INVALID_AUTOMATION_SPEC', `Job duplicado na seleção: ${name}.`, 400);
+    }
+    seenNames.add(key);
+    const jobType = String(rawJob.type || rawJob.jobType || 'Backup').trim();
+    if (jobType.toLowerCase() === 'restore') {
+      throw new DomainError('INVALID_AUTOMATION_SPEC', `Jobs do tipo Restore não são permitidos na automação: ${name}.`, 400);
+    }
+    const backupType = String(rawJob.backupType || 'Default').trim();
+    if (!VALID_BACKUP_TYPES.has(backupType)) {
+      throw new DomainError('INVALID_AUTOMATION_SPEC', `Tipo de backup inválido para '${name}': ${backupType}.`, 400);
+    }
+    const source = String(rawJob.source || 'CentralWeb').trim().slice(0, 100) || 'CentralWeb';
+    jobs.push({
+      name,
+      backupType,
+      type: jobType.slice(0, 100) || 'Backup',
+      source,
+      isScheduled: typeof rawJob.isScheduled === 'boolean' ? rawJob.isScheduled : null,
+    });
+  }
+
+  let execution = undefined;
+  if (rawBody.execution !== undefined && rawBody.execution !== null) {
+    if (!isPlainObject(rawBody.execution)) {
+      throw new DomainError('INVALID_AUTOMATION_SPEC', 'Campo execution inválido.', 400);
+    }
+    execution = {};
+    const intRanges = [
+      ['startupDelayMinutes', 0, 120],
+      ['minimumIntervalHours', 0, 720],
+      ['retryCount', 0, 10],
+      ['retryDelayMinutes', 0, 60],
+      ['serviceWaitSeconds', 0, 1800],
+      ['sqlServiceWaitSeconds', 0, 1800],
+      ['executionTimeLimitHours', 1, 168],
+      ['postJobDelaySeconds', 0, 600],
+      ['taskRestartCount', 1, 10],
+      ['taskRestartIntervalMinutes', 1, 1440],
+    ];
+    for (const [field, min, max] of intRanges) {
+      if (rawBody.execution[field] !== undefined && rawBody.execution[field] !== null) {
+        execution[field] = assertIntRange(rawBody.execution[field], min, max, field);
+      }
+    }
+    for (const boolField of ['retryOnCliError', 'stopOnFirstFailure', 'taskRestartOnFailure']) {
+      if (rawBody.execution[boolField] !== undefined && rawBody.execution[boolField] !== null) {
+        execution[boolField] = Boolean(rawBody.execution[boolField]);
+      }
+    }
+    if (rawBody.execution.sqlServiceWaitMode !== undefined && rawBody.execution.sqlServiceWaitMode !== null) {
+      const waitMode = String(rawBody.execution.sqlServiceWaitMode).trim();
+      if (!VALID_SQL_WAIT_MODES.has(waitMode)) {
+        throw new DomainError('INVALID_AUTOMATION_SPEC', 'sqlServiceWaitMode inválido.', 400);
+      }
+      execution.sqlServiceWaitMode = waitMode;
+    }
+  }
+
+  let logging = undefined;
+  if (rawBody.logging !== undefined && rawBody.logging !== null) {
+    if (!isPlainObject(rawBody.logging)) {
+      throw new DomainError('INVALID_AUTOMATION_SPEC', 'Campo logging inválido.', 400);
+    }
+    logging = {};
+    const logRanges = [
+      ['maxSizeMB', 1, 1024],
+      ['keepFiles', 1, 50],
+      ['retentionDays', 1, 3650],
+    ];
+    for (const [field, min, max] of logRanges) {
+      if (rawBody.logging[field] !== undefined && rawBody.logging[field] !== null) {
+        logging[field] = assertIntRange(rawBody.logging[field], min, max, field);
+      }
+    }
+  }
+
+  const out: Record<string, unknown> = { mode, jobs };
+  if (rawBody.preferredSqlBackupPath !== undefined && rawBody.preferredSqlBackupPath !== null) {
+    out.preferredSqlBackupPath = String(rawBody.preferredSqlBackupPath).trim().slice(0, 260);
+  }
+  if (execution && Object.keys(execution).length > 0) out.execution = execution;
+  if (logging && Object.keys(logging).length > 0) out.logging = logging;
+  return out;
+}
+
+export function validateLocalLogPaths(rawPaths, maxItems = 30) {
+  if (!Array.isArray(rawPaths) || rawPaths.length === 0 || rawPaths.length > maxItems) {
+    throw new DomainError('INVALID_LOG_PATHS', `Informe entre 1 e ${maxItems} caminhos de log válidos.`, 400);
+  }
+  const seen = new Set();
+  const normalized = [];
+  for (const item of rawPaths) {
+    if (typeof item !== 'string') {
+      throw new DomainError('INVALID_LOG_PATHS', 'Caminho de log deve ser texto.', 400);
+    }
+    const rel = item.trim().replaceAll('\\', '/');
+    if (
+      !rel ||
+      rel.length > 260 ||
+      rel.startsWith('/') ||
+      rel.includes('..') ||
+      rel.includes(':') ||
+      !LOCAL_LOG_REL_RE.test(rel)
+    ) {
+      throw new DomainError('INVALID_LOG_PATHS', `Caminho relativo de log inválido ou não permitido: ${item}`, 400);
+    }
+    const segments = rel.split('/');
+    if (segments.some((s) => !s || s === '.' || s === '..')) {
+      throw new DomainError('INVALID_LOG_PATHS', `Caminho de log inválido: ${item}`, 400);
+    }
+    const key = rel.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      normalized.push(rel);
+    }
+  }
+  return normalized;
+}
+
 export async function organizationById(id) { return one(`select * from ar_organizations where id=$1`, [id]); }
 export async function clientById(id, organizationScope = null) {
   return one(
@@ -476,7 +630,17 @@ export async function createCommand({ agent, jobId=null, type, payload={}, idemp
 }
 
 export function commandView(row) {
-  return { commandId:row.id,status:row.status,type:row.type,createdAt:row.created_at,expiresAt:row.expires_at,dispatchedAt:row.dispatched_at,acceptedAt:row.accepted_at,startedAt:row.started_at,completedAt:row.completed_at,result:sanitizeCommandResult(row.result),errorCode:row.error_code,errorSummary:row.error_summary };
+  let sanitizedResult = sanitizeCommandResult(row.result);
+  if (row.type === 'collectDiagnostics' && sanitizedResult && typeof sanitizedResult === 'object') {
+    const { archiveBase64, ...rest } = sanitizedResult;
+    const downloadable = Boolean(rest.downloadable || (typeof archiveBase64 === 'string' && archiveBase64.length > 0));
+    sanitizedResult = {
+      ...rest,
+      downloadable,
+      downloadPath: downloadable ? `/api/v1/commands/${row.id}/diagnostic-download` : null,
+    };
+  }
+  return { commandId:row.id,status:row.status,type:row.type,createdAt:row.created_at,expiresAt:row.expires_at,dispatchedAt:row.dispatched_at,acceptedAt:row.accepted_at,startedAt:row.started_at,completedAt:row.completed_at,result:sanitizedResult,errorCode:row.error_code,errorSummary:row.error_summary };
 }
 
 function normalizeDurationSeconds(value) {
