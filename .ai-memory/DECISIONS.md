@@ -1,5 +1,11 @@
 # Decisões
 
+## 2026-11-26 — Titularidade: Guilherme Gonçalves Dalanhol é o dono; Alpha Software é cliente
+
+- **Escolha:** licença, README, SECURITY, metadados dos executáveis (`CompanyName`, `LegalCopyright`), `Manufacturer` do MSI, `Publisher` em Programas e Recursos, rodapé do Manager e documentos de produto passam a indicar Guilherme Gonçalves Dalanhol como dono, administrador e desenvolvedor. A Alpha Software passa a ser cliente licenciada.
+- **Mantido por compatibilidade:** o texto `Alpha Software` em caminhos (`Program Files`, `HKLM/HKCU\Software\Alpha Software\...`, `\Alpha Software\` no Agendador), nomes de mutex, namespaces .NET, AppUserModelID e na semente do `UpgradeCode` do MSI. Trocar exige migração de registro, tarefas e identidade dos agentes; sem ela, upgrades e agentes matriculados quebram.
+- **Fora do repositório:** o domínio `alpha-autorunner.vercel.app` (Vercel) e o nome da organização "Alpha Software" já gravada no banco de produção, que agora representa o cliente.
+
 ## 2026-11-26 — Contas criadas pelo administrador da plataforma
 
 - **Escolha:** sem cadastro público; o cliente fala com o dono pelo WhatsApp (`ADMIN_CONTACT_WHATSAPP`) e o `platform_owner` cria a conta no painel **Administrador**.

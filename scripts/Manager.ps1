@@ -858,7 +858,7 @@ public static class NativeUi {
     $statusGroup.Controls.Add($detailLayout);[void]$mainGrid.Controls.Add($statusGroup,0,3)
 
     $footer=New-Object Windows.Forms.Label
-    $footer.Text='Alpha Software  •  Confirme cada backup no histórico e no destino.';$footer.ForeColor=$colorMuted;$footer.Dock='Fill';$footer.TextAlign='MiddleLeft';$footer.Margin=New-Object Windows.Forms.Padding(7,0,7,0);$footer.AutoEllipsis=$true
+    $footer.Text='Guilherme Gonçalves Dalanhol  •  Confirme cada backup no histórico e no destino.';$footer.ForeColor=$colorMuted;$footer.Dock='Fill';$footer.TextAlign='MiddleLeft';$footer.Margin=New-Object Windows.Forms.Padding(7,0,7,0);$footer.AutoEllipsis=$true
     [void]$mainGrid.Controls.Add($footer,0,4)
 
 

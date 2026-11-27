@@ -5,7 +5,7 @@ import { normalizeSlug } from '../../services/shared/src/ids.ts';
 const email = process.env.BOOTSTRAP_ADMIN_EMAIL?.trim() || '';
 const password = process.env.BOOTSTRAP_ADMIN_PASSWORD || '';
 const name = process.env.BOOTSTRAP_ADMIN_NAME?.trim() || 'Administrador';
-const orgName = process.env.BOOTSTRAP_ORGANIZATION_NAME?.trim() || 'Alpha Software';
+const orgName = process.env.BOOTSTRAP_ORGANIZATION_NAME?.trim() || 'Organização inicial';
 const reactivateOwner = process.env.BOOTSTRAP_REACTIVATE_OWNER === 'true';
 const promoteExisting = process.env.BOOTSTRAP_PROMOTE_EXISTING === 'true';
 

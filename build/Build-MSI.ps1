@@ -34,6 +34,7 @@ if(-not $channelMap.ContainsKey($channelKey)){throw "RELEASE_CHANNEL inválido: 
 $channel=$channelMap[$channelKey]
 $label=if($channel -eq 'Stable'){$version}else{"$version-$channel"}
 $displayVersion=if($channel -eq 'Stable'){$version}else{"$version $channel"}
+# The seed keeps the legacy 'Alpha Software' text: changing it changes the UpgradeCode and breaks upgrades of installed MSIs.
 function New-VersionGuid([string]$Value){
     $sha=[Security.Cryptography.SHA256]::Create()
     try{$bytes=$sha.ComputeHash([Text.Encoding]::UTF8.GetBytes('Alpha Software|SQLBackupAndFTP AutoRunner|'+$Value))[0..15]}
@@ -98,7 +99,7 @@ for($round=0;$round -lt 4;$round++){
     $icon=Escape-Xml (Join-Path $sourceRoot 'assets\AutoRunner.ico')
     $xml=@"
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="SQLBackupAndFTP AutoRunner" Manufacturer="Alpha Software" Version="$version" ProductCode="$productCode" UpgradeCode="$upgradeCode" Scope="perMachine" InstallerVersion="500" Compressed="yes">
+  <Package Name="SQLBackupAndFTP AutoRunner" Manufacturer="Guilherme Gonçalves Dalanhol" Version="$version" ProductCode="$productCode" UpgradeCode="$upgradeCode" Scope="perMachine" InstallerVersion="500" Compressed="yes">
     <SummaryInformation Description="Instala o SQLBackupAndFTP AutoRunner $displayVersion." />
     <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes" DowngradeErrorMessage="Já existe uma versão mais recente instalada." />
     <MediaTemplate EmbedCab="yes" />

@@ -14,7 +14,7 @@ Na 4.5 saem os últimos componentes PowerShell e C:
 
 Restrições do produto:
 
-- **Licença proprietária** (`LICENSE`, Alpha Software): bibliotecas só GPL não servem.
+- **Licença proprietária** (`LICENSE`, Guilherme Gonçalves Dalanhol): bibliotecas só GPL não servem.
 - Roda em servidores de SQL Server, muitas vezes Windows Server acessado por RDP e sem GPU.
 - O usuário pede abertura em menos de 150 ms e instalador de 10 a 15 MB sem runtime pesado.
 - Acessibilidade (Narrador, teclado) e High-DPI.
@@ -47,7 +47,7 @@ Critérios de aceite do protótipo, medidos numa VM Windows Server 2016 por RDP 
 - sem borrão em 100 %, 150 % e 200 % de escala, com PerMonitorV2;
 - zero detecções no Windows Defender com o binário não assinado.
 
-Se o Slint passar, o licenciamento royalty-free exige a atribuição. Isso é uma decisão de produto da Alpha Software, que precisa ser registrada antes do primeiro release.
+Se o Slint passar, o licenciamento royalty-free exige a atribuição. Isso é uma decisão de produto de Guilherme Gonçalves Dalanhol, que precisa ser registrada antes do primeiro release.
 
 ## GUI e serviço
 
