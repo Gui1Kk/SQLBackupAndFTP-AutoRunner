@@ -9,7 +9,7 @@ const ROLE_PERMISSIONS = {
     'clients:read', 'clients:manage', 'machines:read', 'machines:manage',
     'agents:read', 'agents:enroll', 'agents:revoke', 'agents:update', 'agents:refresh',
     'jobs:read', 'jobs:execute', 'jobs:create', 'jobs:update', 'jobs:delete',
-    'executions:read', 'executions:cancel',
+    'executions:read', 'executions:cancel', 'executions:delete',
     'diagnostics:read', 'diagnostics:request', 'webhooks:read', 'webhooks:manage',
     'audit:read', 'integrations:manage',
   ],
@@ -36,6 +36,13 @@ const state = {
   clientOrder: { key: 'name', ascending: true },
   machineOrder: { key: 'displayName', ascending: true },
   executionOrder: { key: 'startedAt', ascending: false },
+  executionFilter: { organizationId: '', clientId: '', status: '' },
+  executionDeleteMode: false,
+  selectedExecutionIds: new Set(),
+  clientSelectMode: false,
+  selectedClientIds: new Set(),
+  machineSelectMode: false,
+  selectedMachineIds: new Set(),
 };
 
 const statusNames = {
@@ -57,6 +64,7 @@ const statusNames = {
   expired: 'Expirado',
   revoked: 'Revogado',
   dead_letter: 'Falha definitiva',
+  unknown: 'Desconhecido',
 };
 
 const number = new Intl.NumberFormat('pt-BR');
@@ -281,6 +289,9 @@ function table(headers, rows, { empty = 'Nenhum registro.', compact = false, sor
   if (!rows.length) return `<div class="empty">${esc(empty)}</div>`;
   const columns = headers.map((header) => {
     if (typeof header === 'string') return `<th scope="col">${esc(header)}</th>`;
+    if (header.selectAllId) {
+      return `<th scope="col" class="checkbox-cell"><input type="checkbox" id="${esc(header.selectAllId)}" aria-label="${esc(header.label || 'Selecionar todos')}"></th>`;
+    }
     const current = sort.key === header.key;
     const direction = sort.ascending ? 'ascending' : 'descending';
     return `<th scope="col"${current ? ` aria-sort="${direction}"` : ''}><button type="button" class="sort-button" data-sort="${esc(header.key)}">${esc(header.label)}<span aria-hidden="true">${current ? (sort.ascending ? '↑' : '↓') : '↕'}</span></button></th>`;
@@ -363,6 +374,10 @@ function applyPermissions() {
 async function view(name, { updateHash = true } = {}) {
   const target = VALID_VIEWS.has(name) ? name : 'dashboard';
   state.view = target;
+  if (target !== 'commands') {
+    state.executionDeleteMode = false;
+    state.selectedExecutionIds.clear();
+  }
   if (updateHash && location.hash !== `#${target}`) {
     location.hash = target;
   }
@@ -397,7 +412,7 @@ async function load() {
       pageInfo{hasNextPage endCursor}
     }`;
     const machineFields = `{
-      edges{node{id clientId organizationId displayName hostname osName osVersion architecture agent{id status version channel capabilities lastSeenAt} sqlBackup{present appVersion cliVersion installPath serviceStatus} jobs{id nativeJobId name jobType isScheduled scheduleState lastNativeRunAt source confidence metadata} lastExecution{id status startedAt summary exitCode}}}
+      edges{node{id clientId organizationId displayName hostname osName osVersion architecture agent{id status version channel capabilities lastSeenAt} sqlBackup{present appVersion cliVersion installPath serviceStatus} jobs{id nativeJobId name jobType isScheduled scheduleState lastNativeRunAt source confidence metadata} lastExecution{id jobId status startedAt summary exitCode}}}
       pageInfo{hasNextPage endCursor}
     }`;
     const query = `query Dashboard{
@@ -464,7 +479,11 @@ function render() {
   const rows = state.machines.slice(0, 10).map((m) => `<tr class="clickable" data-machine="${esc(m.id)}" ${machineRowAttrs(m)}><td>${machineButton(m)}</td><td>${esc(m.hostname)}</td><td>${status(machineStatus(m))}</td><td>${m.sqlBackup?.present ? 'Sim' : 'Não'}</td><td>${visibleMachineJobs(m).length}</td></tr>`);
   dashboardContainer.innerHTML = table(['Máquina', 'Host', 'Agente', 'SQLBackup', 'Jobs'], rows, { compact: true, empty: 'Nenhuma máquina cadastrada. Use Matricular máquina para começar.' });
   const failuresContainer = $('#failures');
-  const failures = state.machines.filter((m) => m.lastExecution?.status === 'failed').map((m) => `<tr class="clickable" data-machine="${esc(m.id)}" ${machineRowAttrs(m)}><td>${machineButton(m)}</td><td>${status('failed')}</td><td>${esc(m.lastExecution?.summary || 'Sem resumo')}</td></tr>`);
+  const failures = state.machines.filter((m) => m.lastExecution?.status === 'failed').map((m) => {
+    const jName = m.jobs.find((j) => j.id === m.lastExecution?.jobId)?.name || '';
+    const shortSum = shortExecutionSummary(m.lastExecution, jName);
+    return `<tr class="clickable" data-machine="${esc(m.id)}" ${machineRowAttrs(m)}><td>${machineButton(m)}</td><td>${status('failed')}</td><td class="summary-ellipsis" title="${esc(shortSum)}">${esc(shortSum)}</td></tr>`;
+  });
   failuresContainer.innerHTML = table(['Máquina', 'Status', 'Resumo'], failures.slice(0, 20), { compact: true, empty: 'Nenhuma falha na última execução das máquinas listadas.' });
   bindMachineRows(dashboardContainer);
   bindMachineRows(failuresContainer);
@@ -544,16 +563,148 @@ function renderClients() {
   const container = $('#clientsTable');
   const filter = searchText($('#clientFilter').value);
   const allowManage = can('clients:manage');
+  const validIds = new Set(state.clients.map((c) => c.id));
+  for (const sid of [...state.selectedClientIds]) {
+    if (!validIds.has(sid)) state.selectedClientIds.delete(sid);
+  }
+  if (!allowManage) {
+    state.clientSelectMode = false;
+    state.selectedClientIds.clear();
+  }
   const clients = filterAndSort(state.clients, filter, (client) => [client.code, client.name], clientColumns, state.clientOrder);
   $('#clientCount').textContent = `${number.format(clients.length)} de ${number.format(state.clients.length)} clientes`;
-  const rows = clients.map((c) => `<tr><td>${esc(orgName(c.organizationId))}</td><td class="code-cell">${esc(c.code || '—')}</td><td>${esc(c.name)}</td><td>${status(c.status)}</td><td>${c.machinesTotal}</td><td>${c.agentsOnline}</td><td>${c.jobsTotal}</td><td><div class="inline-actions">${rowActions('client', c.id, allowManage)}<button type="button" class="small text-button" data-copy-client="${esc(c.id)}">Copiar ID</button></div></td></tr>`);
-  container.innerHTML = table([...clientColumns, 'Ações'], rows, { sort: state.clientOrder, empty: filter ? 'Nenhum cliente corresponde à busca.' : 'Nenhum cliente cadastrado.' });
-  bindSort(container, state.clientOrder, renderClients);
-  if (allowManage) {
-    bindRowAction(container, 'edit-client', clients, editClient);
-    bindRowAction(container, 'delete-client', clients, removeClient);
+
+  const selectControls = $('#clientSelectControls');
+  if (selectControls) {
+    if (!allowManage) {
+      selectControls.replaceChildren();
+    } else if (!state.clientSelectMode) {
+      selectControls.innerHTML = `<button type="button" id="toggleClientSelectMode" class="ghost small" ${state.clients.length ? '' : 'disabled'}>Selecionar</button>`;
+      const toggleBtn = $('#toggleClientSelectMode');
+      if (toggleBtn) {
+        toggleBtn.onclick = () => {
+          state.clientSelectMode = true;
+          state.selectedClientIds.clear();
+          renderClients();
+        };
+      }
+    } else {
+      const selectedCount = state.selectedClientIds.size;
+      selectControls.innerHTML = `<span id="clientSelectedCount" class="muted">${number.format(selectedCount)} selecionado(s)</span>
+        <button type="button" id="confirmClientBulkDelete" class="danger small" ${selectedCount ? '' : 'disabled'}>Excluir selecionados</button>
+        <button type="button" id="cancelClientSelectMode" class="ghost small">Cancelar</button>`;
+      const cancelBtn = $('#cancelClientSelectMode');
+      if (cancelBtn) {
+        cancelBtn.onclick = () => {
+          state.clientSelectMode = false;
+          state.selectedClientIds.clear();
+          renderClients();
+        };
+      }
+      const confirmBtn = $('#confirmClientBulkDelete');
+      if (confirmBtn) {
+        confirmBtn.onclick = () => {
+          const selectedClients = state.clients.filter((c) => state.selectedClientIds.has(c.id));
+          if (!selectedClients.length) return;
+          const deletable = selectedClients.filter((c) => c.machinesTotal === 0);
+          const blockedCount = selectedClients.length - deletable.length;
+          if (!deletable.length) {
+            toast('Os clientes selecionados possuem máquinas vinculadas. Exclua as máquinas primeiro.', 6000, { error: true });
+            return;
+          }
+          const detail = blockedCount > 0
+            ? `Excluir ${deletable.length} cliente(s) sem máquinas vinculadas? (${blockedCount} selecionado(s) com máquinas vinculadas serão ignorado(s).)`
+            : `Deseja excluir ${deletable.length} cliente(s) selecionado(s)?`;
+          confirmAction('Excluir clientes selecionados', detail, 'Excluir selecionados', async () => {
+            let deleted = 0;
+            let failed = 0;
+            for (const c of deletable) {
+              try {
+                await submitChanges(`/api/v1/clients/${encodeURIComponent(c.id)}`, 'DELETE');
+                deleted += 1;
+              } catch {
+                failed += 1;
+              }
+            }
+            state.clientSelectMode = false;
+            state.selectedClientIds.clear();
+            if (failed > 0) {
+              toast(`${number.format(deleted)} cliente(s) excluído(s); ${number.format(failed)} falha(s).`, 6000, { error: true });
+            } else {
+              toast(`${number.format(deleted)} cliente(s) excluído(s).${blockedCount > 0 ? ` (${number.format(blockedCount)} com máquinas ignorado(s)).` : ''}`);
+            }
+          });
+        };
+      }
+    }
   }
-  bindRowAction(container, 'copy-client', clients, (c) => navigator.clipboard.writeText(c.id).then(() => toast('ID copiado.')).catch(() => toast('Não foi possível copiar o ID.', 6000, { error: true })));
+
+  const selectionMode = allowManage && state.clientSelectMode;
+  const rows = clients.map((c) => {
+    const checked = state.selectedClientIds.has(c.id) ? 'checked' : '';
+    if (selectionMode) {
+      return `<tr class="clickable" data-select-client-row="${esc(c.id)}"><td class="checkbox-cell"><input type="checkbox" class="client-select-cb" data-select-client="${esc(c.id)}" aria-label="Selecionar cliente ${esc(c.name)}" ${checked}></td><td>${esc(orgName(c.organizationId))}</td><td class="code-cell">${esc(c.code || '—')}</td><td>${esc(c.name)}</td><td>${status(c.status)}</td><td>${c.machinesTotal}</td><td>${c.agentsOnline}</td><td>${c.jobsTotal}</td></tr>`;
+    }
+    return `<tr><td>${esc(orgName(c.organizationId))}</td><td class="code-cell">${esc(c.code || '—')}</td><td>${esc(c.name)}</td><td>${status(c.status)}</td><td>${c.machinesTotal}</td><td>${c.agentsOnline}</td><td>${c.jobsTotal}</td><td><div class="inline-actions">${rowActions('client', c.id, allowManage)}<button type="button" class="small text-button" data-copy-client="${esc(c.id)}">Copiar ID</button></div></td></tr>`;
+  });
+  const headers = selectionMode
+    ? [{ selectAllId: 'selectAllClients', label: 'Selecionar todos os clientes visíveis' }, ...clientColumns]
+    : [...clientColumns, 'Ações'];
+  container.innerHTML = table(headers, rows, { sort: state.clientOrder, empty: filter ? 'Nenhum cliente corresponde à busca.' : 'Nenhum cliente cadastrado.' });
+  bindSort(container, state.clientOrder, renderClients);
+  if (selectionMode) {
+    const syncClientSelectionUi = () => {
+      const countEl = $('#clientSelectedCount');
+      const confirmBtn = $('#confirmClientBulkDelete');
+      const selectAll = $('#selectAllClients');
+      if (countEl) countEl.textContent = `${number.format(state.selectedClientIds.size)} selecionado(s)`;
+      if (confirmBtn) confirmBtn.disabled = state.selectedClientIds.size === 0;
+      if (selectAll) {
+        selectAll.checked = clients.length > 0 && clients.every((c) => state.selectedClientIds.has(c.id));
+      }
+    };
+    const selectAll = $('#selectAllClients');
+    if (selectAll) {
+      syncClientSelectionUi();
+      selectAll.onchange = () => {
+        for (const c of clients) {
+          if (selectAll.checked) state.selectedClientIds.add(c.id);
+          else state.selectedClientIds.delete(c.id);
+        }
+        container.querySelectorAll('.client-select-cb').forEach((cb) => {
+          cb.checked = selectAll.checked;
+        });
+        syncClientSelectionUi();
+      };
+    }
+    container.querySelectorAll('.client-select-cb').forEach((cb) => {
+      cb.onchange = () => {
+        const cid = cb.getAttribute('data-select-client');
+        if (!cid) return;
+        if (cb.checked) state.selectedClientIds.add(cid);
+        else state.selectedClientIds.delete(cid);
+        syncClientSelectionUi();
+      };
+    });
+    container.querySelectorAll('[data-select-client-row]').forEach((row) => {
+      row.onclick = (event) => {
+        if (event.target.closest('input, button, a, select')) return;
+        const cid = row.getAttribute('data-select-client-row');
+        const cb = row.querySelector('.client-select-cb');
+        if (!cid || !cb) return;
+        cb.checked = !cb.checked;
+        if (cb.checked) state.selectedClientIds.add(cid);
+        else state.selectedClientIds.delete(cid);
+        syncClientSelectionUi();
+      };
+    });
+  } else {
+    if (allowManage) {
+      bindRowAction(container, 'edit-client', clients, editClient);
+      bindRowAction(container, 'delete-client', clients, removeClient);
+    }
+    bindRowAction(container, 'copy-client', clients, (c) => navigator.clipboard.writeText(c.id).then(() => toast('ID copiado.')).catch(() => toast('Não foi possível copiar o ID.', 6000, { error: true })));
+  }
 }
 
 const machineStatus = (machine) => machine.agent?.status || 'unlinked';
@@ -582,6 +733,14 @@ const machineColumns = [
 function renderMachines() {
   const filter = $('#machineFilter').value.trim();
   const allowManage = can('machines:manage');
+  const validIds = new Set(state.machines.map((m) => m.id));
+  for (const sid of [...state.selectedMachineIds]) {
+    if (!validIds.has(sid)) state.selectedMachineIds.delete(sid);
+  }
+  if (!allowManage) {
+    state.machineSelectMode = false;
+    state.selectedMachineIds.clear();
+  }
   const machines = filterAndSort(state.machines, filter, (machine) => [
     machine.displayName,
     machine.hostname,
@@ -591,15 +750,135 @@ function renderMachines() {
     statusNames[machineStatus(machine)],
   ], machineColumns, state.machineOrder);
   $('#machineCount').textContent = `${number.format(machines.length)} de ${number.format(state.machines.length)} máquinas`;
+
+  const selectControls = $('#machineSelectControls');
+  if (selectControls) {
+    if (!allowManage) {
+      selectControls.replaceChildren();
+    } else if (!state.machineSelectMode) {
+      selectControls.innerHTML = `<button type="button" id="toggleMachineSelectMode" class="ghost small" ${state.machines.length ? '' : 'disabled'}>Selecionar</button>`;
+      const toggleBtn = $('#toggleMachineSelectMode');
+      if (toggleBtn) {
+        toggleBtn.onclick = () => {
+          state.machineSelectMode = true;
+          state.selectedMachineIds.clear();
+          renderMachines();
+        };
+      }
+    } else {
+      const selectedCount = state.selectedMachineIds.size;
+      selectControls.innerHTML = `<span id="machineSelectedCount" class="muted">${number.format(selectedCount)} selecionada(s)</span>
+        <button type="button" id="confirmMachineBulkDelete" class="danger small" ${selectedCount ? '' : 'disabled'}>Excluir selecionadas</button>
+        <button type="button" id="cancelMachineSelectMode" class="ghost small">Cancelar</button>`;
+      const cancelBtn = $('#cancelMachineSelectMode');
+      if (cancelBtn) {
+        cancelBtn.onclick = () => {
+          state.machineSelectMode = false;
+          state.selectedMachineIds.clear();
+          renderMachines();
+        };
+      }
+      const confirmBtn = $('#confirmMachineBulkDelete');
+      if (confirmBtn) {
+        confirmBtn.onclick = () => {
+          const ids = [...state.selectedMachineIds];
+          if (!ids.length) return;
+          confirmAction(
+            'Excluir máquinas selecionadas',
+            `Excluir ${ids.length} máquina(s) selecionada(s)? Os agentes serão desconectados e os inventários e históricos dessas máquinas serão removidos da Central.`,
+            'Excluir selecionadas',
+            async () => {
+              let deleted = 0;
+              let failed = 0;
+              for (const mid of ids) {
+                try {
+                  await submitChanges(`/api/v1/machines/${encodeURIComponent(mid)}`, 'DELETE');
+                  deleted += 1;
+                } catch {
+                  failed += 1;
+                }
+              }
+              state.machineSelectMode = false;
+              state.selectedMachineIds.clear();
+              if (failed > 0) {
+                toast(`${number.format(deleted)} máquina(s) excluída(s); ${number.format(failed)} falha(s).`, 6000, { error: true });
+              } else {
+                toast(`${number.format(deleted)} máquina(s) excluída(s).`);
+              }
+            },
+          );
+        };
+      }
+    }
+  }
+
   const container = $('#machinesTable');
-  const rows = machines.map((m) => `<tr class="clickable" data-machine="${esc(m.id)}" ${machineRowAttrs(m)}><td>${esc(machineOrg(m))}</td><td>${esc(clientName(m.clientId))}</td><td>${machineButton(m)}</td><td>${esc(m.hostname || '')}</td><td>${status(machineStatus(m))}</td><td>${esc(formatDate(m.agent?.lastSeenAt))}</td><td>${esc(m.agent?.version || '')}</td><td>${m.sqlBackup?.present ? esc(m.sqlBackup.appVersion || 'Detectado') : 'Não detectado'}</td><td>${visibleMachineJobs(m).length}</td><td>${m.lastExecution ? status(m.lastExecution.status) : '-'}</td><td>${rowActions('machine', m.id, allowManage) || '—'}</td></tr>`);
-  container.innerHTML = table([...machineColumns, 'Ações'], rows, { sort: state.machineOrder, empty: filter ? 'Nenhuma máquina corresponde à busca.' : 'Nenhuma máquina cadastrada.' });
+  const selectionMode = allowManage && state.machineSelectMode;
+  const rows = machines.map((m) => {
+    const checked = state.selectedMachineIds.has(m.id) ? 'checked' : '';
+    if (selectionMode) {
+      return `<tr class="clickable" data-select-machine-row="${esc(m.id)}"><td class="checkbox-cell"><input type="checkbox" class="machine-select-cb" data-select-machine="${esc(m.id)}" aria-label="Selecionar máquina ${esc(m.displayName)}" ${checked}></td><td>${esc(machineOrg(m))}</td><td>${esc(clientName(m.clientId))}</td><td>${esc(m.displayName)}</td><td>${esc(m.hostname || '')}</td><td>${status(machineStatus(m))}</td><td>${esc(formatDate(m.agent?.lastSeenAt))}</td><td>${esc(m.agent?.version || '')}</td><td>${m.sqlBackup?.present ? esc(m.sqlBackup.appVersion || 'Detectado') : 'Não detectado'}</td><td>${visibleMachineJobs(m).length}</td><td>${m.lastExecution ? status(m.lastExecution.status) : '-'}</td></tr>`;
+    }
+    return `<tr class="clickable" data-machine="${esc(m.id)}" ${machineRowAttrs(m)}><td>${esc(machineOrg(m))}</td><td>${esc(clientName(m.clientId))}</td><td>${machineButton(m)}</td><td>${esc(m.hostname || '')}</td><td>${status(machineStatus(m))}</td><td>${esc(formatDate(m.agent?.lastSeenAt))}</td><td>${esc(m.agent?.version || '')}</td><td>${m.sqlBackup?.present ? esc(m.sqlBackup.appVersion || 'Detectado') : 'Não detectado'}</td><td>${visibleMachineJobs(m).length}</td><td>${m.lastExecution ? status(m.lastExecution.status) : '-'}</td><td>${rowActions('machine', m.id, allowManage) || '—'}</td></tr>`;
+  });
+  const headers = selectionMode
+    ? [{ selectAllId: 'selectAllMachines', label: 'Selecionar todas as máquinas visíveis' }, ...machineColumns]
+    : [...machineColumns, 'Ações'];
+  container.innerHTML = table(headers, rows, { sort: state.machineOrder, empty: filter ? 'Nenhuma máquina corresponde à busca.' : 'Nenhuma máquina cadastrada.' });
   bindSort(container, state.machineOrder, renderMachines);
-  bindMachineRows(container);
-  flashChangedRows(container, 'machines');
-  if (allowManage) {
-    bindRowAction(container, 'edit-machine', machines, editMachine);
-    bindRowAction(container, 'delete-machine', machines, removeMachine);
+  if (selectionMode) {
+    const syncMachineSelectionUi = () => {
+      const countEl = $('#machineSelectedCount');
+      const confirmBtn = $('#confirmMachineBulkDelete');
+      const selectAll = $('#selectAllMachines');
+      if (countEl) countEl.textContent = `${number.format(state.selectedMachineIds.size)} selecionada(s)`;
+      if (confirmBtn) confirmBtn.disabled = state.selectedMachineIds.size === 0;
+      if (selectAll) {
+        selectAll.checked = machines.length > 0 && machines.every((m) => state.selectedMachineIds.has(m.id));
+      }
+    };
+    const selectAll = $('#selectAllMachines');
+    if (selectAll) {
+      syncMachineSelectionUi();
+      selectAll.onchange = () => {
+        for (const m of machines) {
+          if (selectAll.checked) state.selectedMachineIds.add(m.id);
+          else state.selectedMachineIds.delete(m.id);
+        }
+        container.querySelectorAll('.machine-select-cb').forEach((cb) => {
+          cb.checked = selectAll.checked;
+        });
+        syncMachineSelectionUi();
+      };
+    }
+    container.querySelectorAll('.machine-select-cb').forEach((cb) => {
+      cb.onchange = () => {
+        const mid = cb.getAttribute('data-select-machine');
+        if (!mid) return;
+        if (cb.checked) state.selectedMachineIds.add(mid);
+        else state.selectedMachineIds.delete(mid);
+        syncMachineSelectionUi();
+      };
+    });
+    container.querySelectorAll('[data-select-machine-row]').forEach((row) => {
+      row.onclick = (event) => {
+        if (event.target.closest('input, button, a, select')) return;
+        const mid = row.getAttribute('data-select-machine-row');
+        const cb = row.querySelector('.machine-select-cb');
+        if (!mid || !cb) return;
+        cb.checked = !cb.checked;
+        if (cb.checked) state.selectedMachineIds.add(mid);
+        else state.selectedMachineIds.delete(mid);
+        syncMachineSelectionUi();
+      };
+    });
+  } else {
+    bindMachineRows(container);
+    flashChangedRows(container, 'machines');
+    if (allowManage) {
+      bindRowAction(container, 'edit-machine', machines, editMachine);
+      bindRowAction(container, 'delete-machine', machines, removeMachine);
+    }
   }
 }
 
@@ -638,6 +917,33 @@ function populateSelectors() {
   syncSelectOptions($('#enrollOrg'), orgOptions);
   syncSelectOptions($('#integrationOrg'), orgOptions);
   updateEnrollmentClients();
+  const execOrg = $('#executionOrgFilter');
+  if (execOrg) {
+    syncSelectOptions(execOrg, [{ value: '', label: 'Todas as organizações' }, ...orgOptions]);
+    if (state.executionFilter.organizationId && orgOptions.some((o) => o.value === state.executionFilter.organizationId)) {
+      execOrg.value = state.executionFilter.organizationId;
+    } else {
+      execOrg.value = '';
+      state.executionFilter.organizationId = '';
+    }
+    updateExecutionClients();
+  }
+}
+
+function updateExecutionClients() {
+  const clientSelect = $('#executionClientFilter');
+  if (!clientSelect) return;
+  const org = $('#executionOrgFilter')?.value || '';
+  const clients = state.clients
+    .filter((c) => !org || c.organizationId === org)
+    .map((c) => ({ value: c.id, label: `${c.name}${c.code ? ` (${c.code})` : ''}` }));
+  syncSelectOptions(clientSelect, [{ value: '', label: 'Todos os clientes' }, ...clients]);
+  if (state.executionFilter.clientId && clients.some((c) => c.value === state.executionFilter.clientId)) {
+    clientSelect.value = state.executionFilter.clientId;
+  } else {
+    clientSelect.value = '';
+    state.executionFilter.clientId = '';
+  }
 }
 
 function updateEnrollmentClients() {
@@ -930,8 +1236,29 @@ async function openJobLogs(machineId,jobId){
     const remotePromise=json(`/api/v1/jobs/${encodeURIComponent(jobId)}/logs`,{method:'GET',signal}).catch(e=>({error:e.message,items:[]}));
     const remoteData=await remotePromise;
     if(signal.aborted)return;
-    const remoteRows=(remoteData.items||[]).map(e=>`<tr><td>${esc(formatDate(e.started_at))}</td><td>${esc(e.backup_type||'—')}</td><td>${status(e.status)}</td><td>${esc(e.exit_code??'—')}</td><td>${esc(e.duration_seconds??'—')}s</td><td>${esc(e.summary||'—')}</td></tr>`);
-    $('#remoteLogsSection').innerHTML=`<div class="panel-title"><h3>Execuções remotas (Control Plane)</h3></div>`+table(['Início','Tipo','Status','Saída','Duração','Resumo'],remoteRows,{compact:true,empty:remoteData.error||'Nenhuma execução remota registrada para este job.'});
+    const normalizedRemote=(remoteData.items||[]).map(e=>({
+      id:e.id,
+      jobId:e.jobId||e.job_id||jobId,
+      machineId:e.machineId||e.machine_id||machineId,
+      clientId:e.clientId||e.client_id||machine.clientId||null,
+      organizationId:e.organizationId||e.organization_id||machine.organizationId||null,
+      backupType:e.backupType||e.backup_type||'',
+      status:e.status,
+      startedAt:e.startedAt||e.started_at,
+      completedAt:e.completedAt||e.completed_at||null,
+      durationSeconds:e.durationSeconds??e.duration_seconds??null,
+      exitCode:e.exitCode??e.exit_code??null,
+      summary:e.summary||'',
+    }));
+    const remoteRows=normalizedRemote.map(e=>{
+      const shortSum=shortExecutionSummary(e,job.name);
+      return `<tr><td>${esc(formatDate(e.startedAt))}</td><td>${esc(e.backupType||'—')}</td><td>${status(e.status)}</td><td>${esc(e.exitCode??'—')}</td><td>${esc(formatDuration(e.durationSeconds,e.startedAt,e.completedAt))}</td><td class="summary-ellipsis" title="${esc(shortSum)}">${esc(shortSum)}</td><td><button type="button" class="small ghost" data-view-remote-log="${esc(e.id)}">Ver log</button></td></tr>`;
+    });
+    const remoteHost=$('#remoteLogsSection');
+    remoteHost.innerHTML=`<div class="panel-title"><h3>Execuções remotas (Control Plane)</h3></div>`+table(['Início','Tipo','Status','Saída','Duração','Resumo','Ações'],remoteRows,{compact:true,empty:remoteData.error||'Nenhuma execução remota registrada para este job.'});
+    bindRowAction(remoteHost,'view-remote-log',normalizedRemote,(item)=>{
+      void openExecutionLog(item.id,{execution:item,returnTo:()=>openJobLogs(machineId,jobId),returnLabel:'← Voltar para logs do job'});
+    });
 
     if(!fetchNative){return;}
     const btn=$('#refreshJobLogs');
@@ -984,6 +1311,41 @@ function normalizeDbTimeoutValue(value) {
   return 0;
 }
 
+function formatLocalDatetimeInput(date) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function utcIsoToLocalInput(value) {
+  const raw = String(value || '').trim();
+  if (raw) {
+    const normalized = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw) ? raw : `${raw}Z`;
+    const parsed = new Date(normalized);
+    if (!Number.isNaN(parsed.getTime())) return formatLocalDatetimeInput(parsed);
+  }
+  const fallback = new Date();
+  fallback.setHours(23, 0, 0, 0);
+  return formatLocalDatetimeInput(fallback);
+}
+
+function localInputToUtcIso(value) {
+  const raw = String(value || '').trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(raw);
+  if (!match) return raw;
+  const dt = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), Number(match[4]), Number(match[5]), Number(match[6] || 0));
+  if (Number.isNaN(dt.getTime())) return raw;
+  return dt.toISOString().slice(0, 19);
+}
+
+function normalizeSqlServerInput(connType, server) {
+  const s = String(server || '').trim();
+  if (!s) return '';
+  if (['local-sql', 'remote-sql', 'sql-server', 'sql-server-local', 'mssql', ''].includes(String(connType || '').toLowerCase())) {
+    return s.replaceAll('/', '\\');
+  }
+  return s;
+}
+
 function defaultJobTemplate(){
   const now=new Date();
   now.setHours(23,0,0,0);
@@ -1029,6 +1391,7 @@ async function openJobEditor(machineId,jobId=null){
 
   let cfg=defaultJobTemplate();
   let env=null;
+  let envWarning='';
   if(isEdit){
     try{
       const [configCmd, envData] = await Promise.all([
@@ -1036,7 +1399,7 @@ async function openJobEditor(machineId,jobId=null){
           const queued=await command(`/api/v1/jobs/${encodeURIComponent(jobId)}/config-fetch`,{});
           return waitForCommand(queued.commandId,{signal});
         })(),
-        fetchMachineJobEnvironment(machine,{signal}).catch(()=>null),
+        fetchMachineJobEnvironment(machine,{signal}).catch((err)=>{ if (!signal.aborted && !isAbortError(err)) envWarning = err?.message || ''; return null; }),
       ]);
       if(signal.aborted)return;
       env=envData;
@@ -1059,8 +1422,9 @@ async function openJobEditor(machineId,jobId=null){
   }else{
     try{
       env=await fetchMachineJobEnvironment(machine,{signal});
-    }catch{
+    }catch(err){
       env=null;
+      if(!signal.aborted&&!isAbortError(err))envWarning=err?.message||'';
     }
     if(signal.aborted)return;
     const defs=env?.defaults;
@@ -1215,7 +1579,7 @@ async function openJobEditor(machineId,jobId=null){
   const sBeforeCmd=findScript('before','CommandLine'),sBeforeSql=findScript('before','Sql');
   const sAfterCmd=findScript('after','CommandLine'),sAfterSql=findScript('after','Sql');
   const connTypes=[['local-sql','SQL Server (Local)'],['remote-sql','SQL Server (Remoto)'],['mysql','MySQL'],['postgresql','PostgreSQL'],['local-postgresql','PostgreSQL (Local)'],['azure-sql','Azure SQL'],['amazon-rds','Amazon RDS']];
-  const startAtVal=String(sched.startAt||'').slice(0,16)||new Date().toISOString().slice(0,16);
+  const startAtVal=utcIsoToLocalInput(sched.startAt);
   const selectedDays=new Set(Array.isArray(sched.weekdays)?sched.weekdays:['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday']);
   const canTestConn=can('jobs:read')&&machine.agent?.status==='online'&&machine.agent?.capabilities?.jobTestConnection===true;
   const connHintLabel=conn.hasPassword
@@ -1223,7 +1587,7 @@ async function openJobEditor(machineId,jobId=null){
     :'';
   const prefillBanner=(!isEdit&&env?.templateJobName)
     ?`<div class="info-banner">Configurações pré-preenchidas a partir do job <strong>${esc(env.templateJobName)}</strong>. O agendamento foi mantido desligado por padrão.</div>`
-    :'';
+    :(envWarning?`<div class="info-banner err">Não foi possível consultar automaticamente o ambiente do agente: ${esc(envWarning)}</div>`:'');
   const instancesHtml=sqlInstances.length
     ?`<div>
         <label>Instâncias SQL Server detectadas na máquina
@@ -1425,6 +1789,8 @@ async function openJobEditor(machineId,jobId=null){
     }
     $('#dbSelectNonSystem')?.addEventListener('click',()=>{
       discoveredDbs.filter(d=>!d.isSystem).forEach(d=>selectedDbSet.add(d.name));
+      const allCb=$('#jobEditorForm [name="allNonSystemDatabases"]');
+      if(allCb)allCb.checked=false;
       syncDatabasesTextarea();
       renderDbPicker();
     });
@@ -1436,7 +1802,13 @@ async function openJobEditor(machineId,jobId=null){
     host.querySelectorAll('[data-db-name]').forEach(cb=>{
       cb.onchange=()=>{
         const name=cb.dataset.dbName;
-        if(cb.checked)selectedDbSet.add(name);else selectedDbSet.delete(name);
+        if(cb.checked){
+          selectedDbSet.add(name);
+          const allCb=$('#jobEditorForm [name="allNonSystemDatabases"]');
+          if(allCb)allCb.checked=false;
+        }else{
+          selectedDbSet.delete(name);
+        }
         syncDatabasesTextarea();
       };
     });
@@ -1453,9 +1825,21 @@ async function openJobEditor(machineId,jobId=null){
   $('#sqlInstanceSelect')?.addEventListener('change',(e)=>{if(e.target.value)syncInstanceControls(e.target.value);});
   $$('[data-pick-instance]').forEach(btn=>{btn.onclick=()=>syncInstanceControls(btn.dataset.pickInstance);});
   $('#connServerInput')?.addEventListener('input',(e)=>syncInstanceControls(e.target.value));
+  $('#jobEditorForm [name="allNonSystemDatabases"]')?.addEventListener('change',(e)=>{
+    if(e.target.checked){
+      selectedDbSet.clear();
+      syncDatabasesTextarea();
+      renderDbPicker();
+    }
+  });
   $('#databasesTextarea')?.addEventListener('input',(e)=>{
     selectedDbSet.clear();
-    normalizeDbArray(e.target.value).forEach(name=>selectedDbSet.add(name));
+    const list=normalizeDbArray(e.target.value);
+    list.forEach(name=>selectedDbSet.add(name));
+    if(list.length){
+      const allCb=$('#jobEditorForm [name="allNonSystemDatabases"]');
+      if(allCb)allCb.checked=false;
+    }
     renderDbPicker();
   });
 
@@ -1464,9 +1848,12 @@ async function openJobEditor(machineId,jobId=null){
     const form=$('#jobEditorForm');
     if(!btn||!form||btn.disabled)return;
     const fd=new FormData(form);
+    const connTypeVal=String(fd.get('connType')||'local-sql');
+    const normSrv=normalizeSqlServerInput(connTypeVal,fd.get('connServer'));
+    if(normSrv)syncInstanceControls(normSrv);
     const connPayload={
-      $t:String(fd.get('connType')||'local-sql'),
-      server:String(fd.get('connServer')||'').trim(),
+      $t:connTypeVal,
+      server:normSrv,
       integratedSecurity:Boolean(fd.get('integratedSecurity')),
       encrypt:Boolean(fd.get('connEncrypt')),
       trustServerCertificate:Boolean(fd.get('connTrustCert')),
@@ -1526,11 +1913,12 @@ async function openJobEditor(machineId,jobId=null){
     saveBtn.disabled=true;cancelBtn.disabled=true;
     const normList=(v)=>String(v||'').split(/[\r\n,]+/).map(x=>x.trim()).filter(Boolean);
     const connType=String(fd.get('connType')||'local-sql');
+    const normServer=normalizeSqlServerInput(connType,fd.get('connServer'));
     const backupDisc=connType==='mysql'?'mysql':connType.includes('postgresql')?'postgresql':'mssql';
     const nextConn={
       $t:connType,
-      server:String(fd.get('connServer')||'').trim(),
-      name:String(fd.get('connServer')||'').trim(),
+      server:normServer,
+      name:normServer,
       timeout:Number(fd.get('connTimeout'))||30,
       encrypt:Boolean(fd.get('connEncrypt')),
       trustServerCertificate:Boolean(fd.get('connTrustCert')),
@@ -1543,11 +1931,12 @@ async function openJobEditor(machineId,jobId=null){
     if(newConnPwd){nextConn.password=newConnPwd;}
     else if(conn.inheritSecretsFromJobId){nextConn.inheritSecretsFromJobId=Number(conn.inheritSecretsFromJobId);}
 
+    const parsedDbs=normList(fd.get('databases'));
     const nextBackup={
       ...(cfg.backup||{}),
       $t:backupDisc,
-      allNonSystemDatabases:Boolean(fd.get('allNonSystemDatabases')),
-      databases:normList(fd.get('databases')),
+      allNonSystemDatabases:parsedDbs.length>0?false:Boolean(fd.get('allNonSystemDatabases')),
+      databases:parsedDbs,
       excludeDatabases:normList(fd.get('excludeDatabases')),
       enableCheckSum:Boolean(fd.get('enableCheckSum')),
       verifyAfterBackup:Boolean(fd.get('verifyAfterBackup')),
@@ -1599,7 +1988,7 @@ async function openJobEditor(machineId,jobId=null){
       destinations:cleanDests,
       schedule:{
         enabled:Boolean(fd.get('schedEnabled')),
-        startAt:String(fd.get('schedStartAt')||'').length===16?`${fd.get('schedStartAt')}:00`:String(fd.get('schedStartAt')||''),
+        startAt:localInputToUtcIso(fd.get('schedStartAt')),
         runMissedBackup:Boolean(fd.get('runMissedBackup')),
         weekdays:fd.getAll('weekday'),
         full:{enabled:Boolean(fd.get('fullEnabled')),scheduleType:'Direct',intervalMinutes:Number(fd.get('fullInterval'))||0},
@@ -1642,34 +2031,315 @@ async function openJobEditor(machineId,jobId=null){
 }
 
 function executionMachine(execution) { return state.machines.find((machine) => machine.id === execution.machineId); }
+function executionClientId(execution) { return execution.clientId || executionMachine(execution)?.clientId || ''; }
+function executionOrgId(execution) {
+  const m = executionMachine(execution);
+  if (execution.organizationId) return execution.organizationId;
+  if (m?.organizationId) return m.organizationId;
+  const cId = executionClientId(execution);
+  return state.clients.find((c) => c.id === cId)?.organizationId || '';
+}
+function executionOrgName(execution) {
+  const oid = executionOrgId(execution);
+  return oid ? orgName(oid) : '—';
+}
+function executionClientName(execution) {
+  const cid = executionClientId(execution);
+  return cid ? clientName(cid) : '—';
+}
 function executionJobName(execution) { return executionMachine(execution)?.jobs.find((job) => job.id === execution.jobId)?.name || execution.jobId; }
 
+function formatDuration(seconds, startedAt, completedAt) {
+  let secs = seconds;
+  if ((secs === null || secs === undefined || Number.isNaN(Number(secs))) && startedAt && completedAt) {
+    const ms = Date.parse(completedAt) - Date.parse(startedAt);
+    if (Number.isFinite(ms) && ms >= 0) secs = ms / 1000;
+  }
+  if (secs === null || secs === undefined || Number.isNaN(Number(secs))) return '—';
+  const total = Math.max(0, Math.round(Number(secs)));
+  if (total < 60) return `${total}s`;
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  return h > 0 ? `${h}h ${m}m ${s}s` : `${m}m ${s}s`;
+}
+
+function shortExecutionSummary(execution, jobNameHint = '') {
+  const raw = String(execution?.summary || '').replace(/\s+/g, ' ').trim();
+  const knownJob = executionJobName(execution);
+  const lookedUpName = knownJob && knownJob !== execution?.jobId ? knownJob : '';
+  const nameFromSummary = raw.match(/(?:Iniciando(?:\s+o)?\s+job(?:\s+por\s+CLI)?|Job)\s+"([^"]+)"/i)?.[1] || '';
+  const jobName = String(jobNameHint || lookedUpName || nameFromSummary || '').trim();
+
+  if (execution?.status === 'failed') {
+    const failedLine = raw.match(/Job\s+"[^"]+"\s+(?:foi\s+finalizado\s+com\s+erro(?:\(s\)|s)?|finalizou\s+com\s+erro(?:\(s\)|s)?|falhou[^.\n]*|finished\s+with\s+"?\d+"?\s+errors?|finished\s+with\s+errors?)\.?/i);
+    if (failedLine) return failedLine[0].trim();
+    return jobName ? `Job "${jobName}" foi finalizado com erro(s)` : 'Execução finalizada com erro(s)';
+  }
+
+  if (execution?.status === 'succeeded') {
+    const okLine = raw.match(/Job\s+"[^"]+"\s+(?:foi\s+finalizado\s+com\s+sucesso|conclu[íi]do\s+com\s+sucesso|finished\s+successfully)\.?/i);
+    if (okLine) return okLine[0].trim();
+    return jobName ? `Job "${jobName}" concluído com sucesso` : 'Job concluído com sucesso';
+  }
+
+  if (execution?.status === 'cancelled') {
+    return jobName ? `Job "${jobName}" cancelado` : 'Execução cancelada';
+  }
+  if (execution?.status === 'running') {
+    return jobName ? `Executando job "${jobName}"…` : 'Executando…';
+  }
+  if (execution?.status === 'queued') {
+    return jobName ? `Job "${jobName}" na fila` : 'Na fila';
+  }
+
+  if (!raw) return '—';
+  if (raw.length <= 120) return raw;
+  return `${raw.slice(0, 117)}...`;
+}
+
+function parseExecutionLogLines(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return [];
+  const normalized = raw.replace(/\r\n/g, '\n').replace(/\s+(?=\d{2}\/\d{2}\/\d{4}\s+\d{2}:\d{2}:\d{2}\b)/g, '\n');
+  return normalized.split('\n').map((line) => line.trim()).filter(Boolean).map((line) => {
+    const tsMatch = /^(\d{2}\/\d{2}\/\d{4}\s+\d{2}:\d{2}:\d{2})\s+(.*)$/.exec(line);
+    const time = tsMatch ? tsMatch[1] : '';
+    const msg = tsMatch ? tsMatch[2] : line;
+    let severity = 'info';
+    if (/(\berror\b|\bfailed\b|\berro\b|#[A-Z]+-\d+|falha\b|exception)/i.test(msg)) {
+      severity = 'error';
+    } else if (/(\bretry\b|tentando novamente|\bwarning\b|\baviso\b|trying again)/i.test(msg)) {
+      severity = 'warning';
+    }
+    return { time, msg, severity };
+  });
+}
+
+async function openExecutionLog(executionId, opts = {}) {
+  const execution = opts.execution || state.executions.find((item) => item.id === executionId);
+  if (!execution) return;
+  const signal = resetModalAbort();
+  $('#modalCard').classList.add('wide');
+  const mName = executionMachine(execution)?.displayName || execution.machineId;
+  const jName = executionJobName(execution) || '—';
+  const orgLabel = executionOrgName(execution);
+  const clientLabel = executionClientName(execution);
+  const backBar = typeof opts.returnTo === 'function'
+    ? `<div class="modal-nav"><button type="button" id="execLogBackBtn" class="ghost small">${esc(opts.returnLabel || '← Voltar')}</button></div>`
+    : '';
+  $('#modalBody').innerHTML = `${backBar}<h2 id="modalTitle" tabindex="-1">Log da execução: ${esc(jName)}</h2>
+    <div id="execLogHeader" class="exec-log-card">
+      <div class="exec-log-grid">
+        <div class="exec-log-item"><small>Organização</small><span>${esc(orgLabel)}</span></div>
+        <div class="exec-log-item"><small>Cliente</small><span>${esc(clientLabel)}</span></div>
+        <div class="exec-log-item"><small>Máquina</small><span>${esc(mName)}</span></div>
+        <div class="exec-log-item"><small>Job</small><span>${esc(jName)}</span></div>
+        <div class="exec-log-item"><small>Início</small><span>${esc(formatDate(execution.startedAt))}</span></div>
+        <div class="exec-log-item"><small>Duração</small><span id="execLogDuration">${esc(formatDuration(execution.durationSeconds, execution.startedAt, execution.completedAt))}</span></div>
+        <div class="exec-log-item"><small>Código de saída</small><span id="execLogExit">${esc(execution.exitCode ?? '—')}</span></div>
+        <div class="exec-log-item"><small>Status</small><span>${status(execution.status)}</span></div>
+      </div>
+    </div>
+    <div id="execLogContent" class="spaced-top"><div class="loading-box">Carregando log da execução…</div></div>`;
+  if (typeof opts.returnTo === 'function') {
+    const backBtn = $('#execLogBackBtn');
+    if (backBtn) backBtn.onclick = opts.returnTo;
+  }
+  openModal();
+
+  let lines = [];
+  let sevFilter = 'all';
+
+  function renderLogLines() {
+    const host = $('#execLogContent');
+    if (!host) return;
+    const filtered = lines.filter((line) => sevFilter === 'all' || line.severity === sevFilter);
+    const icons = { info: ['✓', 'ok'], warning: ['⚠', 'warn'], error: ['✖', 'err'] };
+    const rows = filtered.map((line) => {
+      const [sym, cls] = icons[line.severity] || icons.info;
+      return `<div class="exec-log-line"><span class="log-icon ${cls}" aria-hidden="true">${sym}</span><span class="log-line-time">${esc(line.time || '—')}</span><div class="log-line-msg">${esc(line.msg)}</div></div>`;
+    }).join('');
+    host.innerHTML = `<div class="log-toolbar">
+        <label>Severidade<select id="execLogSevFilter"><option value="all" ${sevFilter === 'all' ? 'selected' : ''}>Todas (${lines.length})</option><option value="error" ${sevFilter === 'error' ? 'selected' : ''}>Erros</option><option value="warning" ${sevFilter === 'warning' ? 'selected' : ''}>Avisos</option><option value="info" ${sevFilter === 'info' ? 'selected' : ''}>Info / Sucesso</option></select></label>
+        <span class="muted">${number.format(filtered.length)} linha(s) exibida(s)</span>
+      </div>
+      <div class="exec-log-lines">${rows || '<div class="empty">Nenhuma linha de log registrada para este filtro.</div>'}</div>`;
+    const sel = $('#execLogSevFilter');
+    if (sel) sel.onchange = () => { sevFilter = sel.value; renderLogLines(); };
+  }
+
+  try {
+    const detail = await json(`/api/v1/executions/${encodeURIComponent(executionId)}/log`, { method: 'GET', signal });
+    if (signal.aborted) return;
+    const durEl = $('#execLogDuration');
+    if (durEl) durEl.textContent = formatDuration(detail.durationSeconds, detail.startedAt, detail.completedAt);
+    const exitEl = $('#execLogExit');
+    if (exitEl) exitEl.textContent = detail.exitCode ?? '—';
+    lines = parseExecutionLogLines(detail.cliOutput || detail.summary || execution.summary || '');
+    renderLogLines();
+  } catch (error) {
+    if (signal.aborted || isAbortError(error)) return;
+    const host = $('#execLogContent');
+    if (host) {
+      lines = parseExecutionLogLines(execution.summary || '');
+      if (lines.length) {
+        renderLogLines();
+      } else {
+        host.innerHTML = `<div class="error">${esc(error.message)}</div>`;
+      }
+    }
+  }
+}
+
 const executionColumns = [
-  { key: 'commandId', label: 'Comando' },
+  { key: 'organizationId', label: 'Organização', value: executionOrgName },
+  { key: 'clientId', label: 'Cliente', value: executionClientName },
   { key: 'machineId', label: 'Máquina', value: (e) => executionMachine(e)?.displayName || e.machineId },
   { key: 'jobId', label: 'Job', value: executionJobName },
   { key: 'backupType', label: 'Tipo' },
   { key: 'status', label: 'Status', value: (e) => statusNames[e.status] || e.status },
   { key: 'startedAt', label: 'Início' },
-  { key: 'exitCode', label: 'Código de saída' },
-  { key: 'summary', label: 'Resumo' },
+  { key: 'durationSeconds', label: 'Duração', value: (e) => Number(e.durationSeconds ?? -1) },
+  { key: 'summary', label: 'Resumo', value: shortExecutionSummary },
 ];
 
 function renderExecutions() {
   const container = $('#commandsTable');
-  const filter = $('#executionFilter').value.trim();
-  const executions = filterAndSort(state.executions, filter, (e) => [
-    e.id, e.commandId, e.machineId, e.jobId, e.exitCode,
-    executionMachine(e)?.displayName, executionJobName(e), e.backupType, statusNames[e.status], e.summary,
-  ], executionColumns, state.executionOrder);
+  const f = state.executionFilter;
+  const hasFilter = Boolean(f.organizationId || f.clientId || f.status);
+  const filtered = state.executions.filter((e) => {
+    if (f.organizationId && executionOrgId(e) !== f.organizationId) return false;
+    if (f.clientId && executionClientId(e) !== f.clientId) return false;
+    if (f.status && e.status !== f.status) return false;
+    return true;
+  });
+  const executions = filterAndSort(filtered, '', () => [''], executionColumns, state.executionOrder);
   $('#executionCount').textContent = `${number.format(executions.length)} de ${number.format(state.executions.length)} execuções`;
-  const rows = executions.map((e) => `<tr data-row-key="${esc(e.id)}" data-row-sig="${esc([e.status, e.exitCode, e.summary].join('|'))}"><td>${esc(e.commandId || '—')}</td><td>${esc(executionMachine(e)?.displayName || e.machineId)}</td><td>${esc(executionJobName(e) || '—')}</td><td>${esc(e.backupType || '—')}</td><td>${status(e.status)}</td><td>${esc(formatDate(e.startedAt))}</td><td>${esc(e.exitCode ?? '—')}</td><td>${esc(e.summary || '')}</td></tr>`);
+
+  const canDelete = can('executions:delete');
+  const deleteControls = $('#executionDeleteControls');
+  if (deleteControls) {
+    if (!canDelete) {
+      deleteControls.replaceChildren();
+    } else if (!state.executionDeleteMode) {
+      deleteControls.innerHTML = `<button type="button" id="toggleExecutionDeleteMode" class="ghost small danger-text" ${state.executions.length ? '' : 'disabled'}>Excluir execuções</button>`;
+      const toggleBtn = $('#toggleExecutionDeleteMode');
+      if (toggleBtn) {
+        toggleBtn.onclick = () => {
+          state.executionDeleteMode = true;
+          state.selectedExecutionIds.clear();
+          renderExecutions();
+        };
+      }
+    } else {
+      const selectedCount = state.selectedExecutionIds.size;
+      deleteControls.innerHTML = `<span id="executionSelectedCount" class="muted">${number.format(selectedCount)} selecionada(s)</span>
+        <button type="button" id="confirmExecutionDelete" class="danger small" ${selectedCount ? '' : 'disabled'}>Confirmar exclusão</button>
+        <button type="button" id="cancelExecutionDelete" class="ghost small">Cancelar</button>`;
+      const cancelBtn = $('#cancelExecutionDelete');
+      if (cancelBtn) {
+        cancelBtn.onclick = () => {
+          state.executionDeleteMode = false;
+          state.selectedExecutionIds.clear();
+          renderExecutions();
+        };
+      }
+      const confirmBtn = $('#confirmExecutionDelete');
+      if (confirmBtn) {
+        confirmBtn.onclick = () => {
+          const ids = [...state.selectedExecutionIds];
+          if (!ids.length) return;
+          confirmAction(
+            'Excluir logs de execuções remotas',
+            `Deseja excluir ${ids.length} execução(ões) remota(s) selecionada(s)? Os registros serão removidos da tela de Execuções, da Visão geral e da lista de execuções remotas em Máquinas. O histórico nativo local do SQLBackupAndFTP não é alterado.`,
+            'Excluir selecionadas',
+            async () => {
+              const res = await json('/api/v1/executions/delete', {
+                method: 'POST',
+                body: JSON.stringify({ executionIds: ids }),
+              });
+              state.executionDeleteMode = false;
+              state.selectedExecutionIds.clear();
+              toast(`${number.format(res.deletedCount ?? ids.length)} execução(ões) remota(s) excluída(s).`);
+            },
+            async () => {
+              await Promise.all([load(), loadCommands()]);
+            },
+          );
+        };
+      }
+    }
+  }
+
+  const selectionMode = canDelete && state.executionDeleteMode;
+  const rows = executions.map((e) => {
+    const shortSum = shortExecutionSummary(e);
+    const checked = state.selectedExecutionIds.has(e.id) ? 'checked' : '';
+    const checkCol = selectionMode
+      ? `<td class="checkbox-cell"><input type="checkbox" class="exec-select-cb" data-select-execution="${esc(e.id)}" aria-label="Selecionar execução ${esc(executionJobName(e) || e.id)}" ${checked}></td>`
+      : '';
+    return `<tr data-row-key="${esc(e.id)}" data-row-sig="${esc([e.status, e.exitCode, e.summary].join('|'))}">
+      ${checkCol}
+      <td>${esc(executionOrgName(e))}</td>
+      <td>${esc(executionClientName(e))}</td>
+      <td>${esc(executionMachine(e)?.displayName || e.machineId)}</td>
+      <td>${esc(executionJobName(e) || '—')}</td>
+      <td>${esc(e.backupType || '—')}</td>
+      <td>${status(e.status)}</td>
+      <td>${esc(formatDate(e.startedAt))}</td>
+      <td>${esc(formatDuration(e.durationSeconds, e.startedAt, e.completedAt))}</td>
+      <td class="summary-ellipsis" title="${esc(shortSum)}">${esc(shortSum)}</td>
+      <td><button type="button" class="small ghost" data-view-execution-log="${esc(e.id)}">Ver log</button></td>
+    </tr>`;
+  });
+  const headers = selectionMode
+    ? [{ selectAllId: 'selectAllExecutions', label: 'Selecionar todas as execuções visíveis' }, ...executionColumns, 'Ações']
+    : [...executionColumns, 'Ações'];
   const loadMore = state.executionsPageInfo?.hasNextPage
     ? '<div class="table-actions"><button type="button" id="loadMoreExecutions" class="ghost small">Carregar mais</button></div>'
     : '';
-  container.innerHTML = table(executionColumns, rows, { sort: state.executionOrder, empty: filter ? 'Nenhuma execução corresponde à busca.' : 'Nenhuma execução registrada.' }) + loadMore;
+  container.innerHTML = table(headers, rows, { sort: state.executionOrder, empty: hasFilter ? 'Nenhuma execução corresponde aos filtros.' : 'Nenhuma execução registrada.' }) + loadMore;
   bindSort(container, state.executionOrder, renderExecutions);
   flashChangedRows(container, 'executions');
+  bindRowAction(container, 'view-execution-log', executions, (e) => { void openExecutionLog(e.id); });
+
+  if (selectionMode) {
+    const syncSelectionUi = () => {
+      const countEl = $('#executionSelectedCount');
+      const confirmBtn = $('#confirmExecutionDelete');
+      const selectAll = $('#selectAllExecutions');
+      if (countEl) countEl.textContent = `${number.format(state.selectedExecutionIds.size)} selecionada(s)`;
+      if (confirmBtn) confirmBtn.disabled = state.selectedExecutionIds.size === 0;
+      if (selectAll) {
+        selectAll.checked = executions.length > 0 && executions.every((e) => state.selectedExecutionIds.has(e.id));
+      }
+    };
+    const selectAll = $('#selectAllExecutions');
+    if (selectAll) {
+      syncSelectionUi();
+      selectAll.onchange = () => {
+        for (const e of executions) {
+          if (selectAll.checked) state.selectedExecutionIds.add(e.id);
+          else state.selectedExecutionIds.delete(e.id);
+        }
+        container.querySelectorAll('.exec-select-cb').forEach((cb) => {
+          cb.checked = selectAll.checked;
+        });
+        syncSelectionUi();
+      };
+    }
+    container.querySelectorAll('.exec-select-cb').forEach((cb) => {
+      cb.onchange = () => {
+        const execId = cb.getAttribute('data-select-execution');
+        if (!execId) return;
+        if (cb.checked) state.selectedExecutionIds.add(execId);
+        else state.selectedExecutionIds.delete(execId);
+        syncSelectionUi();
+      };
+    });
+  }
+
   const moreButton = $('#loadMoreExecutions');
   if (moreButton) {
     moreButton.onclick = async () => {
@@ -1701,12 +2371,20 @@ async function loadCommands({ append = false, refreshFirstPage = false } = {}) {
     container.innerHTML = '<div class="empty">Carregando execuções…</div>';
   }
   try {
-    const query = `query ExecutionHistory($after:String){executions(first:100,after:$after){
-      edges{node{id jobId machineId commandId backupType status startedAt exitCode summary}}
-      pageInfo{hasNextPage endCursor}
-    }}`;
+    const query = `query ExecutionHistory($organizationId:ID,$clientId:ID,$status:String,$after:String){
+      executions(organizationId:$organizationId,clientId:$clientId,status:$status,first:100,after:$after){
+        edges{node{id jobId machineId clientId organizationId commandId backupType status startedAt completedAt durationSeconds exitCode errorCategory summary}}
+        pageInfo{hasNextPage endCursor}
+      }
+    }`;
     const after = append ? (state.executionsPageInfo?.endCursor || null) : null;
-    const data = await gql(query, { after }, { signal: req.signal });
+    const variables = {
+      organizationId: state.executionFilter.organizationId || null,
+      clientId: state.executionFilter.clientId || null,
+      status: state.executionFilter.status || null,
+      after,
+    };
+    const data = await gql(query, variables, { signal: req.signal });
     if (!req.isCurrent()) return true;
     const nodes = data.executions.edges.map(({ node }) => node);
     const pageInfo = data.executions.pageInfo;
@@ -1792,7 +2470,12 @@ function finishModalClose() {
   $('#modalBody').replaceChildren();
 }
 
+let modalPointerDownOnBackdrop = false;
+let lastModalBackdropClickAt = 0;
+
 function openModal(focusTarget = null) {
+  modalPointerDownOnBackdrop = false;
+  lastModalBackdropClickAt = 0;
   const modal = $('#modal');
   if (isModalClosing()) {
     // Reopened during the exit animation: keep the new content and cancel the deferred cleanup.
@@ -1812,6 +2495,8 @@ function openModal(focusTarget = null) {
 }
 
 function closeModal() {
+  modalPointerDownOnBackdrop = false;
+  lastModalBackdropClickAt = 0;
   if (modalAbort) { try { modalAbort.abort(); } catch {} modalAbort = null; }
   const modal = $('#modal');
   if (modal.classList.contains('hidden') || isModalClosing()) return;
@@ -2287,8 +2972,22 @@ new MutationObserver(() => {
   void body.offsetWidth;
   body.classList.add('swap');
 }).observe($('#modalBody'), { childList: true });
-$('#modal').onclick = (event) => {
-  if (event.target === $('#modal') && !$('#modalClose').disabled) $('#modalClose').click();
+const modalBackdrop = $('#modal');
+modalBackdrop.addEventListener('pointerdown', (event) => {
+  modalPointerDownOnBackdrop = (event.target === modalBackdrop);
+  if (!modalPointerDownOnBackdrop) lastModalBackdropClickAt = 0;
+});
+modalBackdrop.onclick = (event) => {
+  const startedOnBackdrop = modalPointerDownOnBackdrop;
+  modalPointerDownOnBackdrop = false;
+  if (!startedOnBackdrop || event.target !== modalBackdrop || $('#modalClose').disabled) return;
+  const now = Date.now();
+  if (now - lastModalBackdropClickAt <= 450) {
+    lastModalBackdropClickAt = 0;
+    $('#modalClose').click();
+  } else {
+    lastModalBackdropClickAt = now;
+  }
 };
 
 document.addEventListener('keydown', (event) => {
@@ -2349,7 +3048,23 @@ $('#copyEnrollment').onclick = () => navigator.clipboard.writeText(state.enrollm
 $('#integrationOrg').onchange = () => { void loadApiKeys(); };
 $('#machineFilter').addEventListener('input', debounce(renderMachines, 180));
 $('#clientFilter').addEventListener('input', debounce(renderClients, 180));
-$('#executionFilter').addEventListener('input', debounce(renderExecutions, 180));
+$('#executionOrgFilter').onchange = () => {
+  state.executionFilter.organizationId = $('#executionOrgFilter').value;
+  updateExecutionClients();
+  state.executionFilter.clientId = $('#executionClientFilter').value;
+  renderExecutions();
+  void loadCommands();
+};
+$('#executionClientFilter').onchange = () => {
+  state.executionFilter.clientId = $('#executionClientFilter').value;
+  renderExecutions();
+  void loadCommands();
+};
+$('#executionStatusFilter').onchange = () => {
+  state.executionFilter.status = $('#executionStatusFilter').value;
+  renderExecutions();
+  void loadCommands();
+};
 $$('[data-new-organization]').forEach((button) => { button.onclick = openNewOrganization; });
 $('#newClient').onclick = openNewClient;
 $('#newWebhook').onclick = openNewWebhook;

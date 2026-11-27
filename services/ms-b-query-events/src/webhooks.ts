@@ -301,7 +301,7 @@ export async function deliverOneWebhook() {
     const signature = crypto.createHmac('sha256', secret).update(`${timestamp}.${body}`).digest('hex');
     const response = await postPinnedWebhook(target, body, {
       'content-type': 'application/json',
-      'user-agent': 'AutoRunner-ControlPlane/3.5.1',
+      'user-agent': 'AutoRunner-ControlPlane/3.5.4',
       'x-autorunner-event-id': d.event_id,
       'x-autorunner-event-type': d.event_type,
       'x-autorunner-timestamp': timestamp,

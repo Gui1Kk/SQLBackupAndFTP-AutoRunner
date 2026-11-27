@@ -21,7 +21,7 @@ import {
   organizationById, clientById, machineById, agentById, jobById, requireCapability, validateJobSpec,
   assertJobAvailable, validateTestConnectionPayload,
   createOrganization, createClient, createMachine, createEnrollment, enrollAgent,
-  createCommand, commandView, listClients
+  createCommand, commandView, executionView, executionLogView, listClients
 } from './domain.ts';
 
 const UUID = { type: 'string', format: 'uuid' };
@@ -390,7 +390,21 @@ export async function registerRoutes(app) {
     const orgScope = await resolveOrganizationScope(p, null);
     const row = await machineById(req.params.machineId, orgScope);
     if (!row) throw new DomainError('MACHINE_NOT_FOUND', 'Máquina não encontrada.', 404);
-    return { items: await many(`select * from ar_executions where machine_id=$1 order by started_at desc limit 200`, [row.id]) };
+    const rows = await many(
+      `select e.id,e.job_id,e.machine_id,e.command_id,e.source,e.backup_type,e.status,
+              e.started_at,e.completed_at,e.duration_seconds,e.exit_code,e.error_category,
+              e.summary,e.raw_sanitized,
+              (e.cli_output is not null and e.cli_output <> '') as has_cli_output,
+              m.client_id,c.organization_id
+         from ar_executions e
+         join ar_machines m on m.id=e.machine_id
+         join ar_clients c on c.id=m.client_id
+        where e.machine_id=$1
+        order by e.started_at desc
+        limit 200`,
+      [row.id]
+    );
+    return { items: rows.map(executionView) };
   });
 
   app.post('/api/v1/agents/enrollments', {
@@ -655,8 +669,21 @@ export async function registerRoutes(app) {
     const orgScope = await resolveOrganizationScope(p, null);
     const job = await jobById(req.params.jobId, orgScope);
     if (!job) throw new DomainError('JOB_NOT_FOUND', 'Job não encontrado.', 404);
-    const items = await many(`select * from ar_executions where job_id=$1 order by started_at desc limit 200`, [job.id]);
-    return { ...jobRef(job), items };
+    const rows = await many(
+      `select e.id,e.job_id,e.machine_id,e.command_id,e.source,e.backup_type,e.status,
+              e.started_at,e.completed_at,e.duration_seconds,e.exit_code,e.error_category,
+              e.summary,e.raw_sanitized,
+              (e.cli_output is not null and e.cli_output <> '') as has_cli_output,
+              m.client_id,c.organization_id
+         from ar_executions e
+         join ar_machines m on m.id=e.machine_id
+         join ar_clients c on c.id=m.client_id
+        where e.job_id=$1
+        order by e.started_at desc
+        limit 200`,
+      [job.id]
+    );
+    return { ...jobRef(job), items: rows.map(executionView) };
   });
 
   app.post('/api/v1/jobs/:jobId/logs-fetch', {
@@ -721,17 +748,100 @@ export async function registerRoutes(app) {
   });
 
   app.get('/api/v1/executions/:executionId', {
-    schema: { params: { type: 'object', required: ['executionId'], properties: { executionId: UUID } } },
+    schema: { params: { type: 'object', additionalProperties: false, required: ['executionId'], properties: { executionId: UUID } } },
   }, async (req) => {
     const p = await requirePrincipal(req, 'executions:read');
     const orgScope = await resolveOrganizationScope(p, null);
     const row = await one(
-      `select e.*,c.organization_id from ar_executions e join ar_machines m on m.id=e.machine_id join ar_clients c on c.id=m.client_id
-       where e.id=$1 and ($2::uuid is null or c.organization_id=$2)`,
+      `select e.id,e.job_id,e.machine_id,e.command_id,e.source,e.backup_type,e.status,
+              e.started_at,e.completed_at,e.duration_seconds,e.exit_code,e.error_category,
+              e.summary,e.raw_sanitized,
+              (e.cli_output is not null and e.cli_output <> '') as has_cli_output,
+              m.client_id,c.organization_id
+         from ar_executions e
+         join ar_machines m on m.id=e.machine_id
+         join ar_clients c on c.id=m.client_id
+        where e.id=$1 and ($2::uuid is null or c.organization_id=$2)`,
       [req.params.executionId, orgScope]
     );
     if (!row) throw new DomainError('EXECUTION_NOT_FOUND', 'Execução não encontrada.', 404);
-    return row;
+    return executionView(row);
+  });
+
+  app.get('/api/v1/executions/:executionId/log', {
+    schema: { params: { type: 'object', additionalProperties: false, required: ['executionId'], properties: { executionId: UUID } } },
+  }, async (req) => {
+    const p = await requirePrincipal(req, 'executions:read');
+    const orgScope = await resolveOrganizationScope(p, null);
+    const row = await one(
+      `select e.id,e.job_id,e.machine_id,e.command_id,e.source,e.backup_type,e.status,
+              e.started_at,e.completed_at,e.duration_seconds,e.exit_code,e.error_category,
+              e.summary,e.cli_output,m.client_id,c.organization_id
+         from ar_executions e
+         join ar_machines m on m.id=e.machine_id
+         join ar_clients c on c.id=m.client_id
+        where e.id=$1 and ($2::uuid is null or c.organization_id=$2)`,
+      [req.params.executionId, orgScope]
+    );
+    if (!row) throw new DomainError('EXECUTION_NOT_FOUND', 'Execução não encontrada.', 404);
+    return executionLogView(row);
+  });
+
+  app.post('/api/v1/executions/delete', {
+    schema: {
+      body: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['executionIds'],
+        properties: {
+          executionIds: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 200,
+            uniqueItems: true,
+            items: UUID,
+          },
+        },
+      },
+    },
+  }, async (req) => {
+    const p = await requirePrincipal(req, 'executions:delete');
+    const orgScope = await resolveOrganizationScope(p, null);
+    const executionIds = req.body.executionIds;
+    const deletedRows = await tx(async (client) => {
+      const { rows } = await client.query(
+        `delete from ar_executions e
+          using ar_machines m, ar_clients c
+          where e.machine_id = m.id
+            and c.id = m.client_id
+            and e.id = any($1::uuid[])
+            and e.source = 'remote'
+            and ($2::uuid is null or c.organization_id = $2)
+          returning e.id, c.organization_id`,
+        [executionIds, orgScope]
+      );
+      if (rows.length > 0) {
+        const byOrg = new Map();
+        for (const r of rows) {
+          const oid = r.organization_id || null;
+          if (!byOrg.has(oid)) byOrg.set(oid, []);
+          byOrg.get(oid).push(r.id);
+        }
+        for (const [oid, ids] of byOrg.entries()) {
+          await writeAudit(client, {
+            organizationId: oid,
+            principal: p,
+            action: 'executions.deleted',
+            resourceType: 'execution',
+            summary: { count: ids.length, executionIds: ids.slice(0, 50) },
+            request: req,
+          });
+        }
+      }
+      return rows;
+    });
+    const deletedIds = deletedRows.map((r) => r.id);
+    return { deletedCount: deletedIds.length, deletedIds };
   });
 
   app.get('/api/v1/webhooks', {

@@ -52,6 +52,43 @@
 - **Não verificado:** deploy real na Vercel com agente conectado.
 - **Restante para o Antigravity:** A3, toda a seção B e C3–C5 da issue #38.
 
+## 2026-11-26 — Issue #38, parte 2 (A3, B, C3–C5)
+
+- **Objetivo:** concluir a issue `#38` mantendo invariantes de segurança, PS 5.1 StrictMode 2.0 + UTF-8 BOM e CSP estrita da Central Web.
+- **Entregas (`fix/v352-executions-and-agent-perf`):**
+  - **A3 (`services/ms-a-rest`, `services/ms-b-query-events`, `contracts/`):** adicionados `executionView` e `executionLogView` em `domain.ts`; rotas de execução passam a retornar `completedAt`, `durationSeconds`, `errorCategory`, `clientId`, `organizationId` e `hasCliOutput` sem `cliOutput` inline; nova rota `GET /api/v1/executions/:executionId/log` com `requirePrincipal('executions:read')`, `resolveOrganizationScope` antes da consulta, UUID em `params` e `redactText`; GraphQL `executions(organizationId, clientId, machineId, jobId, status, first, after)` + resolver `Execution.cliOutput` sob demanda; `contracts/openapi.yaml` e `contracts/schema.graphql` atualizados.
+  - **B (`apps/central-web/`):** filtro `#executionFilter` substituído pelos 3 `<select>` em cascata (`#executionOrgFilter`, `#executionClientFilter`, `#executionStatusFilter`), colunas `Organização`, `Cliente` e `Duração`, resumo em 1 linha com `.summary-ellipsis` e botão `Ver log` com modal estruturado (cartão de cabeçalho + linhas com `✓`/`⚠`/`✖`, filtro por severidade e fetch sob demanda em `/api/v1/executions/:id/log`); bump `?v=central-web-6` e Zero inline `style=`/`<script>`.
+  - **C3 (`modules/AutoRunner.Core.psm1`):** fast-path em `Find-SqlBackupAndFTPInstallations` com verificação de reparse point e `Get-SqlBackupAndFTPServiceFast` via `[Microsoft.Win32.Registry]` em duas passadas (chaves alvo `SqlBak|SQLBackupAndFTP|Pranas` antes de fallback).
+  - **C4 (`scripts/Manager.ps1`):** `Invoke-ConsoleConfiguration` e `Show-ConfigurationDialog` usando `-Quick` primeiro e carregamento assíncrono de `Get-SqlBakJobs` via Runspace + `Timer` WinForms sem congelar a janela.
+  - **C5 (`agent/remote-control/AutoRunner.RemoteAgent.psm1`):** cache em memória TTL 60 s para instalação/jobs/ambiente, prewarm assíncrono após `welcome`, execução assíncrona em Runspace para `getJobConfig`, `getJobEnvironment`, `testJobConnection`, `createJob`, `updateJob`, `deleteJob` e `getJobLogs` com persistência antes do envio (AGT-13), invalidação em mutações, `Optimize-AgentCacheRecord` + SHA-256 skip no `command-cache.json`, e fallback por `jobName` com `JOB_NOT_FOUND` em `Resolve-AgentNativeJobId`.
+- **Evidências:** `SUPORTE-05` (`Get-SqlBackupAndFTPInstall` de `21.066,3 ms` para `192,6 ms` / `-Quick` de `7.878,7 ms` para `55,0 ms`; cache frio `6.720,1 ms` -> quente `33,0 ms`; `Resolve-AgentNativeJobId`; `Optimize-AgentCacheRecord` `13.555` -> `141`), todas as 15 suítes Python, `npm test`, `npm run typecheck`, `Invoke-QA.ps1 -Integration`, `GuiSmoke` e `TutorialSmoke`.
+- **Não verificado nesta etapa:** rodada E2E interativa no navegador autenticado e agente `v3.5.2` instalado em `Program Files` falando com a Vercel (requer deploy da Central e build/instalação do pacote `3.5.2`).
+
+## 2026-11-26 — Ajustes de Execuções, PSScriptAnalyzer e Release v3.5.2 Stable (`PR #45` + `release/3.5.2`)
+
+- **Objetivo:** simplificar os resumos de execução por job na Central Web, formatar logs remotos em Máquinas com **Ver log**, adicionar exclusão em lote exclusiva de logs remotos (`POST /api/v1/executions/delete`), ativar `PSScriptAnalyzer` no `Invoke-QA.ps1` e publicar os artefatos `3.5.2` Stable.
+- **Entregas:**
+  - `PR #45` (`4aea7d4`): permissão `executions:delete`, endpoint `POST /api/v1/executions/delete` restrito a `source='remote'`, `shortExecutionSummary` enxuto em **Visão geral**, **Execuções** e **Máquinas → Logs**, seleção múltipla com checkboxes em **Execuções**, `?v=central-web-7`, e instalação/ativação do `PSScriptAnalyzer 1.25.0` no host com correção da variável `$error` em `scripts/Invoke-QA.ps1`.
+  - `release/3.5.2`: bump de versão para `3.5.2`, build LLVM + `Build-Release.py` + `ControlPlane.zip`, checksums em `downloads/` e documentação atualizada.
+
+## 2026-11-26 — Issue #47 + Hotfix Upgrade/Manifesto (PR #48) e Release v3.5.3 Stable
+
+- **Objetivo:** abrir a issue `#47` para instalação remota de automação na `v3.6.0`, corrigir as causas-raiz do bloqueio de instalação local e da perda de conexão do agente remoto pós-upgrade (`SUPORTE-05`), e publicar a release `3.5.3` Stable.
+- **Entregas:**
+  - Issue `#47`: especificada para `v3.6.0` (instalação, reconfiguração e reparo remoto da automação local pela Central Web).
+  - `PR #48` (`11b477f`): proteção de chaves de registro com `Test-Path` antes de `New-Item -Force` (`AutoRunner.Core.psm1`, `Setup-Wizard.ps1`), reparo/reinício incondicional da tarefa `Remote Agent` no `Setup-Wizard.ps1` com parada preventiva no upgrade, validação de identidade + log de exceção em `agent.log`, reparo silencioso elevado no `Manager.ps1` e remoção de `scripts/Invoke-QA.ps1` de `$defaultRequired` em `Test-AutoRunnerManifest`.
+  - `release/3.5.3`: bump de versão para `3.5.3`, build LLVM + `Build-Release.py` + `ControlPlane.zip`, checksums em `downloads/` e documentação atualizada.
+
+## 2026-11-26 — Correções `$script:JobsCache`, Diagnóstico OneDrive, Job Editor, Seleção em Lote e Issues v3.6/v4.0/v4.5 (`3.5.4`)
+
+- **Objetivo:** corrigir os defeitos observados na `SUPORTE-05` pós-`3.5.3` (erro `$script:JobsCache` em runspaces remotos, agendamento/instância/bancos no `.jobx` e na Central Web, bloqueio do `Exportar diagnóstico` em Pasta do OneDrive, `/update` + consolidação no updater/reabertura), entregar seleção em lote em **Máquinas** e **Clientes** + fechamento seguro de modais, e atualizar/abrir roadmap em issues (`#47`, `#50`, `#51`).
+- **Entregas:**
+  - `agent/remote-control/AutoRunner.RemoteAgent.psm1`: helpers `Set-AgentDiscoveryCacheState` / `Get-AgentDiscoveryCacheState` eliminando referências diretas a `$script:` dentro de `Start-AsyncJobCommandTask`.
+  - `modules/AutoRunner.Core.psm1`: `Get-AutoRunnerReparseTag` / `Test-AutoRunnerIsCloudFilesReparseTag` (`0x9000001A`) opt-in via `-AllowCloudFilesReparsePoint` somente para o destino em `Export-AutoRunnerDiagnostics`; `ConvertTo-SqlBakArrayValue` + `ConvertTo-SqlBakServerName` em `ConvertTo-SqlBakImportDocument` e `Test-SqlBakDatabaseConnection`; `[AllowEmptyString()]` em `ConvertTo-AutoRunnerReleaseDescriptor`.
+  - `scripts/Manager.ps1`, `scripts/Update-AutoRunner.ps1`, `scripts/Setup-Wizard.ps1`: `-WindowStyle Hidden` ao chamar o updater, argumento `/update`, validação pós-condição de `VERSION` no destino e reabertura segura sem falso positivo de PID anterior.
+  - `apps/central-web/`: conversão UTC ↔ horário local (`utcIsoToLocalInput`/`localInputToUtcIso`), exclusividade entre `allNonSystemDatabases` e bancos específicos, normalização `/` → `\` na instância, botão **Selecionar** (ocultando **Ações**) com exclusão em lote em **Máquinas** e **Clientes**, confirmação em 2 cliques somente iniciados fora do cartão do modal (`?v=central-web-8`).
+  - `PR #52` (`3df6a67`) e `release/3.5.4`: bump para `3.5.4`, build LLVM + `Build-Release.py` + `ControlPlane.zip`, checksums em `downloads/` e documentação atualizada.
+
 ## 2026-11-26 — Issue #50: animações da Central Web e redesign do login
 
 - **Objetivo:** animações curtas (120–220 ms) em toda a Central Web e tela de acesso sem fundo chapado.

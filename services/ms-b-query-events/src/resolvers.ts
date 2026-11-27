@@ -6,6 +6,7 @@ import { decodeCursor, encodeCursor, parseCursorTimestamp } from '../../shared/s
 import { listen } from '../../shared/src/events.ts';
 import { config } from '../../shared/src/config.ts';
 import { log } from '../../shared/src/logger.ts';
+import { redactText } from '../../shared/src/redaction.ts';
 
 export const typeDefs = /* GraphQL */ `
   scalar JSON
@@ -19,7 +20,7 @@ export const typeDefs = /* GraphQL */ `
   type Agent { id: ID!, status: String!, version: String!, channel: String!, protocolVersion: Int!, capabilities: JSON!, lastSeenAt: DateTime, connectedAt: DateTime, lastIp: String }
   type SqlBackupInstallation { present: Boolean!, installPath: String, appVersion: String, cliVersion: String, serviceName: String, serviceStatus: String, discoverySource: String, discoveryConfidence: Int, detectedAt: DateTime }
   type Job { id: ID!, machineId: ID!, nativeJobId: String, stableKey: String!, name: String!, jobType: String, isScheduled: Boolean, scheduleState: String, lastNativeRunAt: DateTime, source: String, confidence: Int, databases: JSON!, destinations: JSON!, metadata: JSON, active: Boolean!, lastSeenAt: DateTime! }
-  type Execution { id: ID!, jobId: ID, machineId: ID!, commandId: ID, source: String!, backupType: String, status: String!, startedAt: DateTime!, completedAt: DateTime, durationSeconds: Float, exitCode: Int, errorCategory: String, summary: String, cliOutput: String }
+  type Execution { id: ID!, jobId: ID, machineId: ID!, clientId: ID, organizationId: ID, commandId: ID, source: String!, backupType: String, status: String!, startedAt: DateTime!, completedAt: DateTime, durationSeconds: Float, exitCode: Int, errorCategory: String, summary: String, cliOutput: String }
   type Command { id: ID!, machineId: ID!, agentId: ID!, jobId: ID, type: String!, status: String!, payload: JSON!, createdAt: DateTime!, expiresAt: DateTime!, acceptedAt: DateTime, startedAt: DateTime, completedAt: DateTime, result: JSON, errorCode: String, errorSummary: String }
   type AuditEvent { id: ID!, actorType: String!, actorId: String!, action: String!, resourceType: String, resourceId: String, decision: String!, summary: JSON!, createdAt: DateTime! }
   type DomainEvent { id: ID!, organizationId: ID, eventType: String!, aggregateType: String, aggregateId: String, payload: JSON!, createdAt: DateTime! }
@@ -42,7 +43,7 @@ export const typeDefs = /* GraphQL */ `
     machines(clientId: ID, organizationId: ID, first: Int = 50, after: String): MachineConnection!
     machine(id: ID!): Machine
     job(id: ID!): Job
-    executions(machineId: ID, jobId: ID, first: Int = 100, after: String): ExecutionConnection!
+    executions(organizationId: ID, clientId: ID, machineId: ID, jobId: ID, status: String, first: Int = 100, after: String): ExecutionConnection!
     command(id: ID!): Command
     audit(organizationId: ID, first: Int = 100, after: String): AuditConnection!
   }
@@ -183,6 +184,23 @@ function mapRow(r: any) {
   return out;
 }
 
+const EXECUTION_STATUSES = new Set(['queued', 'running', 'succeeded', 'failed', 'cancelled', 'unknown']);
+
+function mapExecutionRow(r: any) {
+  const out = mapRow(r);
+  if (!out) return out;
+  if (out.durationSeconds !== null && out.durationSeconds !== undefined && out.durationSeconds !== '') {
+    const n = Number(out.durationSeconds);
+    out.durationSeconds = Number.isFinite(n) ? n : null;
+  } else {
+    out.durationSeconds = null;
+  }
+  if (out.summary !== null && out.summary !== undefined) {
+    out.summary = redactText(String(out.summary));
+  }
+  return out;
+}
+
 const onlineAgent = `a.status='online' and a.revoked_at is null and coalesce(a.last_seen_at>now()-make_interval(secs=>${config.offlineAfterSeconds}),false)`;
 
 function createBatchLoader<V>(batchFn: (keys: string[]) => Promise<Map<string, V>>, defaultValue: V) {
@@ -259,13 +277,18 @@ function getMachineLoaders(ctx: any) {
 
   const lastExecution = createBatchLoader<any>(async (machineIds) => {
     const rows = await many(
-      `select distinct on (e.machine_id) e.*
+      `select distinct on (e.machine_id)
+              e.id, e.job_id, e.machine_id, e.command_id, e.source, e.backup_type, e.status,
+              e.started_at, e.completed_at, e.duration_seconds, e.exit_code, e.error_category, e.summary,
+              m.client_id, cl.organization_id
        from ar_executions e
+       join ar_machines m on m.id = e.machine_id
+       join ar_clients cl on cl.id = m.client_id
        where e.machine_id = any($1::uuid[])
        order by e.machine_id, e.started_at desc, e.id desc`,
       [machineIds],
     );
-    return new Map(rows.map((r: any) => [r.machine_id, mapRow(r)]));
+    return new Map(rows.map((r: any) => [r.machine_id, mapExecutionRow(r)]));
   }, null);
 
   ctx._machineLoaders = { agent, sqlBackup, jobs, lastExecution };
@@ -395,6 +418,24 @@ export async function stopDomainEventHub() {
 export const resolvers = {
   JSON: scalarJson(),
   DateTime,
+  Execution: {
+    cliOutput: async (execution: any, _args: any, ctx: any) => {
+      if (execution.cliOutput !== undefined) {
+        return execution.cliOutput === null ? null : redactText(String(execution.cliOutput));
+      }
+      const p = await principal(ctx, 'executions:read', execution.organizationId || null);
+      const scoped = await resolveOrganizationScope(p, execution.organizationId || null);
+      const row = await one(
+        `select e.cli_output
+           from ar_executions e
+           join ar_machines m on m.id = e.machine_id
+           join ar_clients cl on cl.id = m.client_id
+          where e.id = $1 and ($2::uuid is null or cl.organization_id = $2)`,
+        [execution.id, scoped],
+      );
+      return row?.cli_output ? redactText(String(row.cli_output)) : null;
+    },
+  },
   Machine: {
     agent: async (machine: any, _args: any, ctx: any) => {
       await principal(ctx, 'agents:read', machine.organizationId);
@@ -536,27 +577,46 @@ export const resolvers = {
       );
       return row ? mapRow(row) : null;
     },
-    executions: async (_r: any, { machineId, jobId, first, after }: any, ctx: any) => {
+    executions: async (_r: any, { organizationId, clientId, machineId, jobId, status, first, after }: any, ctx: any) => {
+      if (organizationId) assertUuid(organizationId, 'organizationId');
+      if (clientId) assertUuid(clientId, 'clientId');
       if (machineId) assertUuid(machineId, 'machineId');
       if (jobId) assertUuid(jobId, 'jobId');
+      let cleanStatus: string | null = null;
+      if (status !== undefined && status !== null && String(status).trim() !== '') {
+        cleanStatus = String(status).trim().toLowerCase();
+        if (!EXECUTION_STATUSES.has(cleanStatus)) {
+          throw new DomainError('INVALID_STATUS', 'Status de execução inválido.', 400);
+        }
+      }
       const p = await principal(ctx, 'executions:read');
-      const scoped = await resolveOrganizationScope(p, null);
+      const scoped = await resolveOrganizationScope(p, organizationId || null);
       const n = clampFirst(first, 500);
       const c = timeCursor(after);
       const rows = await many(
-        `select e.*, e.started_at::text cursor_timestamp
+        `select e.id, e.job_id, e.machine_id, e.command_id, e.source, e.backup_type, e.status,
+                e.started_at, e.completed_at, e.duration_seconds, e.exit_code, e.error_category, e.summary,
+                m.client_id, cl.organization_id, e.started_at::text cursor_timestamp
            from ar_executions e
            join ar_machines m on m.id = e.machine_id
            join ar_clients cl on cl.id = m.client_id
           where ($1::uuid is null or cl.organization_id = $1)
-            and ($2::uuid is null or e.machine_id = $2)
-            and ($3::uuid is null or e.job_id = $3)
-            and ($4::timestamptz is null or (e.started_at, e.id) < ($4, $5::uuid))
+            and ($2::uuid is null or m.client_id = $2)
+            and ($3::uuid is null or e.machine_id = $3)
+            and ($4::uuid is null or e.job_id = $4)
+            and ($5::text is null or e.status = $5)
+            and ($6::timestamptz is null or (e.started_at, e.id) < ($6, $7::uuid))
           order by e.started_at desc, e.id desc
-          limit $6`,
-        [scoped, machineId || null, jobId || null, c?.createdAt || null, c?.id || null, n + 1],
+          limit $8`,
+        [scoped, clientId || null, machineId || null, jobId || null, cleanStatus, c?.createdAt || null, c?.id || null, n + 1],
       );
-      return connection(rows, n);
+      const hasNextPage = rows.length > n;
+      const slice = hasNextPage ? rows.slice(0, n) : rows;
+      const edges = slice.map((r: any) => ({
+        cursor: encodeCursor({ createdAt: String(r.cursor_timestamp ?? r.started_at), id: r.id }),
+        node: mapExecutionRow(r),
+      }));
+      return { edges, pageInfo: { hasNextPage, endCursor: edges.at(-1)?.cursor || null } };
     },
     command: async (_r: any, { id }: { id: string }, ctx: any) => {
       assertUuid(id, 'id');

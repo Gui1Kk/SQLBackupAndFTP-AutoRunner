@@ -1,4 +1,44 @@
-# SQLBackupAndFTP AutoRunner 3.5.1
+# SQLBackupAndFTP AutoRunner 3.5.4
+
+## Canal
+
+**Stable**. A 3.5.4 sucede a 3.5.3 com correções de execução remota do agente, exportação de diagnósticos, criação/edição de jobs, fluxo de atualização e melhorias na Central Web (`PR #52`):
+
+- **Remote Agent & Edição/Criação de Jobs**: eliminada a falha `$script:JobsCache` em runspaces assíncronos (`Start-AsyncJobCommandTask`), restaurando pré-preenchimento (`getJobEnvironment`), logs nativos (`getJobLogs`), criação, edição e exclusão de jobs; normalização de `/` → `\`, preservação de arrays de 1 item no `.jobx` (`weekdays`, `databases`) e conversão UTC ↔ horário local na Central Web.
+- **Exportar diagnóstico no OneDrive Desktop**: `Export-AutoRunnerDiagnostics` aceita placeholders Cloud Files (`0x9000001A`) somente no caminho de destino, mantendo bloqueio estrito contra junctions e links simbólicos.
+- **Updater & Setup-Wizard**: janela oculta ao iniciar atualização manual, passagem de `/update`, validação de `VERSION` pós-upgrade e reabertura confiável do Manager.
+- **Central Web (`?v=central-web-8`)**: modo **Selecionar** (ocultando **Ações**) com exclusão em lote em **Máquinas** e **Clientes**, e proteção de modais contra arraste acidental (2 cliques fora do cartão).
+
+---
+
+# Histórico anterior — 3.5.3
+
+## Canal
+
+**Stable**. A 3.5.3 sucede a 3.5.2 corrigindo três falhas críticas observadas após atualização em ambiente real (`PR #48`):
+
+- **Preservação da conexão com a Central após atualização**: corrigido `New-Item -Force` no Registro para não apagar a subchave `RemoteAgent` durante upgrades, com reparo/reinício automático da tarefa do agente em qualquer atualização (manual ou silenciosa) e na abertura administrativa do aplicativo quando necessário.
+- **Diagnóstico e reparo honestos do agente**: `Install-RemoteAgentTask` valida a identidade HKLM antes de tentar iniciar a tarefa, e `Start-RemoteAgentLoop` registra erro explícito no `agent.log`.
+- **Correção definitiva de Instalar automação**: `Test-AutoRunnerManifest` deixa de exigir `scripts/Invoke-QA.ps1` nos pacotes de produção.
+
+---
+
+# Histórico anterior — 3.5.2
+
+## Canal
+
+**Stable**. A 3.5.2 sucede a 3.5.1 entregando todas as correções da issue `#38` (`PRs #43`, `#44` e `#45`): despacho ativo de comandos na Vercel, aceleração significativa da descoberta local e dos comandos remotos, refinamento da visualização de logs e resumo em **Visão geral**, **Execuções** e **Máquinas → Logs**, além do gate ativo do `PSScriptAnalyzer`.
+
+## Principais melhorias da 3.5.2
+
+- **Despacho e conectividade na Vercel**: inicialização lazy do dispatcher WSS (`ensureCommandDispatcher`), redespacho a cada heartbeat e fechamento gracioso de conexões aos `270 s` antes do limite `maxDuration` (`300 s`).
+- **Performance no cliente Windows e agente**: correção de StrictMode 2.0 em `Test-AutoRunnerInstallation`, fast-path de descoberta no Registro (`Get-SqlBackupAndFTPServiceFast`), abertura não bloqueante da configuração no Manager (`-Quick` + Runspace) e execução assíncrona com cache em memória (TTL `60 s`) e compactação do `command-cache.json` no Remote Agent.
+- **Execuções, logs estruturados e exclusão remota**: rota sob demanda `GET /api/v1/executions/:executionId/log` com `redactText`, `POST /api/v1/executions/delete` para remoção exclusiva de logs remotos (`source='remote'`), resumo objetivo com identificação do job nas tabelas, modal estruturado em **Ver log** e filtros em cascata na Central Web (`?v=central-web-7`).
+- **Qualidade PowerShell**: `PSScriptAnalyzer` validado localmente sem SKIP no `Invoke-QA.ps1 -Integration`.
+
+---
+
+# Histórico anterior — 3.5.1
 
 ## Canal
 

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: SQLBackupAndFTP AutoRunner Control API
-  version: 3.5.1
+  version: 3.5.4
   description: |
     API REST do Control Plane do SQLBackupAndFTP AutoRunner.
     Operações remotas são assíncronas e retornam comandos duráveis.
@@ -333,8 +333,16 @@ paths:
       - {$ref: '#/components/parameters/MachineId'}
     get:
       tags: [Executions]
-      summary: Últimas execuções observadas
-      responses: {'200': {description: Execuções}}
+      summary: Últimas execuções observadas (com completedAt, durationSeconds e errorCategory; sem cliOutput)
+      responses:
+        '200':
+          description: Execuções
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/ExecutionSummary'}}
   /api/v1/agents/enrollments:
     post:
       tags: [Agents]
@@ -569,8 +577,37 @@ paths:
     parameters: [{$ref: '#/components/parameters/ExecutionId'}]
     get:
       tags: [Executions]
-      summary: Consulta execução
-      responses: {'200': {description: Execução}}
+      summary: Consulta resumo da execução (completedAt, durationSeconds, errorCategory; cliOutput sob demanda em /log)
+      responses:
+        '200':
+          description: Execução
+          content: {application/json: {schema: {$ref: '#/components/schemas/ExecutionSummary'}}}
+        '404': {$ref: '#/components/responses/Problem'}
+  /api/v1/executions/{executionId}/log:
+    parameters: [{$ref: '#/components/parameters/ExecutionId'}]
+    get:
+      tags: [Executions]
+      summary: Consulta saída de log (cliOutput) redigida sob demanda para uma execução
+      responses:
+        '200':
+          description: Log da execução
+          content: {application/json: {schema: {$ref: '#/components/schemas/ExecutionLog'}}}
+        '404': {$ref: '#/components/responses/Problem'}
+  /api/v1/executions/delete:
+    post:
+      tags: [Executions]
+      summary: Exclui execuções remotas (source='remote') selecionadas no escopo da organização
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ExecutionBulkDeleteRequest'}
+      responses:
+        '200':
+          description: Execuções remotas excluídas
+          content: {application/json: {schema: {$ref: '#/components/schemas/ExecutionBulkDeleteResponse'}}}
+        '400': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
   /api/v1/webhooks:
     get:
       tags: [Webhooks]
@@ -780,7 +817,7 @@ components:
       required: [product, version, apiVersion]
       properties:
         product: {type: string}
-        version: {type: string, const: 3.5.1}
+        version: {type: string, const: 3.5.4}
         apiVersion: {type: string, const: v1}
         latestInstallerVersion: {type: [string, 'null']}
         downloadUrl: {type: string}
@@ -885,6 +922,64 @@ components:
         errorCode: {type: [string, 'null']}
         errorSummary: {type: [string, 'null']}
         idempotentReplay: {type: boolean}
+    ExecutionSummary:
+      type: object
+      required: [id, machineId, source, status, startedAt]
+      properties:
+        id: {type: string, format: uuid}
+        jobId: {type: [string, 'null'], format: uuid}
+        machineId: {type: string, format: uuid}
+        clientId: {type: [string, 'null'], format: uuid}
+        organizationId: {type: [string, 'null'], format: uuid}
+        commandId: {type: [string, 'null'], format: uuid}
+        source: {type: string}
+        backupType: {type: [string, 'null']}
+        status: {type: string, enum: [queued, running, succeeded, failed, cancelled, unknown]}
+        startedAt: {type: string, format: date-time}
+        completedAt: {type: [string, 'null'], format: date-time}
+        durationSeconds: {type: [number, 'null']}
+        exitCode: {type: [integer, 'null']}
+        errorCategory: {type: [string, 'null']}
+        summary: {type: [string, 'null']}
+        hasCliOutput: {type: boolean}
+    ExecutionLog:
+      type: object
+      required: [executionId, machineId, status, startedAt]
+      properties:
+        executionId: {type: string, format: uuid}
+        jobId: {type: [string, 'null'], format: uuid}
+        machineId: {type: string, format: uuid}
+        clientId: {type: [string, 'null'], format: uuid}
+        organizationId: {type: [string, 'null'], format: uuid}
+        commandId: {type: [string, 'null'], format: uuid}
+        backupType: {type: [string, 'null']}
+        status: {type: string, enum: [queued, running, succeeded, failed, cancelled, unknown]}
+        startedAt: {type: string, format: date-time}
+        completedAt: {type: [string, 'null'], format: date-time}
+        durationSeconds: {type: [number, 'null']}
+        exitCode: {type: [integer, 'null']}
+        errorCategory: {type: [string, 'null']}
+        summary: {type: [string, 'null']}
+        cliOutput: {type: [string, 'null']}
+    ExecutionBulkDeleteRequest:
+      type: object
+      additionalProperties: false
+      required: [executionIds]
+      properties:
+        executionIds:
+          type: array
+          minItems: 1
+          maxItems: 200
+          uniqueItems: true
+          items: {type: string, format: uuid}
+    ExecutionBulkDeleteResponse:
+      type: object
+      required: [deletedCount, deletedIds]
+      properties:
+        deletedCount: {type: integer, minimum: 0}
+        deletedIds:
+          type: array
+          items: {type: string, format: uuid}
     JobSpec:
       type: object
       properties:

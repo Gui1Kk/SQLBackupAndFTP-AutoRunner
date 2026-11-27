@@ -225,7 +225,7 @@ test('IDs, Agent Protocol and Problem: slug normalization, envelope validation a
   assert.equal(normalizeSlug('  São Paulo — Produção #01!  '), 'sao-paulo-producao-01');
   assert.equal(normalizeSlug('a'.repeat(120)).length, 80);
 
-  const env = envelope('hello', { version: '3.5.1' }, 'corr-1');
+  const env = envelope('hello', { version: '3.5.4' }, 'corr-1');
   assert.equal(env.protocolVersion, PROTOCOL_VERSION);
   assert.equal(validateEnvelope(env, AGENT_MESSAGE_TYPES), null);
   assert.equal(validateEnvelope(envelope('welcome', {}), SERVER_MESSAGE_TYPES), null);
@@ -302,6 +302,9 @@ test('Config & Contracts: frozen config defaults, tsconfig typecheck and GraphQL
     const dashboardJobsQuery = graphqlPkg.parse('{ machines(first:10) { edges { node { id jobs { id nativeJobId name jobType metadata } } } } }');
     assert.deepEqual(graphqlPkg.validate(schema, dashboardJobsQuery), []);
     assert.deepEqual(graphqlPkg.validate(runtimeSchema, dashboardJobsQuery), []);
+    const executionsQuery = graphqlPkg.parse('query Exec($org:ID,$client:ID,$status:String){ executions(organizationId:$org,clientId:$client,status:$status,first:50) { edges { node { id jobId machineId clientId organizationId commandId backupType status startedAt completedAt durationSeconds exitCode errorCategory summary } } pageInfo { hasNextPage endCursor } } }');
+    assert.deepEqual(graphqlPkg.validate(schema, executionsQuery), []);
+    assert.deepEqual(graphqlPkg.validate(runtimeSchema, executionsQuery), []);
     const invalidDoc = graphqlPkg.parse('{ nonExistentRootField { id } }');
     assert.ok(graphqlPkg.validate(schema, invalidDoc).length > 0);
   }
@@ -466,10 +469,134 @@ test('Jobs: validateJobSpec enforces name, object sections and list limits', asy
 
 test('Central Web handles superseded AbortError cleanly', () => {
   const indexHtml = fs.readFileSync(path.join(ROOT, 'apps/central-web/index.html'), 'utf8');
+  const scalarHtml = fs.readFileSync(path.join(ROOT, 'apps/central-web/scalar.html'), 'utf8');
+  const webhookHtml = fs.readFileSync(path.join(ROOT, 'apps/central-web/webhook-guide.html'), 'utf8');
   const appJs = fs.readFileSync(path.join(ROOT, 'apps/central-web/app.js'), 'utf8');
-  assert.match(indexHtml, /\/app\.js\?v=central-web-(\d+)"/);
-  assert.ok(Number(indexHtml.match(/\/app\.js\?v=central-web-(\d+)"/)[1]) >= 5);
+  assert.equal(indexHtml.includes('/app.js?v=central-web-9'), true);
+  assert.equal(indexHtml.includes('/app.css?v=central-web-9'), true);
+  assert.equal(scalarHtml.includes('/app.css?v=central-web-9'), true);
+  assert.equal(webhookHtml.includes('/app.css?v=central-web-9'), true);
+  assert.equal(indexHtml.includes('id="machineSelectControls"'), true);
+  assert.equal(indexHtml.includes('id="clientSelectControls"'), true);
+  assert.equal(indexHtml.includes('id="executionOrgFilter"'), true);
+  assert.equal(indexHtml.includes('id="executionClientFilter"'), true);
+  assert.equal(indexHtml.includes('id="executionStatusFilter"'), true);
+  assert.equal(indexHtml.includes('id="executionFilter"'), false);
   assert.equal(appJs.includes('function isAbortError('), true);
+  assert.equal(appJs.includes('async function openExecutionLog('), true);
+  assert.equal(appJs.includes('/log'), true);
   assert.equal(appJs.includes('if (isAbortError(error, req.signal) || !req.isCurrent()) return false;'), true);
   assert.equal(appJs.includes('if (!isAbortError(error)) toast(error.message, 6000, { error: true });'), true);
+});
+
+test('Executions REST views expose summary metrics on list and redacted cliOutput only on log view', async () => {
+  const { executionView, executionLogView } = await import('../services/ms-a-rest/src/domain.ts');
+  const routesText = fs.readFileSync(path.join(ROOT, 'services/ms-a-rest/src/routes.ts'), 'utf8');
+  const openApiText = fs.readFileSync(path.join(ROOT, 'contracts/openapi.yaml'), 'utf8');
+  assert.ok(routesText.includes("app.get('/api/v1/executions/:executionId/log'"));
+  assert.ok(openApiText.includes('/api/v1/executions/{executionId}/log:'));
+
+  const row = {
+    id: '00000000-0000-0000-0000-000000000001',
+    job_id: '00000000-0000-0000-0000-000000000002',
+    machine_id: '00000000-0000-0000-0000-000000000003',
+    client_id: '00000000-0000-0000-0000-000000000004',
+    organization_id: '00000000-0000-0000-0000-000000000005',
+    command_id: '00000000-0000-0000-0000-000000000006',
+    source: 'remote',
+    backup_type: 'Full',
+    status: 'failed',
+    started_at: '2026-11-26T12:39:07Z',
+    completed_at: '2026-11-26T12:41:36Z',
+    duration_seconds: '148.32',
+    exit_code: 1,
+    error_category: 'destination_error',
+    summary: 'Password=supersecret falhou no FTP',
+    cli_output: '26/11/2026 12:39:14 Bearer abc123secret Password=passval Erro FTP',
+    has_cli_output: true,
+    raw_sanitized: {},
+  };
+
+  const summary = executionView(row);
+  assert.equal(summary.durationSeconds, 148.32);
+  assert.equal(summary.errorCategory, 'destination_error');
+  assert.equal(summary.completedAt, '2026-11-26T12:41:36Z');
+  assert.equal(summary.hasCliOutput, true);
+  assert.equal('cliOutput' in summary, false);
+  assert.equal('cli_output' in summary, false);
+  assert.equal(summary.summary.includes('supersecret'), false);
+
+  const log = executionLogView(row);
+  assert.equal(log.executionId, row.id);
+  assert.equal(log.durationSeconds, 148.32);
+  assert.equal(log.errorCategory, 'destination_error');
+  assert.equal(log.cliOutput.includes('abc123secret'), false);
+  assert.equal(log.cliOutput.includes('passval'), false);
+  assert.ok(log.cliOutput.includes('Erro FTP'));
+});
+
+test('Authz: executions:delete permission is granted to support_admin and allowed for API keys', async () => {
+  const { ROLE_PERMISSIONS, ALLOWED_API_KEY_PERMISSIONS, hasPermission, apiKeyHasPermission } = await import('../services/shared/src/authz.ts');
+  assert.ok(ROLE_PERMISSIONS.support_admin.includes('executions:delete'));
+  assert.equal(hasPermission('support_admin', 'executions:delete'), true);
+  assert.equal(hasPermission('support_operator', 'executions:delete'), false);
+  assert.equal(hasPermission('viewer', 'executions:delete'), false);
+  assert.ok(ALLOWED_API_KEY_PERMISSIONS.executions.includes('delete'));
+  assert.equal(apiKeyHasPermission({ permissions: { executions: ['read', 'delete'] } }, 'executions:delete'), true);
+  assert.equal(apiKeyHasPermission({ permissions: { executions: ['read'] } }, 'executions:delete'), false);
+});
+
+test('Central Web shortExecutionSummary returns single job-level message for failures and successes', () => {
+  const appJs = fs.readFileSync(path.join(ROOT, 'apps', 'central-web', 'app.js'), 'utf8');
+  const m = appJs.match(/function shortExecutionSummary\(execution, jobNameHint = ''\) \{[\s\S]*?\n\}/);
+  assert.ok(m, 'shortExecutionSummary must exist in app.js');
+  const fn = new Function('executionJobName', `${m[0]}; return shortExecutionSummary;`)(
+    (execution) => (execution?.jobId === 'job-1' ? 'Backup 09:00' : execution?.jobId || ''),
+  );
+
+  const failedVerbose = fn({
+    jobId: 'job-1',
+    status: 'failed',
+    summary: 'Iniciando o job "Backup 09:00". Erro do Destino: FTP timeout 162.245.185.27 Job "Backup 09:00" finished with "1" errors.',
+  });
+  assert.equal(failedVerbose, 'Job "Backup 09:00" finished with "1" errors.');
+
+  const failedTruncated = fn({
+    jobId: 'job-1',
+    status: 'failed',
+    summary: 'Iniciando o job "Backup 09:00". 26/11/2026 12:39:43 Erro do Destino: connection timeout...',
+  });
+  assert.equal(failedTruncated, 'Job "Backup 09:00" foi finalizado com erro(s)');
+
+  const succeededVerbose = fn({
+    jobId: 'job-1',
+    status: 'succeeded',
+    summary: 'Iniciando o job "Backup 09:00". Copia concluída. Job "Backup 09:00" finished successfully.',
+  });
+  assert.equal(succeededVerbose, 'Job "Backup 09:00" finished successfully.');
+
+  const succeededTruncated = fn({
+    jobId: 'job-1',
+    status: 'succeeded',
+    summary: 'Copia concluída sem texto final',
+  });
+  assert.equal(succeededTruncated, 'Job "Backup 09:00" concluído com sucesso');
+});
+
+test('Central Web schedule UTC <-> local helpers roundtrip cleanly', () => {
+  const appJs = fs.readFileSync(path.join(ROOT, 'apps', 'central-web', 'app.js'), 'utf8');
+  const fmtMatch = appJs.match(/function formatLocalDatetimeInput\(date\) \{[\s\S]*?\n\}/);
+  const u2lMatch = appJs.match(/function utcIsoToLocalInput\(value\) \{[\s\S]*?\n\}/);
+  const l2uMatch = appJs.match(/function localInputToUtcIso\(value\) \{[\s\S]*?\n\}/);
+  assert.ok(fmtMatch && u2lMatch && l2uMatch, 'schedule timezone helpers must exist in app.js');
+  const { utcIsoToLocalInput, localInputToUtcIso } = new Function(
+    `${fmtMatch[0]}; ${u2lMatch[0]}; ${l2uMatch[0]}; return { utcIsoToLocalInput, localInputToUtcIso };`,
+  )();
+
+  const roundtripUtc = localInputToUtcIso(utcIsoToLocalInput('2025-11-27T13:00:00'));
+  assert.equal(roundtripUtc, '2025-11-27T13:00:00');
+  const expectedLocal = fmtMatch ? new Date('2025-11-27T13:00:00Z') : null;
+  const pad = (n) => String(n).padStart(2, '0');
+  const expectedStr = `${expectedLocal.getFullYear()}-${pad(expectedLocal.getMonth() + 1)}-${pad(expectedLocal.getDate())}T${pad(expectedLocal.getHours())}:${pad(expectedLocal.getMinutes())}`;
+  assert.equal(utcIsoToLocalInput('2025-11-27T13:00:00'), expectedStr);
 });

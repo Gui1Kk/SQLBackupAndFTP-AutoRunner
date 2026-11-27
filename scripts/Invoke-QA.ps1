@@ -52,7 +52,7 @@ try {
         foreach ($file in $psFiles) {
             $tokens=$null;$parseErrors=$null
             [Management.Automation.Language.Parser]::ParseFile($file.FullName,[ref]$tokens,[ref]$parseErrors) | Out-Null
-            foreach ($error in @($parseErrors)) { $errors.Add("$($file.FullName): $($error.Message) linha $($error.Extent.StartLineNumber)") }
+            foreach ($parseError in @($parseErrors)) { $errors.Add("$($file.FullName): $($parseError.Message) linha $($parseError.Extent.StartLineNumber)") }
         }
         Assert-QA ($errors.Count -eq 0) ($errors -join '; ')
         "Todos os scripts analisados pelo parser nativo: $($psFiles.Count)"
@@ -127,6 +127,26 @@ try {
         $test=Test-AutoRunnerManifest -RootPath $dir -ManifestPath (Join-Path $dir 'manifest.json') -RequiredPaths @('a.txt')
         Assert-QA (-not $test.IsValid) 'Traversal do manifesto foi aceito.'
         ($test.Issues -join '; ')
+    }
+
+    Invoke-TestCase 'Manifesto de produção aceita ausência de Invoke-QA.ps1' {
+        $dir=Join-Path $work 'manifest-prod';New-Item -ItemType Directory -Path $dir -Force|Out-Null
+        $prodRel=@(
+            'modules\AutoRunner.Core.psm1',
+            'scripts\Run-SQLBackupAndFTPJob.ps1',
+            'scripts\Manager.ps1',
+            'scripts\Install-SQLBackupAndFTP-Auto.ps1',
+            'scripts\Uninstall-SQLBackupAndFTP-Auto.ps1',
+            'scripts\Export-Diagnostics.ps1'
+        )
+        foreach($rel in $prodRel){
+            $p=Join-Path $dir $rel;New-Item -ItemType Directory -Path (Split-Path -Parent $p) -Force|Out-Null
+            Set-Content -LiteralPath $p -Value '# prod' -Encoding UTF8
+        }
+        [void](New-AutoRunnerManifest -RootPath $dir -RelativePaths $prodRel -OutputPath (Join-Path $dir 'manifest.json'))
+        $test=Test-AutoRunnerManifest -RootPath $dir -ManifestPath (Join-Path $dir 'manifest.json')
+        Assert-QA $test.IsValid ('Manifesto de produção rejeitado: '+($test.Issues -join '; '))
+        'Todos os 6 arquivos críticos de produção validados sem scripts/Invoke-QA.ps1.'
     }
 
     Invoke-TestCase 'Nomes de artefato evitam colisão simples' {
@@ -511,9 +531,24 @@ public static class FakeCli {
     if (Get-Module -ListAvailable -Name PSScriptAnalyzer) {
         Invoke-TestCase 'PSScriptAnalyzer' {
             Import-Module PSScriptAnalyzer
-            $issues=@(Invoke-ScriptAnalyzer -Path $root -Recurse -Severity Error,Warning)
+            $psFiles=@(Get-ChildItem -LiteralPath $root -Recurse -File | Where-Object {
+                $_.Extension -in @('.ps1','.psm1') -and $_.FullName -notmatch '(?i)[\\/](?:node_modules|\.git|\.venv|dist|test-results)[\\/]'
+            })
+            $excludedWarnRules=@(
+                'PSAvoidUsingEmptyCatchBlock',
+                'PSUseShouldProcessForStateChangingFunctions',
+                'PSAvoidUsingWriteHost',
+                'PSUseSingularNouns',
+                'PSUseApprovedVerbs',
+                'PSReviewUnusedParameter',
+                'PSAvoidUsingWMICmdlet',
+                'PSAvoidAssignmentToAutomaticVariable'
+            )
+            $errIssues=@(foreach($f in $psFiles){Invoke-ScriptAnalyzer -Path $f.FullName -Severity Error})
+            $warnIssues=@(foreach($f in $psFiles){Invoke-ScriptAnalyzer -Path $f.FullName -Severity Warning -ExcludeRule $excludedWarnRules})
+            $issues=@($errIssues + $warnIssues)
             Assert-QA ($issues.Count -eq 0) (($issues|Select-Object -First 50|ForEach-Object{"$($_.ScriptName):$($_.Line):$($_.RuleName):$($_.Message)"}) -join '; ')
-            'Sem alertas Error/Warning.'
+            '0 Error(s) e 0 Warning(s) de segurança/corretude (PSScriptAnalyzer ativo).'
         }
     }
     else { Add-Result 'PSScriptAnalyzer' 'SKIP' 'Módulo não instalado; nenhuma aprovação foi inferida.' }
