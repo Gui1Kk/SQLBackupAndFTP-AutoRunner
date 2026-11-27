@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.6.1
+
+Hotfix de segurança de caminho para scripts internos em subpastas sob a política ADR-003 (`FullControl`):
+
+- `Test-AutoRunnerExecutionPathSecurity` (`modules/AutoRunner.Core.psm1`): adicionado o parâmetro opcional `[string]$ProductRootPath`, permitindo validar conformidade ADR-003 a partir da raiz do produto (`Test-AutoRunnerProductFullControlAcl -Path $policyRoot`) e iniciar a auditoria estrita de ancestrais em `Split-Path -Parent $policyRoot` quando o executável/script reside em subpasta do produto (ex.: `scripts\`). Executáveis fora de `$ProductRootPath` ou caminhos com reparse point continuam bloqueados; chamadas de binários de terceiros (`SqlBak.Job.Cli.exe`, `System.Data.SQLite.dll`) permanecem inalteradas.
+- `AutoRunner.RemoteAgent` (`agent/remote-control/AutoRunner.RemoteAgent.psm1`): as 4 validações internas de scripts do próprio AutoRunner em `Start-AsyncAutomationCommandTask` (`configureAutomation`, `repairAutomation`, `removeAutomation`) e `Start-AgentDetachedSelfUpdate` (`Update-AutoRunner.ps1`) passam `-AllowProductFullControlPolicy -ProductRootPath`, corrigindo o erro `SECURITY_ERROR` / `UPDATER_SECURITY_ERROR` ao executar automação remota ou atualização autônoma.
+- `tests/V301-Regression-QA.py`: adicionada asserção de regressão cobrindo `$ProductRootPath`, `Split-Path -Parent $policyRoot` e os 4 pontos de chamada no Remote Agent.
+
 ## 3.6.0
 
 Gestão remota completa da automação no boot, download de diagnósticos `.zip`, gerenciador de logs locais (`#47`, `PR #65`), correções de OneDrive/upgrade in-place, animações (`#50`) e Central de Contas/Admin (`#51`):

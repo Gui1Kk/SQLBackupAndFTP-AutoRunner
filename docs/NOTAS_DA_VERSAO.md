@@ -1,4 +1,15 @@
-# SQLBackupAndFTP AutoRunner 3.6.0
+# SQLBackupAndFTP AutoRunner 3.6.1
+
+## Canal
+
+**Stable**. Hotfix sobre a `3.6.0` corrigindo o erro `ACL gravável por identidade ampla na árvore executável` ao acionar ações remotas de automação (`configure`, `repair`, `remove`) ou auto-update via Remote Agent:
+
+- `Test-AutoRunnerExecutionPathSecurity` (`modules/AutoRunner.Core.psm1`) recebe `-ProductRootPath` quando usado com `-AllowProductFullControlPolicy`, validando a política ADR-003 a partir da raiz instalada do produto (cobrindo subpastas como `scripts\`) e auditando ancestrais acima dessa raiz (`C:\Program Files\Alpha Software` → `C:\Program Files`) com manutenção integral do bloqueio a junctions/reparse points e binários fora do produto.
+- `AutoRunner.RemoteAgent.psm1` passa `-AllowProductFullControlPolicy -ProductRootPath` nas chamadas internas de `Install-SQLBackupAndFTP-Auto.ps1`, `Uninstall-SQLBackupAndFTP-Auto.ps1` e `Update-AutoRunner.ps1`.
+
+---
+
+# Histórico anterior — 3.6.0
 
 ## Canal
 

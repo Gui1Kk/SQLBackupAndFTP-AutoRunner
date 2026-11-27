@@ -1,6 +1,6 @@
 ﻿Set-StrictMode -Version 2.0
 
-$script:AutoRunnerVersion = '3.6.0'
+$script:AutoRunnerVersion = '3.6.1'
 $script:AutoRunnerReleaseChannel = 'Stable'
 $script:ConfigSchemaVersion = 6
 $script:DefaultSupportDir = Join-Path $env:ProgramData 'SQLBackupAndFTPAuto'
@@ -1972,7 +1972,11 @@ function Test-AutoRunnerProductFullControlAcl {
 
 function Test-AutoRunnerExecutionPathSecurity {
     [CmdletBinding()]
-    param([Parameter(Mandatory = $true)][string]$ExecutablePath, [switch]$AllowProductFullControlPolicy)
+    param(
+        [Parameter(Mandatory = $true)][string]$ExecutablePath,
+        [switch]$AllowProductFullControlPolicy,
+        [string]$ProductRootPath = ''
+    )
     $issues=[System.Collections.Generic.List[string]]::new()
     if(-not(Test-Path -LiteralPath $ExecutablePath -PathType Leaf)){$issues.Add("Executável/DLL ausente: $ExecutablePath");return [pscustomobject]@{IsSafe=$false;Issues=@($issues)}}
     try{
@@ -1980,15 +1984,25 @@ function Test-AutoRunnerExecutionPathSecurity {
         $directory=Split-Path -Parent $full
         $root=[IO.Path]::GetPathRoot($full)
         if(Test-AutoRunnerPathHasReparsePoint -Path $full -StopAtPath $root){$issues.Add("Caminho contém junction ou link simbólico: $full")}
+        $policyRoot=$directory
+        if($AllowProductFullControlPolicy -and -not [string]::IsNullOrWhiteSpace($ProductRootPath)){
+            $candidateRoot=[IO.Path]::GetFullPath($ProductRootPath).TrimEnd('\')
+            $dirTrimmed=$directory.TrimEnd('\')
+            if($dirTrimmed -ieq $candidateRoot -or $dirTrimmed.StartsWith($candidateRoot+'\',[StringComparison]::OrdinalIgnoreCase)){
+                $policyRoot=$candidateRoot
+            }else{
+                $issues.Add("Executável fora da raiz permitida do produto: $full")
+            }
+        }
         if(-not $AllowProductFullControlPolicy){
             foreach($unsafe in @(Get-AutoRunnerUnsafeAclEntries -Path $directory)){$issues.Add("ACL gravável por identidade ampla na árvore executável: $unsafe")}
         } else {
-            $policy=Test-AutoRunnerProductFullControlAcl -Path $directory
+            $policy=Test-AutoRunnerProductFullControlAcl -Path $policyRoot
             if(-not $policy.IsCompliant){foreach($issue in @($policy.Issues)){$issues.Add("ACL 3.0.1 não conforme: $issue")}}
         }
         # Um pai gravável pode permitir troca/renomeação do diretório executável. Verifica
         # cada ancestral existente, sem percorrer recursivamente Program Files ou o volume.
-        $ancestor=if($AllowProductFullControlPolicy){Split-Path -Parent $directory}else{$directory}
+        $ancestor=if($AllowProductFullControlPolicy){Split-Path -Parent $policyRoot}else{$directory}
         while(-not [string]::IsNullOrWhiteSpace($ancestor) -and $ancestor.TrimEnd('\') -ine $root.TrimEnd('\')){
             foreach($unsafe in @(Get-AutoRunnerUnsafeAclEntries -Path $ancestor -CurrentOnly)){$issues.Add("ACL gravável por identidade ampla em ancestral: $unsafe")}
             $parent=Split-Path -Parent $ancestor

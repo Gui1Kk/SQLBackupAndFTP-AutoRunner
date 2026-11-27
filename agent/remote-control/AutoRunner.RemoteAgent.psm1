@@ -1996,7 +1996,7 @@ function Start-AsyncAutomationCommandTask {
 
             switch ($TaskType) {
                 'configureAutomation' {
-                    $sec = Test-AutoRunnerExecutionPathSecurity -ExecutablePath $installScript
+                    $sec = Test-AutoRunnerExecutionPathSecurity -ExecutablePath $installScript -AllowProductFullControlPolicy -ProductRootPath $AppRoot
                     if (-not $sec.IsSafe) {
                         throw (New-AgentCommandException ('Instalador da automação em caminho inseguro: ' + ($sec.Issues -join '; ')) 'SECURITY_ERROR')
                     }
@@ -2122,7 +2122,7 @@ function Start-AsyncAutomationCommandTask {
                     }
                 }
                 'repairAutomation' {
-                    $sec = Test-AutoRunnerExecutionPathSecurity -ExecutablePath $installScript
+                    $sec = Test-AutoRunnerExecutionPathSecurity -ExecutablePath $installScript -AllowProductFullControlPolicy -ProductRootPath $AppRoot
                     if (-not $sec.IsSafe) {
                         throw (New-AgentCommandException ('Instalador da automação em caminho inseguro: ' + ($sec.Issues -join '; ')) 'SECURITY_ERROR')
                     }
@@ -2155,7 +2155,7 @@ function Start-AsyncAutomationCommandTask {
                     $resultObj = @{ repaired = $true; automation = $autoState }
                 }
                 'removeAutomation' {
-                    $sec = Test-AutoRunnerExecutionPathSecurity -ExecutablePath $uninstallScript
+                    $sec = Test-AutoRunnerExecutionPathSecurity -ExecutablePath $uninstallScript -AllowProductFullControlPolicy -ProductRootPath $AppRoot
                     if (-not $sec.IsSafe) {
                         throw (New-AgentCommandException ('Desinstalador da automação em caminho inseguro: ' + ($sec.Issues -join '; ')) 'SECURITY_ERROR')
                     }
@@ -2528,7 +2528,7 @@ function Start-AgentDetachedSelfUpdate {
     if (-not (Test-Path -LiteralPath $updater -PathType Leaf)) {
         throw (New-AgentCommandException "Update-AutoRunner.ps1 não encontrado: $updater" 'UPDATER_NOT_FOUND')
     }
-    $sec = Test-AutoRunnerExecutionPathSecurity -ExecutablePath $updater
+    $sec = Test-AutoRunnerExecutionPathSecurity -ExecutablePath $updater -AllowProductFullControlPolicy -ProductRootPath $appRoot
     if (-not $sec.IsSafe) {
         throw (New-AgentCommandException ('Update-AutoRunner.ps1 em caminho inseguro: ' + ($sec.Issues -join '; ')) 'UPDATER_SECURITY_ERROR')
     }
