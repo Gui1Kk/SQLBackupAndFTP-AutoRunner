@@ -6,6 +6,7 @@ import { requirePrincipal } from '../../shared/src/authz.ts';
 import { revokeUserSessions } from '../../shared/src/account-access.ts';
 import { isValidCnpj, isValidCpf, normalizeCnpj, normalizeCpf } from '../../shared/src/account.ts';
 import { assertPhone, cleanText } from './account-routes.ts';
+import { isPlatformOwnerEmail, platformOwnerSql } from '../../shared/src/platform-owner.ts';
 
 // Platform administration: the platform owner creates customer accounts (public sign-up stays off),
 // links them to an organization and decides until when they can sign in.
@@ -37,7 +38,7 @@ const limited = { rateLimit: { max: 30, timeWindow: '1 minute' } };
 const USER_SQL = `select u.id, u.name, u.email, u."createdAt" as created_at,
     coalesce(p.account_type, 'personal') as account_type, p.full_name, p.legal_name, p.cpf, p.cnpj,
     coalesce(p.phone, p.contact_phone) as phone, coalesce(p.access_status, 'active') as access_status, p.access_expires_at,
-    exists(select 1 from ar_user_roles r where r.user_id=u.id and r.active=true and r.role='platform_owner') as platform_admin,
+    ${platformOwnerSql('u.id')} as platform_admin,
     (select max(s."updatedAt") from "session" s where s."userId"=u.id) as last_active_at,
     m.organization_id, m.organization_name, m.role
   from "user" u
@@ -178,6 +179,7 @@ export function registerAdminRoutes(app) {
     const name = cleanText(body.name);
     if (!name || name.length < 2) throw new DomainError('INVALID_NAME', 'Informe um nome válido.', 400);
     const email = String(body.email).trim().toLowerCase();
+    if (isPlatformOwnerEmail(email)) throw new DomainError('PLATFORM_ADMIN_LOCKED', 'Este e-mail é reservado ao administrador da plataforma.', 409);
     const ctx = await auth.$context;
     if (await ctx.internalAdapter.findUserByEmail(email)) throw new DomainError('USER_ALREADY_EXISTS', 'Já existe uma conta com este e-mail.', 409);
     const next = await resolveChanges(body);
@@ -212,6 +214,10 @@ export function registerAdminRoutes(app) {
     const name = body.name === undefined ? undefined : cleanText(body.name);
     if (body.name !== undefined && (!name || name.length < 2)) throw new DomainError('INVALID_NAME', 'Informe um nome válido.', 400);
     const email = body.email === undefined ? undefined : String(body.email).trim().toLowerCase();
+    // The owner's e-mail is the admin pin: it cannot move to another account or be changed here.
+    if (email && email !== current.email && (current.platform_admin || isPlatformOwnerEmail(email))) {
+      throw new DomainError('PLATFORM_ADMIN_LOCKED', 'O e-mail do administrador da plataforma não pode ser alterado nem reutilizado.', 409);
+    }
     if (email && email !== current.email && await one('select 1 from "user" where lower(email)=$1 and id<>$2', [email, userId])) {
       throw new DomainError('USER_ALREADY_EXISTS', 'Já existe uma conta com este e-mail.', 409);
     }

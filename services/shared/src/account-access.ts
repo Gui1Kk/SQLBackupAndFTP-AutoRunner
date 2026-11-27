@@ -1,4 +1,5 @@
 import { one, pool } from './db.ts';
+import { platformOwnerSql } from './platform-owner.ts';
 
 // Access set by the platform administrator (#51 follow-up). The platform owner is never blocked,
 // so the administrator cannot lock themselves out.
@@ -9,7 +10,7 @@ export async function accountAccessBlock(userId) {
                  when p.access_expires_at is not null and p.access_expires_at<=now() then 'ACCOUNT_EXPIRED' end as code
        from ar_account_profiles p
       where p.user_id=$1
-        and not exists(select 1 from ar_user_roles r where r.user_id=$1 and r.active=true and r.role='platform_owner')`,
+        and not ${platformOwnerSql('$1')}`,
     [userId],
   );
   if (row?.code === 'ACCOUNT_INACTIVE') return { code: row.code, message: 'Seu acesso está desativado. Fale com o administrador da Central.' };

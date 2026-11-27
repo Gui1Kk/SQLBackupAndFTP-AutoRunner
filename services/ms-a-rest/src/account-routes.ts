@@ -6,6 +6,7 @@ import { DomainError } from '../../shared/src/problem.ts';
 import { config } from '../../shared/src/config.ts';
 import { writeAudit } from '../../shared/src/audit.ts';
 import { assertAccountAccess } from '../../shared/src/authz.ts';
+import { isPlatformOwnerEmail, platformOwnerSql } from '../../shared/src/platform-owner.ts';
 import {
   AvatarError, BRAZIL_UF, MAX_AVATAR_BYTES, isValidCnpj, isValidCpf, normalizeCnpj, normalizeCpf,
   normalizePhone, sanitizeAvatar,
@@ -49,7 +50,7 @@ async function requireAccount(req) {
 function accountOrganizationsSql(filterById) {
   return `select o.id, o.name from ar_organizations o
     where o.status='active'
-      and (exists(select 1 from ar_user_roles r where r.user_id=$1 and r.active=true and r.role='platform_owner')
+      and (${platformOwnerSql('$1')}
            or exists(select 1 from ar_user_roles r where r.user_id=$1 and r.active=true and r.organization_id=o.id))
       ${filterById ? 'and o.id=$2' : ''}
     order by o.name limit 200`;
@@ -61,12 +62,11 @@ function profileView(row) {
 }
 
 async function accountView(account) {
-  const [profile, avatar, user, organizations, platformAdmin] = await Promise.all([
+  const [profile, avatar, user, organizations] = await Promise.all([
     one('select * from ar_account_profiles where user_id=$1', [account.user.id]),
     one('select sha256, updated_at, width, height from ar_account_avatars where user_id=$1', [account.user.id]),
     one('select id, name, email, "emailVerified", "createdAt" from "user" where id=$1', [account.user.id]),
     many(accountOrganizationsSql(false), [account.user.id]),
-    one(`select 1 from ar_user_roles where user_id=$1 and active=true and role='platform_owner' limit 1`, [account.user.id]),
   ]);
   return {
     user: {
@@ -81,7 +81,7 @@ async function accountView(account) {
       ? { url: `/api/v1/account/avatar?v=${avatar.sha256.slice(0, 16)}`, width: avatar.width, height: avatar.height, updatedAt: avatar.updated_at }
       : null,
     organizations,
-    platformAdmin: Boolean(platformAdmin),
+    platformAdmin: isPlatformOwnerEmail(user?.email ?? account.user.email),
     access: { status: profile?.access_status || 'active', expiresAt: profile?.access_expires_at || null },
   };
 }

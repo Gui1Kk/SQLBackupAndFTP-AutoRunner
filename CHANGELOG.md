@@ -13,6 +13,11 @@
 - Novas rotas `/api/v1/account*` e `/api/v1/auth/options`; migration `004_account_center` (aplicada automaticamente no deploy de produção da Vercel e no Docker).
 - `?v=central-web-10`.
 
+### Segurança: administrador único fixado no código
+- O papel de administrador da plataforma (`platform_owner`) passa a valer **somente** para a conta do dono, fixada em `services/shared/src/platform-owner.ts` pelo SHA-256 do e-mail. Linhas em `ar_user_roles`, chaves de API e ações do painel não concedem mais esse papel a nenhuma outra conta. Antes, a conta criada pelo bootstrap e usada pela Alpha via o painel Administrador e os dados de todas as organizações.
+- O e-mail do dono é reservado (não pode ser usado por outra conta) e imutável pelo painel. A conta do dono não pode ser inativada nem expirar.
+- Migration `006_pin_platform_owner` desativa no banco o `platform_owner` das outras contas.
+
 ### Administração da plataforma (ajuste do #51)
 - Cadastro público continua desligado. Em **Criar conta**, a tela de login mostra **Fale com o administrador**, com o QR Code e o botão do WhatsApp do dono (link `wa.me/qr`, sem expor o número no código). O mesmo contato vale para renovar o acesso e redefinir a senha.
 - Botão **Administrador** no topo (somente `platform_owner`): lista de usuários com busca e filtro por situação (ativos, expiram em 7 dias, expirados, inativos); criação de contas PF/PJ com senha inicial gerada, organização e papel; edição; **Inativar/Reativar**; data **Acesso liberado até** com atalhos +30 dias, +1 ano e sem limite; redefinição de senha.

@@ -651,3 +651,15 @@ test('Account Center validates CPF/CNPJ (alphanumeric included) and sanitizes av
   hugePng.writeUInt32BE(5000, 16);
   assert.throws(() => m.sanitizeAvatar(hugePng, 'image/png'), m.AvatarError);
 });
+
+test('Platform owner is pinned to a single e-mail hash, never to database rows', async () => {
+  const m = await import('../services/shared/src/platform-owner.ts');
+  assert.equal(m.isPlatformOwnerEmail('guilhermegdalanhol@gmail.com'), true);
+  assert.equal(m.isPlatformOwnerEmail('  GuilhermeGDalanhol@Gmail.com '), true);
+  for (const other of ['contato@alphasoftware.com.br', 'guilhermegdalanhol@gmail.co', '', null, undefined, 42]) {
+    assert.equal(m.isPlatformOwnerEmail(other), false);
+  }
+  assert.match(m.platformOwnerSql('$1'), new RegExp(m.PLATFORM_OWNER_EMAIL_SHA256));
+  const authz = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../services/shared/src/authz.ts'), 'utf8');
+  assert.equal(/role='platform_owner'/.test(authz), false, 'getPrincipal must not read platform_owner from ar_user_roles');
+});

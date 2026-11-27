@@ -114,7 +114,7 @@ add('app.css com a mesma versão nas três páginas',len(cw_versions)==1,', '.jo
 adm_routes=rd('services/ms-a-rest/src/admin-routes.ts'); adm_sql=rd('deploy/postgres/init/005_platform_admin.sql'); acc_access=rd('services/shared/src/account-access.ts'); auth_ts=rd('services/ms-a-rest/src/auth.ts'); authz_ts=rd('services/shared/src/authz.ts')
 add('Migration 005 idempotente e registrada',"version = '005_platform_admin'" in adm_sql and "INSERT INTO ar_schema_migrations(version) VALUES ('005_platform_admin')" in adm_sql and 'ADD COLUMN IF NOT EXISTS access_expires_at' in adm_sql,'status + data de acesso')
 add('Admin restrito a platform_owner por sessão',"principal.role !== 'platform_owner' || principal.authMethod !== 'session'" in adm_routes,'requirePlatformAdmin')
-add('Login recusado para conta inativa/expirada','databaseHooks' in auth_ts and 'accountAccessBlock' in auth_ts and "role='platform_owner'" in acc_access,'hook session.create.before; dono nunca bloqueado')
+add('Login recusado para conta inativa/expirada','databaseHooks' in auth_ts and 'accountAccessBlock' in auth_ts and "platformOwnerSql" in acc_access,'hook session.create.before; dono nunca bloqueado')
 add('Sessões abertas caem quando o acesso termina','assertAccountAccess(session.user.id)' in authz_ts and 'revokeUserSessions' in authz_ts,'getPrincipal revalida a cada request')
 acc_routes=rd('services/ms-a-rest/src/account-routes.ts'); acc_sql=rd('deploy/postgres/init/004_account_center.sql')
 add('Migration 004 idempotente e registrada',"version = '004_account_center'" in acc_sql and "INSERT INTO ar_schema_migrations(version) VALUES ('004_account_center')" in acc_sql and 'CREATE TABLE IF NOT EXISTS ar_account_profiles' in acc_sql,'perfil + avatar em bytea')

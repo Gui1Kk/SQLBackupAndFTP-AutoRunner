@@ -5,6 +5,7 @@ import { apiKey } from '@better-auth/api-key';
 import { config } from '../../shared/src/config.ts';
 import { pool } from '../../shared/src/db.ts';
 import { accountAccessBlock } from '../../shared/src/account-access.ts';
+import { isPlatformOwnerEmail } from '../../shared/src/platform-owner.ts';
 
 export const authPool = pool;
 
@@ -49,17 +50,7 @@ export const auth = betterAuth({
   },
   plugins: [
     organization({
-      allowUserToCreateOrganization: async (user) => {
-        try {
-          const result = await pool.query(
-            `select 1 from ar_user_roles where user_id=$1 and role='platform_owner' and active=true limit 1`,
-            [user.id]
-          );
-          return result.rowCount > 0;
-        } catch {
-          return false;
-        }
-      },
+      allowUserToCreateOrganization: async (user) => isPlatformOwnerEmail(user.email),
       disableOrganizationDeletion: true,
     }),
     apiKey([{
