@@ -14,11 +14,11 @@
 - `?v=central-web-10`.
 
 ### Administração da plataforma (ajuste do #51)
-- Cadastro público continua desligado. Em **Criar conta**, a tela de login mostra **Fale com o administrador**, com botão para o WhatsApp configurado em `ADMIN_CONTACT_WHATSAPP` (DDI + DDD + número). O mesmo contato vale para renovar o acesso e redefinir a senha.
+- Cadastro público continua desligado. Em **Criar conta**, a tela de login mostra **Fale com o administrador**, com o QR Code e o botão do WhatsApp do dono (link `wa.me/qr`, sem expor o número no código). O mesmo contato vale para renovar o acesso e redefinir a senha.
 - Botão **Administrador** no topo (somente `platform_owner`): lista de usuários com busca e filtro por situação (ativos, expiram em 7 dias, expirados, inativos); criação de contas PF/PJ com senha inicial gerada, organização e papel; edição; **Inativar/Reativar**; data **Acesso liberado até** com atalhos +30 dias, +1 ano e sem limite; redefinição de senha.
 - Login recusado (`ACCOUNT_INACTIVE` / `ACCOUNT_EXPIRED`) quando a conta está inativa ou a data passou. Sessões abertas caem na próxima requisição (REST, GraphQL e tempo real). O administrador da plataforma nunca é bloqueado.
 - Novas rotas `/api/v1/admin/users*`; migration `005_platform_admin`; **Minha conta** mostra "Acesso até".
-- `?v=central-web-11`.
+- `?v=central-web-13`.
 
 ## 3.5.4
 

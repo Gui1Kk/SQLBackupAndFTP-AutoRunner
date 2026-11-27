@@ -317,7 +317,7 @@ function formatDate(value) {
 const ACCOUNT_TABS = [['perfil', 'Perfil'], ['foto', 'Foto'], ['seguranca', 'Segurança'], ['sessoes', 'Sessões']];
 const BRAZIL_UF = ['AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MT', 'MS', 'MG', 'PA', 'PB', 'PR', 'PE', 'PI', 'RJ', 'RN', 'RS', 'RO', 'RR', 'SC', 'SP', 'SE', 'TO'];
 const MAX_AVATAR_BYTES = 512 * 1024;
-const authOptions = { signUpEnabled: false, passwordMinLength: 12, contactWhatsappUrl: null };
+const authOptions = { signUpEnabled: false, passwordMinLength: 12 };
 
 function initials(value) {
   const parts = String(value || '').trim().split(/[\s@._-]+/).filter(Boolean);
@@ -363,10 +363,6 @@ async function loadAuthOptions() {
   try {
     Object.assign(authOptions, await json('/api/v1/auth/options', { method: 'GET', skipUnauthorizedHandler: true }));
   } catch {}
-  const link = $('#contactWhatsapp');
-  const url = /^https:\/\/wa\.me\/\d+/.test(String(authOptions.contactWhatsappUrl || '')) ? authOptions.contactWhatsappUrl : null;
-  link.classList.toggle('hidden', !url);
-  if (url) link.href = url;
 }
 
 // With public sign-up off (the default), "Criar conta" leads to the administrator's contact instead of a form.

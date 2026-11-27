@@ -103,9 +103,6 @@ export function assertPhone(value, label) {
 export function registerAccountRoutes(app) {
   app.get('/api/v1/auth/options', { config: { public: true } }, async () => ({
     signUpEnabled: config.allowPublicSignup,
-    contactWhatsappUrl: config.adminContactWhatsapp.length >= 10
-      ? `https://wa.me/${config.adminContactWhatsapp}?text=${encodeURIComponent('Olá! Quero conhecer a Central AutoRunner, os planos e os preços.')}`
-      : null,
     passwordMinLength: 12,
     passwordMaxLength: 128,
     // Reset and verification need an e-mail transport, which the Control Plane does not have yet.
