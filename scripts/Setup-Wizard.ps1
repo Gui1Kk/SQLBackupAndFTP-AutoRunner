@@ -264,16 +264,26 @@ function Test-SetupInstallerExecutable([string]$Path){
     }catch{return $false}
     finally{if($stream){$stream.Dispose()}}
 }
-function Test-ApplicationInterfaceProcess([string]$InstallRoot){
+function Get-ApplicationInterfaceProcessIds([string]$InstallRoot){
     $safe=[IO.Path]::GetFullPath($InstallRoot).TrimEnd('\')
+    $ids=[System.Collections.Generic.List[int]]::new()
     try{
         foreach($row in @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='SQLBackupAndFTP-AutoRunner.exe'" -ErrorAction SilentlyContinue)){
+            $id=[int](Get-AutoRunnerPropertyValue -InputObject $row -Name 'ProcessId' -Default 0)
+            if($id -le 0){continue}
             $exe=[string](Get-AutoRunnerPropertyValue -InputObject $row -Name 'ExecutablePath' -Default '')
             $cmd=[string](Get-AutoRunnerPropertyValue -InputObject $row -Name 'CommandLine' -Default '')
-            if($exe -and (Test-AutoRunnerPathIsWithin -ChildPath $exe -ParentPath $safe)){return $true}
-            if($cmd -and $cmd.IndexOf((Join-Path $safe 'scripts\Manager.ps1'),[StringComparison]::OrdinalIgnoreCase) -ge 0){return $true}
+            if(($exe -and (Test-AutoRunnerPathIsWithin -ChildPath $exe -ParentPath $safe)) -or ($cmd -and $cmd.IndexOf((Join-Path $safe 'scripts\Manager.ps1'),[StringComparison]::OrdinalIgnoreCase) -ge 0)){
+                [void]$ids.Add($id)
+            }
         }
     }catch{}
+    return @($ids.ToArray())
+}
+function Test-ApplicationInterfaceProcess([string]$InstallRoot,[int[]]$ExcludeProcessIds=@()){
+    foreach($id in @(Get-ApplicationInterfaceProcessIds -InstallRoot $InstallRoot)){
+        if($ExcludeProcessIds -notcontains $id){return $true}
+    }
     return $false
 }
 function Start-ApplicationInteractiveSession([string]$Path){
@@ -304,21 +314,58 @@ function Start-ApplicationInteractiveSession([string]$Path){
 function Start-ApplicationUnelevated([string]$Path){
     if(-not(Test-Path -LiteralPath $Path -PathType Leaf)){throw "Aplicativo não encontrado: $Path"}
     $installRoot=Split-Path -Parent $Path
+    $existingPids=@(Get-ApplicationInterfaceProcessIds -InstallRoot $installRoot)
+    try{Add-Content -LiteralPath $setupLogPath -Value ((Get-Date).ToString('s')+" LAUNCH_ATTEMPT path=$Path existingPids=$($existingPids -join ',')") -Encoding UTF8 -ErrorAction SilentlyContinue}catch{}
     $shell=$null
     try{
-        # O Explorer funciona como broker para remover o token elevado do Setup.
-        # ShellExecute não retorna um código confiável via COM, então a 2.3.5 também
-        # confirma que a interface realmente apareceu antes de dizer que abriu.
         $shell=New-Object -ComObject Shell.Application
         $shell.ShellExecute($Path,'',$installRoot,'open',1)
+    }catch{
+        try{Add-Content -LiteralPath $setupLogPath -Value ((Get-Date).ToString('s')+' LAUNCH_SHELLEXECUTE_ERROR '+$_.Exception.Message) -Encoding UTF8 -ErrorAction SilentlyContinue}catch{}
     }finally{
         if($shell){[void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell)}
     }
-    $deadline=(Get-Date).AddSeconds(7)
+    $deadline=(Get-Date).AddSeconds(6)
     do{
-        if(Test-ApplicationInterfaceProcess -InstallRoot $installRoot){return $true}
+        if(Test-ApplicationInterfaceProcess -InstallRoot $installRoot -ExcludeProcessIds $existingPids){
+            try{Add-Content -LiteralPath $setupLogPath -Value ((Get-Date).ToString('s')+' LAUNCH_CONFIRMED ShellExecute') -Encoding UTF8 -ErrorAction SilentlyContinue}catch{}
+            return $true
+        }
         Start-Sleep -Milliseconds 250
     }while((Get-Date)-lt $deadline)
+    try{
+        $cs=Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue
+        $interactiveUser=[string](Get-AutoRunnerPropertyValue -InputObject $cs -Name 'UserName' -Default '')
+        if(-not [string]::IsNullOrWhiteSpace($interactiveUser)){
+            $taskName='SQLBackupAndFTP AutoRunner Launch '+[Guid]::NewGuid().ToString('N')
+            $taskPath='\Alpha Software\'
+            Ensure-AutoRunnerTaskFolder -TaskPath $taskPath
+            $action=New-ScheduledTaskAction -Execute $Path -WorkingDirectory $installRoot
+            $principal=New-ScheduledTaskPrincipal -UserId $interactiveUser -LogonType Interactive -RunLevel Limited
+            $settings=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 2)
+            $task=New-ScheduledTask -Action $action -Principal $principal -Settings $settings
+            Register-ScheduledTask -TaskName $taskName -TaskPath $taskPath -InputObject $task -Force | Out-Null
+            try{Start-ScheduledTask -TaskName $taskName -TaskPath $taskPath;Start-Sleep -Milliseconds 900}
+            finally{Unregister-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Confirm:$false -ErrorAction SilentlyContinue}
+            if(Test-ApplicationInterfaceProcess -InstallRoot $installRoot -ExcludeProcessIds $existingPids){
+                try{Add-Content -LiteralPath $setupLogPath -Value ((Get-Date).ToString('s')+' LAUNCH_CONFIRMED TaskFallback') -Encoding UTF8 -ErrorAction SilentlyContinue}catch{}
+                return $true
+            }
+        }
+    }catch{
+        try{Add-Content -LiteralPath $setupLogPath -Value ((Get-Date).ToString('s')+' LAUNCH_TASK_ERROR '+$_.Exception.Message) -Encoding UTF8 -ErrorAction SilentlyContinue}catch{}
+    }
+    try{
+        Start-Process -FilePath $Path -WorkingDirectory $installRoot | Out-Null
+        $fbDeadline=(Get-Date).AddSeconds(4)
+        do{
+            if(Test-ApplicationInterfaceProcess -InstallRoot $installRoot -ExcludeProcessIds $existingPids){
+                try{Add-Content -LiteralPath $setupLogPath -Value ((Get-Date).ToString('s')+' LAUNCH_CONFIRMED DirectFallback') -Encoding UTF8 -ErrorAction SilentlyContinue}catch{}
+                return $true
+            }
+            Start-Sleep -Milliseconds 250
+        }while((Get-Date)-lt $fbDeadline)
+    }catch{}
     throw 'O aplicativo foi instalado, mas o Windows não confirmou a inicialização da interface. Use Reparar ou consulte os logs em %TEMP%\SQLBackupAndFTPAuto.'
 }
 function Protect-ApplicationDirectory([string]$Path){
@@ -464,6 +511,10 @@ function Install-Application([string]$Destination,[bool]$CreateDesktop,[bool]$La
         Move-ApplicationDirectoryAtomic -Source $stage -Destination $Destination -Description 'Promoção atômica da nova instalação'
         $stage=$null;$destinationModified=$true
         Protect-ApplicationDirectory -Path $Destination
+        $installedVersionFile=Join-Path $Destination 'VERSION'
+        if(-not(Test-Path -LiteralPath $installedVersionFile -PathType Leaf)){throw 'Arquivo VERSION ausente após promoção da instalação.'}
+        $installedVersionText=(Get-Content -LiteralPath $installedVersionFile -Raw -Encoding UTF8).Trim()
+        if($installedVersionText -cne $version){throw "Versão instalada em disco divergente ($installedVersionText != $version)."}
 
         $launcher=Join-Path $Destination 'SQLBackupAndFTP-AutoRunner.exe'
         $icon=Join-Path $Destination 'assets\AutoRunner.ico'
@@ -483,7 +534,7 @@ function Install-Application([string]$Destination,[bool]$CreateDesktop,[bool]$La
         }catch{}
         try{Register-AutoRunnerAutoUpdateTask -ApplicationDir $Destination -SupportDir $supportDir|Out-Null}catch{}
 
-        if($isAutoUpdate -and (Test-Path -LiteralPath (Join-Path $supportDir 'config.json') -PathType Leaf)){
+        if(($isAutoUpdate -or $wasInstalled) -and (Test-Path -LiteralPath (Join-Path $supportDir 'config.json') -PathType Leaf)){
             $supportInstaller=Join-Path $Destination 'scripts\Install-SQLBackupAndFTP-Auto.ps1'
             if(Test-Path -LiteralPath $supportInstaller -PathType Leaf){
                 $repairArgs=@('-NoProfile','-ExecutionPolicy','Bypass','-File',$supportInstaller,'-Mode','Repair','-SupportDir',$supportDir,'-Quiet')

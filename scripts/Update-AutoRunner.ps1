@@ -182,10 +182,10 @@ try{
         $msiArgs=Join-AutoRunnerProcessArguments -Arguments @('/i',$setupPath,'/passive','/norestart')
         $process=Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\msiexec.exe') -ArgumentList $msiArgs -WorkingDirectory $env:ProgramFiles -Wait -PassThru
     }else{
-        $arguments=@()
+        $arguments=@('/update')
         if($NoLaunchAfterUpdate){$arguments+='/nolaunch'}
         $argLine=($arguments -join ' ').Trim()
-        $process=if($argLine){Start-Process -FilePath $setupPath -ArgumentList $argLine -WorkingDirectory $env:ProgramFiles -Wait -PassThru}else{Start-Process -FilePath $setupPath -WorkingDirectory $env:ProgramFiles -Wait -PassThru}
+        $process=Start-Process -FilePath $setupPath -ArgumentList $argLine -WorkingDirectory $env:ProgramFiles -Wait -PassThru
     }
     try{$process.Refresh()}catch{}
     $code=[int]$process.ExitCode

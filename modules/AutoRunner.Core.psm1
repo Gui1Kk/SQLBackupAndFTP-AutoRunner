@@ -230,7 +230,8 @@ function Get-SqlBackupAndFTPDownloadUrl { return $script:SqlBackupAndFTPDownload
 
 function ConvertTo-AutoRunnerReleaseDescriptor {
     [CmdletBinding()]
-    param([Parameter(Mandatory=$true)][string]$Tag)
+    param([AllowEmptyString()][AllowNull()][string]$Tag = '')
+    if ([string]::IsNullOrWhiteSpace($Tag)) { return $null }
     $value=$Tag.Trim()
     $match=[regex]::Match($value,'^(?i:v)?(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)(?:[- ]?(?<channel>RC|Beta|Alpha)(?:[.-]?(?<sequence>\d+))?)?$',[Text.RegularExpressions.RegexOptions]::IgnoreCase)
     if(-not $match.Success){return $null}
@@ -2501,11 +2502,71 @@ function Test-AutoRunnerPathIsWithin {
     catch { return $false }
 }
 
+function Get-AutoRunnerReparseTag {
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if (-not (Test-AutoRunnerIsWindows)) { return $null }
+    if (-not ('AlphaSoftware.AutoRunner.ReparseTagInspector' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace AlphaSoftware.AutoRunner {
+    public static class ReparseTagInspector {
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct WIN32_FIND_DATAW {
+            public uint dwFileAttributes;
+            public System.Runtime.InteropServices.ComTypes.FILETIME ftCreationTime;
+            public System.Runtime.InteropServices.ComTypes.FILETIME ftLastAccessTime;
+            public System.Runtime.InteropServices.ComTypes.FILETIME ftLastWriteTime;
+            public uint nFileSizeHigh;
+            public uint nFileSizeLow;
+            public uint dwReserved0;
+            public uint dwReserved1;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+            public string cFileName;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)]
+            public string cAlternateFileName;
+        }
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr FindFirstFileW(string lpFileName, out WIN32_FIND_DATAW lpFindFileData);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool FindClose(IntPtr hFindFile);
+        public static long GetTag(string path) {
+            if (string.IsNullOrEmpty(path)) return -1;
+            WIN32_FIND_DATAW data;
+            IntPtr h = FindFirstFileW(path.TrimEnd('\\'), out data);
+            if (h == new IntPtr(-1)) return -1;
+            FindClose(h);
+            if ((data.dwFileAttributes & 0x400u) == 0) return 0;
+            return (long)data.dwReserved0;
+        }
+    }
+}
+'@ -ErrorAction Stop
+    }
+    try {
+        $raw = [AlphaSoftware.AutoRunner.ReparseTagInspector]::GetTag($Path)
+        if ($raw -le 0) { return $null }
+        return [uint32]$raw
+    } catch {
+        return $null
+    }
+}
+
+function Test-AutoRunnerIsCloudFilesReparseTag {
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][uint32]$Tag)
+    # Microsoft Cloud Files placeholder/directory tags (IO_REPARSE_TAG_CLOUD*): 0x9000001A..0x9000F01A
+    # Never matches NTFS MountPoint/Junction (0xA0000003) or SymLink (0xA000000C).
+    return (([int64]$Tag -band 0xFFFF0FFFL) -eq 0x9000001AL)
+}
+
 function Test-AutoRunnerPathHasReparsePoint {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)][string]$Path,
-        [string]$StopAtPath = $env:ProgramData
+        [string]$StopAtPath = $env:ProgramData,
+        [switch]$AllowCloudFilesReparsePoint
     )
     try {
         $current = Format-AutoRunnerNormalizedPath -Path $Path
@@ -2513,7 +2574,16 @@ function Test-AutoRunnerPathHasReparsePoint {
         while (Test-AutoRunnerPathIsWithin -ChildPath $current -ParentPath $stop) {
             if (Test-Path -LiteralPath $current) {
                 $item = Get-Item -LiteralPath $current -Force -ErrorAction Stop
-                if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return $true }
+                if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                    if ($AllowCloudFilesReparsePoint) {
+                        $tag = Get-AutoRunnerReparseTag -Path $current
+                        if ($null -eq $tag -or -not (Test-AutoRunnerIsCloudFilesReparseTag -Tag $tag)) {
+                            return $true
+                        }
+                    } else {
+                        return $true
+                    }
+                }
             }
             if ($current -ieq $stop) { break }
             $parent = Split-Path -Parent $current
@@ -3291,7 +3361,7 @@ function Export-AutoRunnerDiagnostics {
     $destFull = [IO.Path]::GetFullPath($DestinationDirectory)
     $destRoot = [IO.Path]::GetPathRoot($destFull)
     if ([string]::IsNullOrWhiteSpace($destRoot) -or $destRoot.StartsWith('\\')) { throw "Destino do diagnóstico em compartilhamento de rede não é permitido: $DestinationDirectory" }
-    if (Test-AutoRunnerPathHasReparsePoint -Path $destFull -StopAtPath $destRoot) { throw "Destino do diagnóstico contém junction ou link simbólico: $DestinationDirectory" }
+    if (Test-AutoRunnerPathHasReparsePoint -Path $destFull -StopAtPath $destRoot -AllowCloudFilesReparsePoint) { throw "Destino do diagnóstico contém junction ou link simbólico: $DestinationDirectory" }
 
     $stamp = Get-Date -Format 'yyyyMMdd_HHmmss'
     if((Test-Path -LiteralPath $SupportDir -PathType Container) -and (Test-AutoRunnerTreeHasReparsePoint -Path $SupportDir)){throw "Diagnóstico recusado: a árvore contém junction ou link simbólico: $SupportDir"}
@@ -3720,6 +3790,27 @@ function Merge-SqlBakSecretProperties {
     }
 }
 
+function ConvertTo-SqlBakArrayValue {
+    param($Value)
+    $list = [System.Collections.Generic.List[object]]::new()
+    if ($null -ne $Value) {
+        foreach ($entry in @($Value)) {
+            if ($null -ne $entry) { [void]$list.Add($entry) }
+        }
+    }
+    return ,$list.ToArray()
+}
+
+function ConvertTo-SqlBakServerName {
+    param([string]$Server = '', [string]$ConnType = 'local-sql')
+    $s = ([string]$Server).Trim()
+    $t = ([string]$ConnType).Trim().ToLowerInvariant()
+    if ($s -and $t -in @('', 'local-sql', 'remote-sql', 'sql-server', 'sql-server-local', 'mssql')) {
+        $s = $s.Replace('/', '\')
+    }
+    return $s
+}
+
 function ConvertTo-SqlBakOrderedHashtable {
     param($Obj)
     $ht = [ordered]@{}
@@ -3771,8 +3862,14 @@ function ConvertTo-SqlBakImportDocument {
             if ($p.Key -in @('password', 'sshPassword', 'sshPrivateKey', 'passwordSetter')) { continue }
             $connHt[$p.Key] = $p.Value
         }
-        if ((-not $connHt.Contains('name') -or [string]::IsNullOrWhiteSpace([string]$connHt['name'])) -and $connHt.Contains('server')) {
-            $connHt['name'] = [string]$connHt['server']
+        $effConnType = if ($connHt.Contains('$t')) { [string]$connHt['$t'] } else { 'local-sql' }
+        $rawServer = if ($connHt.Contains('server')) { [string]$connHt['server'] } else { '' }
+        $normServer = ConvertTo-SqlBakServerName -Server $rawServer -ConnType $effConnType
+        if ($normServer) {
+            $connHt['server'] = $normServer
+            if (-not $connHt.Contains('name') -or [string]::IsNullOrWhiteSpace([string]$connHt['name']) -or ([string]$connHt['name']).Trim() -ceq $rawServer.Trim()) {
+                $connHt['name'] = $normServer
+            }
         }
         Merge-SqlBakSecretProperties -TargetObj $connHt -ExistingObj $connSecretFallback -IncomingObj $incConn -SecretKeys @('password', 'sshPassword', 'sshPrivateKey', 'passwordSetter')
         $doc['connection'] = [pscustomobject]$connHt
@@ -3826,7 +3923,7 @@ function ConvertTo-SqlBakImportDocument {
             Merge-SqlBakSecretProperties -TargetObj $dHt -ExistingObj $dSecretFallback -IncomingObj $d -SecretKeys @('password', 'accessKey', 'secretKey', 'accountKey', 'applicationKey', 'sshPrivateKey')
             [void]$destList.Add([pscustomobject]$dHt)
         }
-        $doc['destinations'] = @($destList.ToArray())
+        $doc['destinations'] = ConvertTo-SqlBakArrayValue -Value $destList
     }
 
     $rawIncComp = Get-AutoRunnerPropertyValue -InputObject $Config -Name 'compression' -Default $null
@@ -3849,13 +3946,26 @@ function ConvertTo-SqlBakImportDocument {
             if ($p.Key -eq 'archivePassword') { continue }
             $bHt[$p.Key] = $p.Value
         }
-        $bHt['databases'] = @(ConvertTo-SqlBakStringList -Value (Get-AutoRunnerPropertyValue -InputObject $bHt -Name 'databases' -Default @()))
-        $bHt['excludeDatabases'] = @(ConvertTo-SqlBakStringList -Value (Get-AutoRunnerPropertyValue -InputObject $bHt -Name 'excludeDatabases' -Default @()))
+        $dbArr = @(ConvertTo-SqlBakStringList -Value (Get-AutoRunnerPropertyValue -InputObject $bHt -Name 'databases' -Default @()))
+        $exDbArr = @(ConvertTo-SqlBakStringList -Value (Get-AutoRunnerPropertyValue -InputObject $bHt -Name 'excludeDatabases' -Default @()))
+        $bHt['databases'] = ConvertTo-SqlBakArrayValue -Value $dbArr
+        $bHt['excludeDatabases'] = ConvertTo-SqlBakArrayValue -Value $exDbArr
+        $bHt['allNonSystemDatabases'] = if ($bHt.Contains('allNonSystemDatabases')) { [bool]$bHt['allNonSystemDatabases'] } else { $false }
+        if ($dbArr.Count -gt 0 -and -not [bool](Get-AutoRunnerPropertyValue -InputObject $incBackup -Name 'allNonSystemDatabases' -Default $false)) {
+            $bHt['allNonSystemDatabases'] = $false
+        }
         if ($bHt.Contains('dbTimeout')) {
             $bHt['dbTimeout'] = ConvertTo-SqlBakDbTimeoutSeconds -Value $bHt['dbTimeout'] -Default 0
         }
         if ($bHt.Contains('nativeBackupCompression')) {
             $bHt['nativeBackupCompression'] = ConvertTo-SqlBakNativeCompressionEnum -Value $bHt['nativeBackupCompression']
+        }
+        $bType = if ($bHt.Contains('$t')) { [string]$bHt['$t'] } else { 'mssql' }
+        if ([string]::IsNullOrWhiteSpace($bType) -or $bType -ieq 'mssql') {
+            if (-not $bHt.Contains('maxTransferSize') -or [string]::IsNullOrWhiteSpace([string]$bHt['maxTransferSize'])) { $bHt['maxTransferSize'] = 'Default' }
+            if (-not $bHt.Contains('blockSize') -or [string]::IsNullOrWhiteSpace([string]$bHt['blockSize'])) { $bHt['blockSize'] = 'Default' }
+            if (-not $bHt.Contains('enableBufferCount')) { $bHt['enableBufferCount'] = $false }
+            if (-not $bHt.Contains('bufferCount')) { $bHt['bufferCount'] = 50 }
         }
         Merge-SqlBakSecretProperties -TargetObj $bHt -ExistingObj $backupSecretFallback -IncomingObj $incBackup -SecretKeys @('archivePassword')
         $rawEncPwd = [string](Get-AutoRunnerPropertyValue -InputObject $rawIncComp -Name 'encryptionPassword' -Default '')
@@ -3870,7 +3980,7 @@ function ConvertTo-SqlBakImportDocument {
         $exSec = if ($null -ne $Existing) { Get-AutoRunnerPropertyValue -InputObject $Existing -Name $section -Default $null } else { $null }
         if ($null -eq $incSec) { continue }
         if ($section -in @('scripts', 'notifications', 'triggers')) {
-            $doc[$section] = @($incSec)
+            $doc[$section] = ConvertTo-SqlBakArrayValue -Value $incSec
             continue
         }
         $sHt = if ($null -ne $exSec) { ConvertTo-SqlBakOrderedHashtable $exSec } else { [ordered]@{} }
@@ -3883,6 +3993,18 @@ function ConvertTo-SqlBakImportDocument {
                 $sHt[$p.Key] = [pscustomobject]$subHt
             } else {
                 $sHt[$p.Key] = $p.Value
+            }
+        }
+        if ($section -eq 'schedule' -and $sHt.Contains('weekdays')) {
+            $sHt['weekdays'] = ConvertTo-SqlBakArrayValue -Value @(ConvertTo-SqlBakStringList -Value $sHt['weekdays'])
+        }
+        if ($section -eq 'folderBackup') {
+            $sHt['folders'] = ConvertTo-SqlBakArrayValue -Value @(ConvertTo-SqlBakStringList -Value (Get-AutoRunnerPropertyValue -InputObject $sHt -Name 'folders' -Default @()))
+            $sHt['includeMasks'] = ConvertTo-SqlBakArrayValue -Value @(ConvertTo-SqlBakStringList -Value (Get-AutoRunnerPropertyValue -InputObject $sHt -Name 'includeMasks' -Default @()))
+            $sHt['excludeMasks'] = ConvertTo-SqlBakArrayValue -Value @(ConvertTo-SqlBakStringList -Value (Get-AutoRunnerPropertyValue -InputObject $sHt -Name 'excludeMasks' -Default @()))
+            if ($sHt.Contains('backupTypes')) {
+                $bt = @(@($sHt['backupTypes']) | ForEach-Object { [int]$_ })
+                $sHt['backupTypes'] = ConvertTo-SqlBakArrayValue -Value $bt
             }
         }
         if ($section -in @('email', 'systemCredentials')) {
@@ -4074,7 +4196,7 @@ function Test-SqlBakDatabaseConnection {
         }
     }
 
-    $server = ([string](Get-AutoRunnerPropertyValue -InputObject $Connection -Name 'server' -Default '')).Trim()
+    $server = ConvertTo-SqlBakServerName -Server ([string](Get-AutoRunnerPropertyValue -InputObject $Connection -Name 'server' -Default '')) -ConnType $connType
     if ([string]::IsNullOrWhiteSpace($server)) {
         return [pscustomobject][ordered]@{
             ok = $false

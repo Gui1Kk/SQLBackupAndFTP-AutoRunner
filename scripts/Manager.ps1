@@ -1458,10 +1458,10 @@ public static class NativeUi {
         $updater=Get-ChildScriptPath 'Update-AutoRunner.ps1'
         if(-not(Test-Path -LiteralPath $updater -PathType Leaf)){throw 'Updater integrado não encontrado. Use Reparar aplicativo.'}
         $ps=Get-AutoRunnerWindowsPowerShellPath
-        $args=@('-NoProfile','-ExecutionPolicy','Bypass','-File',$updater,'-Tag',$Tag,'-SupportDir',$SupportDir)
+        $args=@('-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',$updater,'-Tag',$Tag,'-SupportDir',$SupportDir)
         $line=Join-AutoRunnerProcessArguments -Arguments $args
         try{
-            $proc=Start-Process -FilePath $ps -ArgumentList $line -Verb RunAs -PassThru
+            $proc=Start-Process -FilePath $ps -ArgumentList $line -Verb RunAs -WindowStyle Hidden -PassThru
             if($proc){try{$proc.Dispose()}catch{}}
             $form.Close()
         }catch [System.ComponentModel.Win32Exception]{
