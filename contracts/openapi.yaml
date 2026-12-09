@@ -36,15 +36,13 @@ paths:
     get:
       security: []
       tags: [System]
-      summary: Redireciona para ou entrega o instalador mais recente do AutoRunner para Windows x64
+      summary: Baixa o instalador da release estável mais recente do AutoRunner para Windows x64
       responses:
-        '302':
-          description: Redirecionamento para o instalador Windows x64 mais recente no GitHub Releases.
-          headers:
-            Location: {schema: {type: string, format: uri}}
-            X-AutoRunner-Release-Version: {schema: {type: string}}
         '200':
-          description: Arquivo executável servido como anexo quando entregue diretamente.
+          description: Arquivo executável servido como anexo pela Central.
+          headers:
+            Content-Disposition: {schema: {type: string}}
+            X-AutoRunner-Release-Version: {schema: {type: string}}
           content: {application/octet-stream: {schema: {type: string, format: binary}}}
         '503': {$ref: '#/components/responses/Problem'}
   /health/live:

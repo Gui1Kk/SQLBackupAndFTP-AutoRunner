@@ -28,7 +28,7 @@
   1. O outbox é materializado em `ar_webhook_deliveries`.
   2. O worker reivindica cada entrega com lease e envia o POST com DNS fixado, timeout total e corpo limitado a 2 KB.
   3. Na Vercel, o drain roda com `waitUntil` (`@vercel/functions`).
-- **Download:** `/download/windows` responde 302 para o asset `Setup-v*.exe` da release `latest` do GitHub, com cache de 5 minutos e ETag.
+- **Download**. `/download/windows` entrega o executável da release estável do GitHub com `Content-Disposition: attachment`. O servidor consulta a API ou a página oficial da última release e guarda o resultado por 30 segundos.
 - **Auto-update:** o agente (e a tarefa `Check-Updates`) consulta a release, valida o SHA-256 e a política de assinatura e roda o `Update-AutoRunner.ps1 -Silent`.
 
 ## Invariantes

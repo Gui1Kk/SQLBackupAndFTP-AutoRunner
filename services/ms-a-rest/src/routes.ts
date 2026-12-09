@@ -19,7 +19,7 @@ import { log } from '../../shared/src/logger.ts';
 import { registerManagementRoutes } from './management.ts';
 import { registerAccountRoutes } from './account-routes.ts';
 import { registerAdminRoutes } from './admin-routes.ts';
-import { resolveLatestWindowsRelease } from './releases.ts';
+import { fetchWindowsInstaller, resolveLatestWindowsRelease } from './releases.ts';
 import {
   organizationById, clientById, machineById, agentById, jobById, requireCapability, validateJobSpec,
   assertJobAvailable, validateTestConnectionPayload, validateAutomationConfigurePayload, validateLocalLogPaths,
@@ -110,7 +110,7 @@ export async function registerRoutes(app) {
       product: 'SQLBackupAndFTP AutoRunner Control Plane',
       version: config.appVersion,
       apiVersion: 'v1',
-      latestInstallerVersion: release.version || null,
+      latestInstallerVersion: release?.version ?? null,
       downloadUrl: '/download/windows',
     };
   });
@@ -118,10 +118,21 @@ export async function registerRoutes(app) {
   app.get('/download/windows', {
     config: { public: true, rateLimit: { max: 30, timeWindow: '1 minute' } },
   }, async (_req, reply) => {
+    reply.header('Cache-Control', 'no-store');
     const release = await resolveLatestWindowsRelease();
-    reply.header('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=3600');
-    reply.header('X-AutoRunner-Release-Version', release.version || 'latest');
-    return reply.redirect(release.downloadUrl, 302);
+    try {
+      const { response, body } = await fetchWindowsInstaller(release);
+      const length = response.headers.get('content-length');
+      if (length && !response.headers.get('content-encoding')) reply.header('Content-Length', length);
+      return reply.type('application/octet-stream')
+        .header('Content-Disposition', `attachment; filename="${release.assetName}"`)
+        .header('X-AutoRunner-Release-Version', release.version)
+        .send(body);
+    } catch (error) {
+      log('warn', 'windows_download_unavailable', { version: release?.version, error: error?.name });
+      reply.header('Retry-After', '30');
+      throw new DomainError('WINDOWS_INSTALLER_UNAVAILABLE', 'O instalador do AutoRunner está temporariamente indisponível. Tente novamente em instantes.', 503);
+    }
   });
 
   app.post('/api/v1/agent/enroll', {

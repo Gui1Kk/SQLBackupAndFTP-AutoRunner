@@ -116,7 +116,7 @@ ws_ui_params={p.get('name') for p in ws_ui.get('parameters',[]) if isinstance(p,
 add('OpenAPI documenta handshakes WS de UI e agente',ws_ui.get('security')==[] and 'Sec-WebSocket-Protocol' in ws_ui_params and paths.get('/ws/agent',{}).get('get',{}).get('security')==[{'agentBearer':[]}],'ws/ui subprotocol + ws/agent bearer')
 dl_responses=paths.get('/download/windows',{}).get('get',{}).get('responses',{})
 ver_props=openapi.get('components',{}).get('schemas',{}).get('Version',{}).get('properties',{})
-add('OpenAPI alinha /download/windows e /api/v1/version',all(k in dl_responses for k in ('302','200','503')) and 'latestInstallerVersion' in ver_props,'redirect 302 + latestInstallerVersion')
+add('OpenAPI alinha /download/windows e /api/v1/version',set(dl_responses)=={'200','503'} and 'Content-Disposition' in dl_responses['200'].get('headers',{}) and 'latestInstallerVersion' in ver_props,'anexo binário 200 + latestInstallerVersion')
 schemas=openapi.get('components',{}).get('schemas',{})
 patch_schemas=[
     paths.get('/api/v1/organizations/{organizationId}',{}).get('patch',{}).get('requestBody',{}).get('content',{}).get('application/json',{}).get('schema',{}),

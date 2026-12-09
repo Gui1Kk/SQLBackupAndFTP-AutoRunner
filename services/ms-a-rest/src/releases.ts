@@ -3,57 +3,64 @@ import { log } from '../../shared/src/logger.ts';
 export const GITHUB_LATEST_RELEASE_API = 'https://api.github.com/repos/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/latest';
 export const GITHUB_LATEST_RELEASE_PAGE = 'https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/latest';
 export const ALLOWED_RELEASE_DOWNLOAD_PREFIX = 'https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/download/';
-export const PREFERRED_INSTALLER_REGEX = /^SQLBackupAndFTP-AutoRunner-Setup-v(\d+\.\d+\.\d+)\.exe$/i;
 
-const DEFAULT_TTL_MS = 5 * 60 * 1000;
+const DEFAULT_TTL_MS = 30 * 1000;
 const DEFAULT_TIMEOUT_MS = 5000;
-const SEMVER_REGEX = /^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/i;
+const RELEASE_TAG_PREFIX = GITHUB_LATEST_RELEASE_PAGE.replace(/latest$/, 'tag/');
+const STABLE_TAG_REGEX = /^v(\d+\.\d+\.\d+)$/;
+const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
+const ASSET_HOSTS = new Set(['release-assets.githubusercontent.com', 'objects.githubusercontent.com', 'github-releases.githubusercontent.com']);
+const INSTALLER_CONTENT_TYPES = new Set(['application/octet-stream', 'binary/octet-stream', 'application/x-msdownload', 'application/vnd.microsoft.portable-executable']);
 
-function validateDownloadUrl(rawUrl) {
-  if (typeof rawUrl !== 'string' || !rawUrl) return null;
-  let parsed;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    return null;
-  }
-  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
-  if (!parsed.href.startsWith(ALLOWED_RELEASE_DOWNLOAD_PREFIX)) return null;
-  return parsed.href;
+function installerForTag(tagName: unknown) {
+  if (typeof tagName !== 'string') return null;
+  const version = STABLE_TAG_REGEX.exec(tagName)?.[1];
+  if (!version) return null;
+  const assetName = `SQLBackupAndFTP-AutoRunner-Setup-v${version}.exe`;
+  return { version, tagName, assetName, downloadUrl: `${ALLOWED_RELEASE_DOWNLOAD_PREFIX}${tagName}/${assetName}` };
 }
 
 function selectReleaseAsset(data) {
-  const assets = Array.isArray(data?.assets) ? data.assets : [];
-  let preferred = null;
-  let exeFallback = null;
+  const release = installerForTag(data?.tag_name);
+  if (!release || data.draft || data.prerelease || !Array.isArray(data.assets)) return null;
+  return data.assets.some((asset) => asset?.name === release.assetName && asset.browser_download_url === release.downloadUrl)
+    ? release
+    : null;
+}
 
-  for (const asset of assets) {
-    const name = typeof asset?.name === 'string' ? asset.name : '';
-    const downloadUrl = validateDownloadUrl(asset?.browser_download_url);
-    if (!name || !downloadUrl) continue;
-    if (PREFERRED_INSTALLER_REGEX.test(name)) {
-      preferred = { name, downloadUrl };
-      break;
+async function resolveFromReleasePage(fetchImpl: typeof fetch, timeoutMs: number) {
+  const response = await fetchImpl(GITHUB_LATEST_RELEASE_PAGE, {
+    redirect: 'manual',
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const location = response.headers.get('location');
+  await response.body?.cancel();
+  if (!REDIRECT_STATUS.has(response.status) || !location) return null;
+  const target = new URL(location, GITHUB_LATEST_RELEASE_PAGE).href;
+  if (!target.startsWith(RELEASE_TAG_PREFIX)) return null;
+  return installerForTag(target.slice(RELEASE_TAG_PREFIX.length));
+}
+
+export async function fetchWindowsInstaller(release: ReturnType<typeof installerForTag>, fetchImpl = globalThis.fetch) {
+  if (!release) throw new Error('Release estável indisponível');
+  let url = release.downloadUrl;
+  const signal = AbortSignal.timeout(30_000);
+  for (let request = 0; request < 4; request++) {
+    const response = await fetchImpl(url, { redirect: 'manual', signal, headers: { 'accept-encoding': 'identity' } });
+    if (response.status === 200 && response.body &&
+        INSTALLER_CONTENT_TYPES.has(response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase())) {
+      return { response, body: response.body };
     }
-    if (!exeFallback && name.toLowerCase().endsWith('.exe')) {
-      exeFallback = { name, downloadUrl };
+    const location = response.headers.get('location');
+    await response.body?.cancel();
+    if (!REDIRECT_STATUS.has(response.status) || !location) throw new Error(`GitHub asset HTTP ${response.status}`);
+    const target = new URL(location, url);
+    if (target.protocol !== 'https:' || target.username || target.password || target.port || !ASSET_HOSTS.has(target.hostname)) {
+      throw new Error('GitHub asset redirect rejected');
     }
+    url = target.href;
   }
-
-  const chosen = preferred || exeFallback;
-  if (!chosen) return null;
-
-  const tagName = typeof data?.tag_name === 'string' ? data.tag_name.trim() : null;
-  const tagMatch = tagName ? SEMVER_REGEX.exec(tagName) : null;
-  const assetMatch = PREFERRED_INSTALLER_REGEX.exec(chosen.name);
-  const version = tagMatch?.[1] || assetMatch?.[1] || null;
-
-  return {
-    version,
-    tagName: tagName || (version ? `v${version}` : null),
-    downloadUrl: chosen.downloadUrl,
-    assetName: chosen.name,
-  };
+  throw new Error('GitHub asset redirect limit exceeded');
 }
 
 type ReleaseResolverOptions = {
@@ -88,6 +95,7 @@ export function createLatestReleaseResolver(options: ReleaseResolverOptions = {}
       const response = await fetchImpl(GITHUB_LATEST_RELEASE_API, {
         method: 'GET',
         headers,
+        redirect: 'error',
         signal: AbortSignal.timeout(timeoutMs),
       });
 
@@ -121,19 +129,19 @@ export function createLatestReleaseResolver(options: ReleaseResolverOptions = {}
     } catch (error) {
       log('warn', 'github_latest_release_failed', {
         error: error?.name === 'TimeoutError' ? 'timeout' : error?.message || String(error),
-        hasStaleCache: Boolean(cached),
       });
-      if (cached) {
-        return { ...cached.value, source: 'stale-cache' };
-      }
-      return {
-        version: null,
-        tagName: null,
-        downloadUrl: GITHUB_LATEST_RELEASE_PAGE,
-        assetName: null,
-        source: 'fallback',
-      };
     }
+
+    try {
+      const selected = await resolveFromReleasePage(fetchImpl, timeoutMs);
+      if (selected) {
+        cached = { etag: null, expiresAt: now() + ttlMs, value: selected };
+        return { ...selected, source: 'github-release-page' };
+      }
+    } catch (error) {
+      log('warn', 'github_release_page_failed', { error: error?.name || 'Error' });
+    }
+    return null;
   }
 
   return async function resolveLatestWindowsRelease() {

@@ -11,7 +11,7 @@
 
 ## Instalar no Windows
 
-Baixe o [instalador 3.6.1 para Windows x64](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/download/v3.6.1/SQLBackupAndFTP-AutoRunner-Setup-v3.6.1.exe), acesse `/download/windows` na Central (que redireciona dinamicamente para o instalador mais recente no GitHub Releases) ou consulte os pacotes e checksums na [relação de releases](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/latest).
+Baixe o [instalador para Windows x64](https://alpha-autorunner.vercel.app/download/windows). A Central entrega diretamente o executável da release estável mais recente. Os demais pacotes e checksums estão na [relação de releases](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/latest).
 
 1. Execute o instalador e abra o AutoRunner.
 2. Use **Instalar automação** para selecionar os jobs existentes do SQLBackupAndFTP que devem rodar na inicialização do Windows.

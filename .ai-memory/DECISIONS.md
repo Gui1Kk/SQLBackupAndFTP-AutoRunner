@@ -1,5 +1,9 @@
 # Decisões
 
+## 2026-12-09 — Download do Windows no domínio da Central
+
+- A Central entrega o instalador Windows como anexo. O servidor consulta a API do GitHub e recorre à tag indicada pela página oficial de releases em caso de falha. A resposta pública usa `no-store` para evitar que o navegador reutilize um download antigo.
+
 ## 2026-11-27 — Empresa (tenant) acima das organizações
 
 - **Modelo:** `ar_tenants` (empresa, com `status` e `access_expires_at`), `ar_organizations.tenant_id` e `ar_tenant_members` (um usuário, uma empresa, um papel). As organizações viram filiais/agrupamentos de clientes dentro da empresa.
