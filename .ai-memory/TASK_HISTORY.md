@@ -1,5 +1,10 @@
 # Histórico de tarefas
 
+## 2026-12-09 — Download direto da última release estável
+
+- A Central entrega o instalador Windows como anexo na rota existente. A resolução da versão usa uma consulta à API do GitHub e, em caso de falha, verifica a tag indicada pela página oficial da última release.
+- Os testes cobrem reconhecimento de uma nova tag, entrega do binário e indisponibilidade do instalador.
+
 ## 2026-11-25/26 — Revisão e merge dos PRs #20 a #29 (issues #5 a #19)
 
 - **Objetivo:** revisar cada PR contra os critérios de aceite da sua issue, corrigir o que fosse comprovado e mergear.

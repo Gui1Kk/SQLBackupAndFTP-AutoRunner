@@ -381,12 +381,12 @@ test('Authz: apiKeyHasPermission requires array actions and never honours wildca
   assert.equal(apiKeyHasPermission(key({ integrations: ['manage'] }), 'integrations:manage'), false);
 });
 
-test('Download: latest Windows release resolver validates assets, caches with ETag and falls back safely', async () => {
+test('Download: latest stable installer revalidates and falls back to the official release tag', async () => {
   const { createLatestReleaseResolver, GITHUB_LATEST_RELEASE_PAGE, ALLOWED_RELEASE_DOWNLOAD_PREFIX } = await import('../services/ms-a-rest/src/releases.ts');
   let clock = 0;
   const calls = [];
   const responses = [];
-  const fetchImpl = async (url, init) => { calls.push(init.headers['if-none-match'] || null); return responses.shift(); };
+  const fetchImpl = async (url, init) => { calls.push({ url, etag: init.headers?.['if-none-match'] }); return responses.shift(); };
   const ok = (body, etag) => ({ ok: true, status: 200, headers: new Headers({ etag }), json: async () => body });
   const asset = `${ALLOWED_RELEASE_DOWNLOAD_PREFIX}v9.9.9/SQLBackupAndFTP-AutoRunner-Setup-v9.9.9.exe`;
   const resolve = createLatestReleaseResolver({ fetchImpl, now: () => clock, ttlMs: 1000, githubToken: null });
@@ -405,17 +405,55 @@ test('Download: latest Windows release resolver validates assets, caches with ET
   clock = 2000;
   responses.push({ ok: false, status: 304, headers: new Headers({ etag: '"e1"' }) });
   const revalidated = await resolve();
-  assert.equal(calls.at(-1), '"e1"');
+  assert.equal(calls.at(-1).etag, '"e1"');
   assert.equal(revalidated.downloadUrl, asset);
 
   clock = 4000;
-  responses.push({ ok: false, status: 503, headers: new Headers() });
-  assert.equal((await resolve()).source, 'stale-cache');
+  responses.push(new Response(null, { status: 403 }), new Response(null, {
+    status: 302,
+    headers: { location: GITHUB_LATEST_RELEASE_PAGE.replace(/latest$/, 'tag/v9.9.10') },
+  }));
+  const updated = await resolve();
+  assert.equal(calls.at(-1).url, GITHUB_LATEST_RELEASE_PAGE);
+  assert.equal(updated.downloadUrl, `${ALLOWED_RELEASE_DOWNLOAD_PREFIX}v9.9.10/SQLBackupAndFTP-AutoRunner-Setup-v9.9.10.exe`);
+  assert.equal(updated.version, '9.9.10');
 
   const cold = createLatestReleaseResolver({ fetchImpl: async () => { throw new Error('offline'); }, now: () => 0, githubToken: null });
-  const fallback = await cold();
-  assert.equal(fallback.source, 'fallback');
-  assert.equal(fallback.downloadUrl, GITHUB_LATEST_RELEASE_PAGE);
+  assert.equal(await cold(), null);
+});
+
+test('Download: Central sends a binary attachment and keeps upstream redirects private', async (t) => {
+  const { buildRestApp } = await import('../services/ms-a-rest/src/app.ts');
+  const { GITHUB_LATEST_RELEASE_API, GITHUB_LATEST_RELEASE_PAGE, ALLOWED_RELEASE_DOWNLOAD_PREFIX } = await import('../services/ms-a-rest/src/releases.ts');
+  const exe = Buffer.from('MZfixture');
+  const asset = `${ALLOWED_RELEASE_DOWNLOAD_PREFIX}v9.9.9/SQLBackupAndFTP-AutoRunner-Setup-v9.9.9.exe`;
+  const cdn = 'https://release-assets.githubusercontent.com/fixtures/installer.exe';
+  let cdnResponse = () => new Response(exe, { headers: { 'content-type': 'application/octet-stream', 'content-length': String(exe.length) } });
+  const sentTo = [];
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    sentTo.push(url);
+    if (url === GITHUB_LATEST_RELEASE_API) return new Response(null, { status: 403 });
+    if (url === GITHUB_LATEST_RELEASE_PAGE) return new Response(null, { status: 302, headers: { location: './tag/v9.9.9' } });
+    if (url === asset) return new Response(null, { status: 302, headers: { location: cdn } });
+    if (url === cdn) return cdnResponse();
+    throw new Error('Unexpected outbound request');
+  });
+
+  const app = await buildRestApp();
+  t.after(() => app.close());
+  const response = await app.inject({ method: 'GET', url: '/download/windows' });
+  assert.deepEqual(sentTo, [GITHUB_LATEST_RELEASE_API, GITHUB_LATEST_RELEASE_PAGE, asset, cdn]);
+  assert.equal(response.statusCode, 200, response.body);
+  assert.equal(response.headers.location, undefined);
+  assert.equal(response.headers['content-disposition'], 'attachment; filename="SQLBackupAndFTP-AutoRunner-Setup-v9.9.9.exe"');
+  assert.equal(response.headers['cache-control'], 'no-store');
+  assert.deepEqual(response.rawPayload, exe);
+
+  cdnResponse = () => new Response('Temporariamente indisponível', { headers: { 'content-type': 'text/html' } });
+  const unavailable = await app.inject({ method: 'GET', url: '/download/windows' });
+  assert.equal(unavailable.statusCode, 503);
+  assert.equal(unavailable.json().code, 'WINDOWS_INSTALLER_UNAVAILABLE');
+  assert.equal(unavailable.headers.location, undefined);
 });
 
 test('Jobs: validateJobSpec enforces name, object sections and list limits', async () => {

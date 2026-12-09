@@ -1,8 +1,10 @@
 # Estado atual
 
-Atualizado em 2026-11-27.
+Atualizado em 2026-12-09.
 
 ## Marco
+
+- `/download/windows` entrega diretamente o instalador estável mais recente. Se a API do GitHub estiver indisponível, a Central consulta a página oficial da última release no servidor.
 
 - Versão atual: **3.6.1** Stable (`tag v3.6.1`), hotfix sobre a `3.6.0` (`PR #65` / `PR #66`) corrigindo `Test-AutoRunnerExecutionPathSecurity` com `-AllowProductFullControlPolicy -ProductRootPath` para scripts internos do AutoRunner em subpastas (`scripts\Install-SQLBackupAndFTP-Auto.ps1`, `scripts\Uninstall-SQLBackupAndFTP-Auto.ps1`, `scripts\Update-AutoRunner.ps1`), validando ADR-003 a partir da raiz instalada e iniciando a checagem estrita de ancestrais acima dela.
 - Releases publicadas anteriormente: **3.6.0** Stable (`tag v3.6.0`), **3.5.4** Stable (`tag v3.5.4`).
