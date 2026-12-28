@@ -11,11 +11,11 @@
 
 ## Instalar no Windows
 
-Baixe o [instalador para Windows x64](https://alpha-autorunner.vercel.app/download/windows). A Central entrega diretamente o executável da release estável mais recente. Os demais pacotes e checksums estão na [relação de releases](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/latest).
+Baixe o [instalador para Windows x64](https://autorunner-sql.vercel.app/download/windows). A Central entrega diretamente o executável da release estável mais recente. Os demais pacotes e checksums estão na [relação de releases](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/latest).
 
 1. Execute o instalador e abra o AutoRunner.
 2. Use **Instalar automação** para selecionar os jobs existentes do SQLBackupAndFTP que devem rodar na inicialização do Windows.
-3. Para monitorar uma máquina na [Central AutoRunner](https://alpha-autorunner.vercel.app), gere um token em **Matrículas** e use **Conectar à Central** no aplicativo Windows.
+3. Para monitorar uma máquina na [Central AutoRunner](https://autorunner-sql.vercel.app), gere um token em **Matrículas** e use **Conectar à Central** no aplicativo Windows.
 
 > [!IMPORTANT]
 > O instalador distribuído nesta release não tem assinatura Authenticode. Em cada ambiente, valide instalação, reinicialização, backup no destino e restauração antes de uso crítico.
@@ -38,7 +38,7 @@ Baixe o [instalador para Windows x64](https://alpha-autorunner.vercel.app/downlo
 
 ## O que é a 3.0
 
-A versão Windows usa o endereço fixo [Central AutoRunner](https://alpha-autorunner.vercel.app). Gere o token em **Matrículas** e cole-o em **Conectar à Central** no cliente.
+A versão Windows usa o endereço fixo [Central AutoRunner](https://autorunner-sql.vercel.app). Gere o token em **Matrículas** e cole-o em **Conectar à Central** no cliente.
 
 Depois da matrícula, **Detalhes de ambiente** mostra a organização e o cliente vinculados. Em **Máquinas**, acompanhe se o agente está online, quando fez o último contato e quais jobs o SQLBackupAndFTP publicou no inventário. O painel permite atualizar o inventário, disparar um job existente quando o agente está online e editar o nome ou o host cadastrado.
 
@@ -96,7 +96,7 @@ O painel web está em `apps/central-web`. É servido pela Vercel em produção e
 - **Organizações, Clientes e Máquinas** podem ser editados ou excluídos conforme as permissões da conta. A Central bloqueia a exclusão de organizações com clientes e de clientes com máquinas. A exclusão de uma máquina revoga seu agente e remove o inventário e o histórico associados.
 - **Integrações** permite renomear, renovar e remover webhooks e chaves de API, além de revogar chaves. A renovação troca o segredo. O painel exibe o novo valor uma vez.
 
-Consulte a [documentação da API em Scalar](https://alpha-autorunner.vercel.app/documentacaoapi) e o [guia de integrações e webhooks](https://alpha-autorunner.vercel.app/documentacaowebhooks) para exemplos de autenticação, verificação de assinatura HMAC e tratamento de entregas repetidas.
+Consulte a [documentação da API em Scalar](https://autorunner-sql.vercel.app/documentacaoapi) e o [guia de integrações e webhooks](https://autorunner-sql.vercel.app/documentacaowebhooks) para exemplos de autenticação, verificação de assinatura HMAC e tratamento de entregas repetidas.
 
 ## SQLBackupAndFTP
 
@@ -117,7 +117,7 @@ Diretórios **transitórios de bootstrap/manutenção elevada** continuam restri
 
 ## Central de produção na Vercel
 
-O mesmo projeto serve painel, API REST, GraphQL e WebSocket em `alpha-autorunner.vercel.app` (Node.js 24 LTS).
+O mesmo projeto serve painel, API REST, GraphQL e WebSocket em `autorunner-sql.vercel.app` (Node.js 24 LTS).
 As funções usam o PostgreSQL gerenciado pela Neon. Vincule o banco a Production para
 fornecer `DATABASE_URL` e `DATABASE_URL_UNPOOLED`.
 O build de produção aplica as migrações. Na configuração inicial, o build cria o primeiro

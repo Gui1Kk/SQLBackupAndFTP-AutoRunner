@@ -7,7 +7,7 @@ info:
     Operações remotas são assíncronas e retornam comandos duráveis.
     O agente Windows inicia a conexão outbound e nenhuma porta precisa ser aberta no cliente.
 servers:
-  - url: https://alpha-autorunner.vercel.app
+  - url: https://autorunner-sql.vercel.app
     description: Central AutoRunner em produção
   - url: http://localhost:8080
     description: Desenvolvimento local

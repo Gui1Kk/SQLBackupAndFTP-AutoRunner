@@ -58,13 +58,18 @@ function isLocalUrl(value) {
 const vercelProductionHost = env('VERCEL_ENV') === 'production' ? env('VERCEL_PROJECT_PRODUCTION_URL') : null;
 const vercelHost = vercelProductionHost || env('VERCEL_URL');
 const vercelBaseUrl = vercelHost ? `https://${vercelHost}` : null;
+// The Central moved to autorunner-sql.vercel.app. The old host has no deployment and anyone can claim it,
+// so production variables that still name it must never be trusted or handed to agents.
+function currentHost(value) {
+  return value?.replaceAll('alpha-autorunner.vercel.app', 'autorunner-sql.vercel.app');
+}
 function publicHttpEnv(name, fallback) {
-  const configured = env(name);
+  const configured = currentHost(env(name));
   if (vercelBaseUrl && (!configured || isLocalUrl(configured))) return vercelBaseUrl;
   return configured || fallback;
 }
 function publicWsEnv() {
-  const configured = env('PUBLIC_WS_URL');
+  const configured = currentHost(env('PUBLIC_WS_URL'));
   if (vercelBaseUrl && (!configured || /^wss?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(?:\/|$)/i.test(configured))) {
     return vercelBaseUrl.replace(/^https:/,'wss:') + '/ws/agent';
   }
@@ -77,7 +82,7 @@ export const config = Object.freeze({
   databaseListenUrl: env('DATABASE_URL_UNPOOLED') || requiredEnv('DATABASE_URL'),
   betterAuthUrl: publicHttpEnv('BETTER_AUTH_URL', 'http://localhost:8080'),
   betterAuthSecret: requiredSecret('BETTER_AUTH_SECRET'),
-  trustedOrigins: csvEnv('TRUSTED_ORIGINS', vercelBaseUrl ? [vercelBaseUrl] : ['http://localhost:8080']),
+  trustedOrigins: csvEnv('TRUSTED_ORIGINS', vercelBaseUrl ? [vercelBaseUrl] : ['http://localhost:8080']).map(currentHost),
   trustProxy: parseTrustProxy(),
   allowPublicSignup: envBool('ALLOW_PUBLIC_SIGNUP', false),
   agentSecretPepper: requiredSecret('AGENT_SECRET_PEPPER'),

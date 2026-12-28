@@ -9,7 +9,7 @@
     {
       "source": "/:path*",
       "has": [{"type": "host", "value": "autorunner-control-plane.vercel.app"}],
-      "destination": "https://alpha-autorunner.vercel.app/:path*",
+      "destination": "https://autorunner-sql.vercel.app/:path*",
       "permanent": true
     }
   ],
@@ -131,7 +131,7 @@
         },
         {
           "key": "Content-Security-Policy",
-          "value": "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self' wss://alpha-autorunner.vercel.app"
+          "value": "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self' wss://autorunner-sql.vercel.app"
         }
       ]
     },
