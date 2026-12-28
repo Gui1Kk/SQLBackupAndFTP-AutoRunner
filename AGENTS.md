@@ -37,7 +37,7 @@ Lista completa e ordem das suítes: `BUILDING.md` e `.github/workflows/qa.yml`. 
 - **REST**: em toda rota, autentique e resolva o escopo da organização (`requirePrincipal` + `resolveOrganizationScope`) **antes** de qualquer consulta ao banco (API-05). Use schemas Fastify estritos (`UUID` nos params, `additionalProperties: false`).
 - **Segredos de comandos**: o payload é gravado cifrado (`sealCommandPayload`/`encryptSecret`), decifrado só no envio ao agente e apagado ao concluir, expirar ou falhar. O hash de idempotência usa o payload redigido. Nunca grave senha em claro em `ar_commands` ou `ar_audit_events`.
 - **Webhooks**: segredos `v2.` usam AES-256-GCM com HKDF e AAD; segredos `v1.` antigos continuam legíveis. O lookup DNS fixado deve aceitar `{ all: true }` (Node 24).
-- **Central Web**: `app.js` e `app.css` são servidos com cache `immutable` por 1 ano. **Toda** mudança nesses arquivos exige subir o `?v=central-web-N` em `index.html`, `scalar.html` e `webhook-guide.html`.
+- **Central Web**: `app.js` e `app.css` são servidos com cache `immutable` por 1 ano. **Toda** mudança nesses arquivos exige subir o `?v=central-web-N` em `index.html`, `scalar.html` e `webhook-guide.html`, além da `VERSION` em `apps/central-web/sw.js` e do número fixado em `tests/control-plane.unit.test.mjs` e `tests/V301-Regression-QA.py`.
 - **PowerShell**: arquivos `.ps1`/`.psm1` em UTF-8 **com BOM** (exigido por `Static-QA`), compatíveis com Windows PowerShell 5.1 e `Set-StrictMode -Version 2.0`.
 - **Migrations SQL**: novas migrations em `deploy/postgres/init/NNN_*.sql`, idempotentes e registradas em `ar_schema_migrations` (veja `003_scalability_and_integrity.sql`).
 

@@ -1,9 +1,27 @@
 # Histórico de tarefas
 
+## 2026-12-27 — Memória do projeto atualizada (PRs #58 a #75)
+
+- `CURRENT_STATE.md` passou a registrar contas, empresas, titularidade, service worker, pendências e issues abertas.
+- `AGENTS.md`: a regra de cache da Central Web agora inclui a `VERSION` do `sw.js` e os testes que fixam o número.
+
 ## 2026-12-09 — Download direto da última release estável
 
 - A Central entrega o instalador Windows como anexo na rota existente. A resolução da versão usa uma consulta à API do GitHub e, em caso de falha, verifica a tag indicada pela página oficial da última release.
 - Os testes cobrem reconhecimento de uma nova tag, entrega do binário e indisponibilidade do instalador.
+
+## 2026-11-27 — Senha mínima, abertura instantânea e documentação da API
+
+- **`PR #69`:** senha mínima de 12 para 6 caracteres no Better Auth, nas rotas, na Central Web e no OpenAPI, a pedido do mantenedor.
+- **`PR #71`:** service worker com precache e stale-while-revalidate, snapshot da última tela, tema claro por padrão e ícones de tema e de atualizar. Verificado no Chromium via Playwright contra o backend local.
+- **`PR #72`:** a página da documentação da API não carregava porque `docs-theme.js` e `scalar-init.js` declaravam `let theme` no mesmo escopo global. Cada script roda agora em bloco próprio, com teste unitário de regressão. Botões de guia movidos para dentro dos painéis de Integrações.
+- **Verificação:** `npm test` 22/22 no `PR #72`; `tsc` 0 erros nos PRs `#69` e `#71`.
+
+## 2026-11-26 — Titularidade e card de contato
+
+- **`PR #59`:** `LICENSE`, README, metadados de build e `Publisher` em nome de Guilherme Gonçalves Dalanhol; identificadores legados `Alpha Software` mantidos.
+- **`PR #60`:** `.pyc` commitado por engano removido e `__pycache__` ignorado.
+- **`PRs #61` a `#64`:** rótulos acima dos títulos removidos no login; QR Code e link fixo do WhatsApp no card de contato.
 
 ## 2026-11-25/26 — Revisão e merge dos PRs #20 a #29 (issues #5 a #19)
 
