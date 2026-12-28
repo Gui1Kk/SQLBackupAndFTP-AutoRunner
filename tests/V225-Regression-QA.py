@@ -41,8 +41,8 @@ norm_native=native_builder.replace("'",'"')
 setup_c=read('native/setup.c');setup_ps=read('scripts/Setup-Wizard.ps1');manager=read('scripts/Manager.ps1')
 add(f'Versão única {version}', f"$script:AutoRunnerVersion = '{version}'" in module and ('read_version(root)' in builder or f'VERSION = "{version}"' in builder), 'módulo e build alinhados')
 add('Linker não mescla UAC automaticamente', '"/manifestuac:no"' in norm_native and norm_native.count('"/manifestuac:no"')==1, 'flag aplicada à lista comum dos executáveis')
-add('Build nativo reprodutível', '"/timestamp:0"' in norm_native and '"/Brepro"' in norm_native, 'timestamp PE fixo e conteúdo reprodutível')
-add('Clone limpo recompila todas as import libs', 'for library in' in native_builder and all(lib in native_builder for lib in ('kernel32', 'user32', 'advapi32')) and '.def' in native_builder, 'nenhum .lib gerado precisa ser versionado')
+add('Build nativo reprodutível', '"/timestamp' not in norm_native and '"/Brepro"' in norm_native, 'timestamp PE derivado do conteúdo')
+add('Binários nativos usam o CRT padrão', all(t in norm_native for t in ('"/MT"','"/GS"','"/guard:cf"')) and '/nodefaultlib' not in norm_native and not list((ROOT/'native').glob('*.def')), 'sem PE mínimo que dispare heurística de antivírus')
 for rel,level in [('SQLBackupAndFTP-AutoRunner.exe','asInvoker'),('native/setup-base.exe','requireAdministrator')]:
     try:
         text=manifest_from_pe(ROOT/rel);ET.fromstring(text)

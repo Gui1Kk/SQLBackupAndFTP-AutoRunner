@@ -1,5 +1,12 @@
 # Histórico de tarefas
 
+## 2026-12-28 — 3.7.0: falsos positivos de antivírus e Aplicativos instalados (issue #73)
+
+- Binários nativos com CRT estático, `/GS`, CFG e *load config*; sem `-WindowStyle Hidden`; pasta temporária sem prefixo de ponto. Diagnóstico em `docs/DIAGNOSTICO_ANTIVIRUS.md`. O build nativo passou a exigir Visual C++ e Windows SDK (só Windows).
+- `Remove-AutoRunnerLegacyUninstallEntry` elimina a chave `SQLBackupAndFTPAuto` quando o aplicativo está instalado.
+- `Sign-Release.ps1` ignora `setup-base.exe`, o que permite assinar os arquivos internos antes de montar o pacote. Assinatura não testada: não há certificado.
+- Validação: suítes portáteis e de pacotes; Defender sem detecção em todos os artefatos; no Windows Sandbox, instalação limpa, desinstalação com `/purgedata`, atualização da 3.6.2 com identidade preservada, reparo, `Agent-Enrollment-QA` e `Invoke-QA -Integration`. `GuiSmoke` passa na sessão interativa e falha na sessão 0. Não testado: Windows Server, clique manual no Painel de Controle e nuvem do Defender.
+
 ## 2026-12-28 — Domínio da Central e hotfix 3.6.2
 
 - O domínio de produção passou a ser `autorunner-sql.vercel.app`; o antigo responde `DEPLOYMENT_NOT_FOUND`.

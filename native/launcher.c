@@ -35,8 +35,6 @@ typedef struct _SECURITY_ATTRIBUTES SECURITY_ATTRIBUTES;
 #define STD_ERROR_HANDLE ((DWORD)-12)
 #define LOAD_LIBRARY_SEARCH_SYSTEM32 0x00000800
 
-__attribute__((used)) void* memset(void* p,int v,unsigned long long n){volatile unsigned char* b=(volatile unsigned char*)p;while(n--)*b++=(unsigned char)v;return p;}
-__attribute__((used)) void* memcpy(void* d,const void* s,unsigned long long n){volatile unsigned char* out=(volatile unsigned char*)d;const volatile unsigned char* in=(const volatile unsigned char*)s;while(n--)*out++=*in++;return d;}
 typedef struct _STARTUPINFOW{DWORD cb;LPWSTR lpReserved;LPWSTR lpDesktop;LPWSTR lpTitle;DWORD dwX,dwY,dwXSize,dwYSize,dwXCountChars,dwYCountChars,dwFillAttribute,dwFlags;WORD wShowWindow,cbReserved2;BYTE* lpReserved2;HANDLE hStdInput,hStdOutput,hStdError;}STARTUPINFOW;
 typedef struct _PROCESS_INFORMATION{HANDLE hProcess,hThread;DWORD dwProcessId,dwThreadId;}PROCESS_INFORMATION;
 __declspec(dllimport) BOOL WINAPI SetDefaultDllDirectories(DWORD);
@@ -190,7 +188,8 @@ static void fail(DWORD code,LPCWSTR message){
     ExitProcess(code);
 }
 
-void mainCRTStartup(void){
+int WINAPI wWinMain(HINSTANCE instance,HINSTANCE previous,LPWSTR commandLine,int show){
+    (void)instance;(void)previous;(void)commandLine;(void)show;
     if(!SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32))ExitProcess(16);
     LPWSTR cmdLine=GetCommandLineW();
     g_silent=has_exact_arg(cmdLine,L"/silent");
@@ -212,7 +211,7 @@ void mainCRTStartup(void){
     if(dirLen==0||(g_script[dirLen-1]!=L'\\'&&!wappend_s(g_script,32768,L"\\")))fail(13,L"O caminho da aplicação é longo demais para iniciar com segurança.");
     if(!wappend_s(g_script,32768,L"scripts\\Manager.ps1"))fail(13,L"O caminho da aplicação é longo demais para iniciar com segurança.");
     if(!exists_file(g_ps)||!exists_file(g_script))fail(13,L"Arquivos da aplicação não foram encontrados. Use Reparar no instalador.");
-    if(!wappend_s(g_cmd,32768,L"\"")||!wappend_s(g_cmd,32768,g_ps)||!wappend_s(g_cmd,32768,L"\" -NoLogo -NoProfile -STA -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \"")||!wappend_s(g_cmd,32768,g_script)||!wappend_s(g_cmd,32768,L"\""))fail(15,L"O caminho da aplicação é longo demais para iniciar com segurança.");
+    if(!wappend_s(g_cmd,32768,L"\"")||!wappend_s(g_cmd,32768,g_ps)||!wappend_s(g_cmd,32768,L"\" -NoLogo -NoProfile -STA -NonInteractive -ExecutionPolicy Bypass -File \"")||!wappend_s(g_cmd,32768,g_script)||!wappend_s(g_cmd,32768,L"\""))fail(15,L"O caminho da aplicação é longo demais para iniciar com segurança.");
 
     STARTUPINFOW si={0};PROCESS_INFORMATION pi={0};si.cb=sizeof(si);si.dwFlags=STARTF_USESHOWWINDOW;si.wShowWindow=SW_HIDE;
     if(!CreateProcessW(g_ps,g_cmd,0,0,0,CREATE_NO_WINDOW,0,g_dir,&si,&pi))fail(14,L"Não foi possível iniciar o Windows PowerShell 5.1. Consulte %TEMP%\\SQLBackupAndFTPAuto.");

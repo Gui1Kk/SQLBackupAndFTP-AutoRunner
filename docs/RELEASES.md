@@ -1,5 +1,9 @@
 # Histórico de versões
 
+## 3.7.0 — Stable
+
+Reduz características que geram falso positivo de antivírus e garante uma única entrada em Aplicativos instalados.
+
 ## 3.6.2 — Stable
 
 Hotfix de conectividade: o cliente Windows passa a usar o domínio atual da Central (`autorunner-sql.vercel.app`) e reaproveita as matrículas existentes, sem novo token.

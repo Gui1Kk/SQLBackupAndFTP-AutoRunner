@@ -58,8 +58,6 @@ typedef struct _SECURITY_ATTRIBUTES {
     BOOL bInheritHandle;
 } SECURITY_ATTRIBUTES;
 
-__attribute__((used)) void* memset(void* p,int v,unsigned long long n){volatile unsigned char* b=(volatile unsigned char*)p;while(n--)*b++=(unsigned char)v;return p;}
-__attribute__((used)) void* memcpy(void* d,const void* s,unsigned long long n){volatile unsigned char* out=(volatile unsigned char*)d;const volatile unsigned char* in=(const volatile unsigned char*)s;while(n--)*out++=*in++;return d;}
 
 typedef struct _LARGE_INTEGER{LONGLONG QuadPart;}LARGE_INTEGER;
 typedef struct _FILETIME{DWORD dwLowDateTime,dwHighDateTime;}FILETIME;
@@ -306,7 +304,8 @@ static int read_exact_at(HANDLE h,LONGLONG offset,void*dst,DWORD len){
     return 1;
 }
 
-void mainCRTStartup(void){
+int WINAPI wWinMain(HINSTANCE instance,HINSTANCE previous,LPWSTR commandLine,int show){
+    (void)instance;(void)previous;(void)commandLine;(void)show;
     if(!SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32))ExitProcess(28);
     WCHAR* self=g_self;WCHAR* temp=g_temp;WCHAR* dir=g_dir;WCHAR* zip=g_zip;WCHAR* sys=g_sys;WCHAR* ps=g_ps;WCHAR* psmod=g_psmod;WCHAR* cmd=g_cmd;
     LPWSTR original=GetCommandLineW();
@@ -364,7 +363,7 @@ void mainCRTStartup(void){
            ACL is not writable by the filtered interactive token. A private DACL on
            the random child then closes the replace/rename window that exists when
            an elevated payload is staged below the user's TEMP directory. */
-        if(!wcopy_s(dir,32768,temp)||!wappend_s(dir,32768,L"\\.AlphaAutoRunnerSetup-")||!append_hex_s(dir,32768,randomBytes,sizeof(randomBytes))){
+        if(!wcopy_s(dir,32768,temp)||!wappend_s(dir,32768,L"\\AutoRunnerSetup-")||!append_hex_s(dir,32768,randomBytes,sizeof(randomBytes))){
             FreeLibrary(hBcrypt);LocalFree(securityDescriptor);
             fail(28,L"O caminho temporário é longo demais para uso seguro.");
         }
@@ -486,7 +485,7 @@ void mainCRTStartup(void){
     set_env_or_fail(L"ALPHA_SETUP_RELAUNCH_IF_RUNNING",relaunchIfRunning?L"1":L"0");
 
     append_cmd(L"\"");append_cmd(ps);
-    append_cmd(L"\" -NoProfile -STA -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -Command \"");
+    append_cmd(L"\" -NoProfile -STA -NonInteractive -ExecutionPolicy Bypass -Command \"");
     append_cmd(L"$ErrorActionPreference='Stop';$code=1;try{Import-Module (Join-Path $PSHOME 'Modules\\Microsoft.PowerShell.Utility\\Microsoft.PowerShell.Utility.psd1');");
     append_cmd(L"$root=[IO.Path]::GetFullPath($env:ALPHA_PAYLOAD_DIR).TrimEnd('\\');$prefix=$root+'\\';Add-Type -AssemblyName System.IO.Compression;Add-Type -AssemblyName System.IO.Compression.FileSystem;");
     append_cmd(L"$stream=[IO.File]::Open($env:ALPHA_PAYLOAD_ZIP,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read);try{$archive=[IO.Compression.ZipArchive]::new($stream,[IO.Compression.ZipArchiveMode]::Read,$false);try{$zipSeen=@{};$extract=New-Object System.Collections.Generic.List[object];foreach($entry in @($archive.Entries)){$name=([string]$entry.FullName).Replace('/','\\');if([string]::IsNullOrWhiteSpace($name)-or[string]::IsNullOrWhiteSpace([string]$entry.Name)-or$name.EndsWith('\\')){throw ('Entrada ZIP de diretório ou vazia recusada: '+$name)};if($name -match '^[\\/]' -or $name -match '^[A-Za-z]:' ){throw ('Caminho absoluto recusado no ZIP: '+$name)};$parts=$name.Split('\\');if($parts -contains '' -or $parts -contains '.' -or $parts -contains '..'){throw ('Componente inseguro no ZIP: '+$name)};foreach($part in $parts){if($part.EndsWith('.')-or$part.EndsWith(' ')-or$part.IndexOfAny([char[]]('<','>',':',[char]34,'|','?','*'))-ge 0){throw ('Nome Windows inválido no ZIP: '+$name)};$base=$part.Split('.')[0];if($base -match '^(?i:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$'){throw ('Nome de dispositivo recusado no ZIP: '+$name)}};$key=$name.ToLowerInvariant();if($zipSeen.ContainsKey($key)){throw ('Entrada ZIP duplicada por caixa: '+$name)};$dest=[IO.Path]::GetFullPath((Join-Path $root $name));if(-not $dest.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)){throw ('Entrada ZIP escaparia da pasta privada: '+$name)};if(Test-Path -LiteralPath $dest){throw ('Destino ZIP já existe: '+$name)};$zipSeen[$key]=$true;$extract.Add([pscustomobject]@{Entry=$entry;Destination=$dest})};foreach($item in $extract){[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($item.Destination))|Out-Null;[IO.Compression.ZipFileExtensions]::ExtractToFile($item.Entry,$item.Destination,$false)}}finally{if($archive){$archive.Dispose()}}}finally{$stream.Dispose()};");

@@ -56,7 +56,8 @@ foreach($extension in @($certificate.Extensions)){
 }
 if(-not $hasCodeSigningEku){throw 'O certificado selecionado não possui EKU de Code Signing (1.3.6.1.5.5.7.3.3).'}
 
-$files=@(Get-ChildItem -LiteralPath $targetPath -Recurse -File -Force|Where-Object{$_.Extension -in @('.ps1','.psm1','.psd1','.exe','.msi')}|Sort-Object FullName)
+# setup-base.exe recebe o pacote no fim do arquivo e só pode ser assinado depois de montado.
+$files=@(Get-ChildItem -LiteralPath $targetPath -Recurse -File -Force|Where-Object{$_.Extension -in @('.ps1','.psm1','.psd1','.exe','.msi') -and $_.Name -ine 'setup-base.exe'}|Sort-Object FullName)
 if($files.Count -eq 0){throw "Nenhum arquivo assinável (.ps1, .psm1, .psd1, .exe, .msi) encontrado em $targetPath."}
 
 $signtool=Get-Command signtool.exe -ErrorAction SilentlyContinue

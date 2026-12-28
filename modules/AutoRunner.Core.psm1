@@ -1,6 +1,6 @@
 ﻿Set-StrictMode -Version 2.0
 
-$script:AutoRunnerVersion = '3.6.2'
+$script:AutoRunnerVersion = '3.7.0'
 $script:AutoRunnerReleaseChannel = 'Stable'
 $script:ConfigSchemaVersion = 6
 $script:DefaultSupportDir = Join-Path $env:ProgramData 'SQLBackupAndFTPAuto'
@@ -2920,23 +2920,33 @@ function Register-AutoRunnerScheduledTask {
     return Get-ScheduledTask -TaskName $TaskName -TaskPath $TaskPath
 }
 
+# Uma instalação tem uma única entrada em Aplicativos instalados. SQLBackupAndFTPAuto só vale para a
+# automação sem o aplicativo (pacote portátil); com o aplicativo instalado ela seria uma duplicata.
+function Remove-AutoRunnerLegacyUninstallEntry {
+    foreach ($root in @('HKLM:\Software', 'HKLM:\Software\WOW6432Node')) {
+        $legacy = "$root\Microsoft\Windows\CurrentVersion\Uninstall\SQLBackupAndFTPAuto"
+        if (Test-Path -LiteralPath $legacy) { Remove-Item -LiteralPath $legacy -Recurse -Force -ErrorAction Stop }
+    }
+}
+
 function Register-AutoRunnerUninstallEntry {
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)][string]$SupportDir)
     $applicationDir=Get-AutoRunnerApplicationInstallDir
-    if($applicationDir){ return }
+    if($applicationDir){ Remove-AutoRunnerLegacyUninstallEntry; return }
     $key = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SQLBackupAndFTPAuto'
     if (-not (Test-Path -LiteralPath $key)) { New-Item -Path $key -Force | Out-Null }
     $ps = Get-AutoRunnerWindowsPowerShellPath
     $manager = Join-Path $SupportDir 'scripts\Manager.ps1'
     $uninstall = (ConvertTo-AutoRunnerProcessArgument -Value $ps) + ' ' + (Join-AutoRunnerProcessArguments -Arguments @('-NoProfile','-ExecutionPolicy','Bypass','-File',$manager,'-Action','Uninstall','-SupportDir',$SupportDir))
+    $quietUninstall = (ConvertTo-AutoRunnerProcessArgument -Value $ps) + ' ' + (Join-AutoRunnerProcessArguments -Arguments @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',(Join-Path $SupportDir 'scripts\Uninstall-SQLBackupAndFTP-Auto.ps1'),'-SupportDir',$SupportDir,'-KeepDiagnostics','-Quiet'))
     $repair = (ConvertTo-AutoRunnerProcessArgument -Value $ps) + ' ' + (Join-AutoRunnerProcessArguments -Arguments @('-NoProfile','-ExecutionPolicy','Bypass','-File',$manager,'-Action','Repair','-SupportDir',$SupportDir))
     New-ItemProperty -Path $key -Name DisplayName -Value 'SQLBackupAndFTP AutoRunner' -PropertyType String -Force | Out-Null
     New-ItemProperty -Path $key -Name DisplayVersion -Value $script:AutoRunnerVersion -PropertyType String -Force | Out-Null
     New-ItemProperty -Path $key -Name Publisher -Value 'Guilherme Gonçalves Dalanhol' -PropertyType String -Force | Out-Null
     New-ItemProperty -Path $key -Name InstallLocation -Value $SupportDir -PropertyType String -Force | Out-Null
     New-ItemProperty -Path $key -Name UninstallString -Value $uninstall -PropertyType String -Force | Out-Null
-    New-ItemProperty -Path $key -Name QuietUninstallString -Value $uninstall -PropertyType String -Force | Out-Null
+    New-ItemProperty -Path $key -Name QuietUninstallString -Value $quietUninstall -PropertyType String -Force | Out-Null
     New-ItemProperty -Path $key -Name ModifyPath -Value $repair -PropertyType String -Force | Out-Null
     New-ItemProperty -Path $key -Name InstallDate -Value (Get-Date -Format 'yyyyMMdd') -PropertyType String -Force | Out-Null
     $icon = Join-Path $SupportDir 'assets\AutoRunner.ico'
