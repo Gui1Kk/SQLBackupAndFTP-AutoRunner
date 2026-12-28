@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -45,6 +46,23 @@ const {
 } = await import('../services/shared/src/agent-protocol.ts');
 const { DomainError, problem } = await import('../services/shared/src/problem.ts');
 const { config } = await import('../services/shared/src/config.ts');
+
+test('Production variables naming the retired Central host resolve to the current one', () => {
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e',
+    "const {config:c}=await import('./services/shared/src/config.ts');console.log(JSON.stringify([c.betterAuthUrl,c.publicBaseUrl,c.publicWsUrl,c.trustedOrigins]))"], {
+    cwd: ROOT,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      BETTER_AUTH_URL: 'https://alpha-autorunner.vercel.app',
+      PUBLIC_BASE_URL: 'https://alpha-autorunner.vercel.app',
+      PUBLIC_WS_URL: 'wss://alpha-autorunner.vercel.app/ws/agent',
+      TRUSTED_ORIGINS: 'https://alpha-autorunner.vercel.app,https://example.com',
+    },
+  });
+  const current = 'https://autorunner-sql.vercel.app';
+  assert.deepEqual(JSON.parse(run.stdout), [current, current, 'wss://autorunner-sql.vercel.app/ws/agent', [current, 'https://example.com']]);
+});
 
 test('SSRF: isBlockedIp blocks private, loopback, link-local, CGNAT, reserved IPv4 and IPv6 ranges', () => {
   const blocked = [
