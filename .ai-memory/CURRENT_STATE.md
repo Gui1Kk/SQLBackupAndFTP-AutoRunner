@@ -1,6 +1,6 @@
 # Estado atual
 
-Atualizado em 2026-12-27.
+Atualizado em 2026-12-28.
 
 ## Marco
 
@@ -45,7 +45,7 @@ Atualizado em 2026-12-27.
 ## Pendências e riscos
 
 - **CI:** os jobs do `qa.yml` continuam falhando em segundos (conta GitHub bloqueada por cobrança). Rode o QA local e registre no PR. `V22`, `V230` e `V235` falham sem os `.exe` compilados.
-- **Dependências:** `PR #76` (Dependabot, 2026-12-22) aberto com `ws` 8.23.4, `cross-spawn` e `minimatch`. Corrige alertas abertos, entre eles DoS remoto no `ws`, usado pelo gateway de tempo real.
+- **Dependências:** `PR #76` mergeado (`ws` 8.23.4, `cross-spawn` 7.1.2, `minimatch` 11.0.21). Resta o alerta moderado do `semver` (ReDoS), transitivo via `auth`, `@babel/*` e `fastify`; o `npm audit fix` indica correção disponível.
 - **Migrations 005 a 007:** testadas só em PostgreSQL local descartável, não com dados reais de produção.
 - **Usuários da Alpha sem empresa:** precisam ser vinculados no menu **Usuários**.
 - **Vercel:** o conector MCP responde 403 no escopo do time; variáveis de ambiente são alteradas pelo mantenedor no painel.
