@@ -1,6 +1,6 @@
 # Estado atual
 
-Atualizado em 2026-12-09.
+Atualizado em 2026-12-27.
 
 ## Marco
 
@@ -23,7 +23,11 @@ Atualizado em 2026-12-09.
   - Automação remota no boot (Issue `#47`): capabilities `automationManage`, `diagnosticsDownload`, `localLogs`; `Get-AgentAutomationStatus` publicado em `ar_machines.metadata.automation` e exposto no GraphQL (`Machine.metadata`); comandos `configureAutomation`, `repairAutomation`, `removeAutomation` e `validateAutomation` em background via Runspaces executando `Install-SQLBackupAndFTP-Auto.ps1` / `Uninstall-SQLBackupAndFTP-Auto.ps1` como `SYSTEM` com bloqueio de `Restore`; rotas `POST /api/v1/machines/:machineId/automation/(configure|repair|remove|validate)` e painel + configurador completo (modo simples e avançado opt-in) na Central Web.
   - Diagnóstico remoto (.zip): `Start-AsyncDiagnosticsTask` envia pacote ZIP em `archiveBase64` (compactando logs longos se passar de `688 KB` para respeitar o limite WS de `1 MiB`), gateway persiste em `ar_diagnostics.payload`, nova rota autenticada `GET /api/v1/commands/:commandId/diagnostic-download` (`diagnostics:read` + escopo), botão **Exportar diagnóstico (.zip)** direto no modal da máquina.
   - Gerenciador de logs locais (`C:\ProgramData\SQLBackupAndFTPAuto\logs` + `logs\jobs`): comandos `listLocalLogs`, `readLocalLogs` e `deleteLocalLogs` com validação anti-traversal/anti-reparse (`Resolve-AgentLocalLogPath`), rotas `POST /api/v1/machines/:machineId/local-logs/(list|read|delete)` e tela na Central Web (`?v=central-web-9`) listando nome, pasta, tamanho, criação e modificação, com filtro e seleção múltipla para download/exclusão.
-- Issues roadmap abertas: `#50` (`v4.0.0` animações globais e redesign visual da landing page) e `#51` (`v4.5.0` central de contas PF/PJ, perfil/avatar sobre Better Auth).
+- Central Web e Control Plane depois da `3.6.1` (na `main`, sem bump de versão; `?v=central-web-19`, última migration `007_companies.sql`):
+  - **Contas** (`PR #58`, `#63`, `#67`, `#68`, `#69`): não há cadastro público; o login mostra botão e QR Code do WhatsApp. O dono da plataforma é único e fixado no código (`services/shared/src/platform-owner.ts`). Empresas (`ar_tenants`) ficam acima das organizações: o dono gerencia empresas e usuários de qualquer empresa e não vê dados de clientes; o Administrador gerencia só a própria empresa. Empresa inativa ou expirada bloqueia login, sessões e chaves de API. Senha mínima de 6 caracteres.
+  - **Titularidade** (`PR #59`): Guilherme Gonçalves Dalanhol é o dono; a Alpha Software é cliente. Os identificadores legados `Alpha Software` (caminhos, registro, tarefas, mutex, `UpgradeCode`) foram mantidos de propósito.
+  - **Abertura e interface** (`PR #71`): service worker (`apps/central-web/sw.js`), snapshot da última tela, tema claro por padrão e ícones de tema e de atualizar.
+  - **Documentação da API** (`PR #72`): voltou a carregar (`let theme` estava declarado em dois scripts clássicos) e fica sempre escura.
 
 ## Confirmado
 
@@ -38,6 +42,20 @@ Atualizado em 2026-12-09.
 - **Vercel (`APPROVED_AGENT_VERSION` / `GITHUB_TOKEN` opcional)**: MCP da Vercel retornou `Unauthorized: rejected by transport`; conferir manualmente no painel da Vercel que `APPROVED_AGENT_VERSION` esteja alinhada ou removida.
 - **Validação interativa pelo mantenedor**: teste completo pelo usuário em máquina real + navegador autenticado.
 
+## Pendências e riscos
+
+- **CI:** os jobs do `qa.yml` continuam falhando em segundos (conta GitHub bloqueada por cobrança). Rode o QA local e registre no PR. `V22`, `V230` e `V235` falham sem os `.exe` compilados.
+- **Dependências:** `PR #76` (Dependabot, 2026-12-22) aberto com `ws` 8.23.4, `cross-spawn` e `minimatch`. Corrige alertas abertos, entre eles DoS remoto no `ws`, usado pelo gateway de tempo real.
+- **Migrations 005 a 007:** testadas só em PostgreSQL local descartável, não com dados reais de produção.
+- **Usuários da Alpha sem empresa:** precisam ser vinculados no menu **Usuários**.
+- **Vercel:** o conector MCP responde 403 no escopo do time; variáveis de ambiente são alteradas pelo mantenedor no painel.
+- **Testes locais:** o navegador embutido não registra service worker; use o Playwright e apague a pasta `.playwright-mcp` depois (não está no `.gitignore`). O Better Auth limita o login a cerca de 3 tentativas a cada 10 s por IP; espace os logins nos testes de integração.
+
 ## Próximo foco
 
-- Arquitetura 4.x proposta em `docs/4.x/` (issues #39 e #40). Próximo passo técnico: marco M0 do `docs/4.x/ROADMAP_4_0_A_4_5.md` (protótipos de descoberta, DPAPI e SQL Server Express sem TCP).
+Issues abertas, sem ninguém trabalhando nelas. Aguardar a escolha do mantenedor; da mais leve à mais pesada:
+
+1. `#55` (`v3.9.0`), adiada a pedido do mantenedor: auditoria de usuários por organização (listar, papel e desativar já vieram no `PR #68`), 2FA/TOTP opcional para owners, avatares de outros usuários e `/api/v1/auth/options` com valores reais.
+2. `#73` (`v3.7.0`): falsos positivos do Defender e registro no Painel de Controle.
+3. `#74` (`v3.8.0`): instalador com Inno Setup (EXE) e WiX (MSI).
+4. `#39` (`v4.0.0`) e `#40` (`v4.5.0`): port parcial e depois completo para Rust. Arquitetura em `docs/4.x/`; o próximo passo técnico é o marco M0 do `docs/4.x/ROADMAP_4_0_A_4_5.md` (protótipos de descoberta, DPAPI e SQL Server Express sem TCP).
