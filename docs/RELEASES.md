@@ -1,5 +1,9 @@
 # Histórico de versões
 
+## 3.6.2 — Stable
+
+Hotfix de conectividade: o cliente Windows passa a usar o domínio atual da Central (`autorunner-sql.vercel.app`) e reaproveita as matrículas existentes, sem novo token.
+
 ## 3.6.1 — Stable
 
 Hotfix corrigindo o bloqueio por ACL ao executar scripts internos em subpastas (`scripts\Install-SQLBackupAndFTP-Auto.ps1`, `scripts\Uninstall-SQLBackupAndFTP-Auto.ps1`, `scripts\Update-AutoRunner.ps1`) pelo Remote Agent: `Test-AutoRunnerExecutionPathSecurity` passa a aceitar `-ProductRootPath` com `-AllowProductFullControlPolicy`, validando conformidade ADR-003 desde a raiz do produto e mantendo verificação estrita nos ancestrais acima dela e proteção contra reparse points.

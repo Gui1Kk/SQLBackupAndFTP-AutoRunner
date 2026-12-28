@@ -66,6 +66,11 @@ SOURCE_ROOT_FILES = (
     "tsconfig.json",
 )
 SOURCE_DIRS = (".github", "api", "agent", "apps", "assets", "build", "contracts", "deploy", "docs", "modules", "native", "scripts", "services", "tests")
+CONTROL_PLANE_ROOT_FILES = {
+    ".dockerignore", ".npmrc", "LICENSE", "README.md", "RELEASE_CHANNEL", "VERSION",
+    "package.json", "package-lock.json", "tsconfig.json", "vercel.json",
+}
+CONTROL_PLANE_DIRS = ("api/", "apps/", "assets/", "contracts/", "deploy/", "docs/", "services/")
 SOURCE_EXCLUDED_NAMES = {
     "SQLBackupAndFTP-AutoRunner.exe",
     "setup-base.exe",
@@ -425,7 +430,17 @@ def build(root: Path, output: Path) -> dict[str, object]:
         if not source_check["valid"]:
             raise RuntimeError(f"Source inválido: {source_check['issues']}")
 
-        for artifact, kind in ((setup, "setup"), (portable, "portable"), (source, "source")):
+        control_plane_root = temporary / "control-plane"
+        control_plane_root.mkdir()
+        for rel, path in collect_source(root):
+            if rel in CONTROL_PLANE_ROOT_FILES or rel.startswith(CONTROL_PLANE_DIRS):
+                target = control_plane_root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, target)
+        control_plane = output / f"SQLBackupAndFTP-AutoRunner-v{label}-ControlPlane.zip"
+        make_zip(control_plane_root, control_plane)
+
+        for artifact, kind in ((setup, "setup"), (portable, "portable"), (source, "source"), (control_plane, "control-plane")):
             digest, hash_file = add_external_hash(artifact)
             manifest["files"][artifact.name] = {
                 "kind": kind,

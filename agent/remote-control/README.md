@@ -1,10 +1,10 @@
-# AutoRunner Remote Agent 3.6.1
+# AutoRunner Remote Agent 3.6.2
 
 Agente outbound-only que conecta o AutoRunner instalado ao Control Plane por WSS. Não abre porta de entrada no cliente.
 
 ## Matrícula
 
-No painel [Central AutoRunner](https://alpha-autorunner.vercel.app), abra
+No painel [Central AutoRunner](https://autorunner-sql.vercel.app), abra
 **Matrículas**, selecione a organização e o cliente e gere um token. No aplicativo
 Windows, abra **Conectar à Central** e cole o token. Os endereços HTTPS e WSS
 fazem parte do aplicativo.
@@ -21,7 +21,7 @@ powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File 
 
 O enrollment grava a identidade em HKLM com ACL restrita a `SYSTEM` e `Administrators`, protege o segredo via DPAPI `LocalMachine`, remove o `EnrollmentRequestId` transitório após concluir e instala uma tarefa `SYSTEM` no boot. O agente anuncia inventário, mantém heartbeat, gerencia fila idempotente de entregas e executa somente comandos tipados e autorizados pelo Control Plane.
 
-## Capacidades na 3.6.1
+## Capacidades na 3.6.2
 
 - `jobList` / `inventoryRefresh`: descoberta assíncrona de instalações e jobs de backup do SQLBackupAndFTP (excluindo `Restore`) com validação de segurança do caminho executável.
 - `jobRun` / `jobRunBackupType`: execução direta via `SqlBak.Job.Cli.exe` com validação contra jobs descobertos, guarda de concorrência e respeito ao mutex `Global\SQLBackupAndFTPAutoRunner-*`.

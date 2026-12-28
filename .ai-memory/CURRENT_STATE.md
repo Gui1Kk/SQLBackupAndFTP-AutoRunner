@@ -6,8 +6,10 @@ Atualizado em 2026-12-28.
 
 - `/download/windows` entrega diretamente o instalador estável mais recente. Se a API do GitHub estiver indisponível, a Central consulta a página oficial da última release no servidor.
 
-- Versão atual: **3.6.1** Stable (`tag v3.6.1`), hotfix sobre a `3.6.0` (`PR #65` / `PR #66`) corrigindo `Test-AutoRunnerExecutionPathSecurity` com `-AllowProductFullControlPolicy -ProductRootPath` para scripts internos do AutoRunner em subpastas (`scripts\Install-SQLBackupAndFTP-Auto.ps1`, `scripts\Uninstall-SQLBackupAndFTP-Auto.ps1`, `scripts\Update-AutoRunner.ps1`), validando ADR-003 a partir da raiz instalada e iniciando a checagem estrita de ancestrais acima dela.
-- Releases publicadas anteriormente: **3.6.0** Stable (`tag v3.6.0`), **3.5.4** Stable (`tag v3.5.4`).
+- Versão atual: **3.6.2** Stable (`tag v3.6.2`): o cliente Windows usa `autorunner-sql.vercel.app` e reaproveita as matrículas feitas no domínio antigo.
+- **Risco aberto (ação do Gui)**: `alpha-autorunner.vercel.app` está sem dono. Agentes até a 3.6.1 continuam enviando a credencial para ele até se atualizarem. Recolocar o domínio no projeto da Vercel (Settings → Domains) elimina o risco.
+- Versão anterior: **3.6.1** Stable (`tag v3.6.1`), hotfix sobre a `3.6.0` (`PR #65` / `PR #66`) corrigindo `Test-AutoRunnerExecutionPathSecurity` com `-AllowProductFullControlPolicy -ProductRootPath` para scripts internos do AutoRunner em subpastas (`scripts\Install-SQLBackupAndFTP-Auto.ps1`, `scripts\Uninstall-SQLBackupAndFTP-Auto.ps1`, `scripts\Update-AutoRunner.ps1`), validando ADR-003 a partir da raiz instalada e iniciando a checagem estrita de ancestrais acima dela.
+- Releases publicadas anteriormente: **3.6.1** Stable (`tag v3.6.1`), **3.6.0** Stable (`tag v3.6.0`), **3.5.4** Stable (`tag v3.5.4`).
 - Issues `#5` a `#19` fechadas pelos PRs `#20` a `#29`.
 - `PR #31` (`e0d7512`): corrigida paginação GraphQL `CURSOR_INVALID` para aceitar `timestamptz::text` do PostgreSQL mantendo precisão de microssegundos.
 - `PR #32` (`3b181ff`): bump para `3.5.0`, documentação, correções de build nativo CRT-free (`g_probe` estático contra `__chkstk` e `/O1` preservando literais UTF-16LE), correção de máscara ACE (`[uint32]` -> 64-bit) em `Get-AutoRunnerUnsafeAclEntries`, e QA completo local.

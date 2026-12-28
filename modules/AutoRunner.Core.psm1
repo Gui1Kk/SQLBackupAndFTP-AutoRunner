@@ -1,6 +1,6 @@
 ﻿Set-StrictMode -Version 2.0
 
-$script:AutoRunnerVersion = '3.6.1'
+$script:AutoRunnerVersion = '3.6.2'
 $script:AutoRunnerReleaseChannel = 'Stable'
 $script:ConfigSchemaVersion = 6
 $script:DefaultSupportDir = Join-Path $env:ProgramData 'SQLBackupAndFTPAuto'
@@ -23,7 +23,12 @@ $script:MachineRegistryPath = 'HKLM:\Software\Alpha Software\SQLBackupAndFTP Aut
 
 function Get-AutoRunnerUserRegistryPath { return $script:UserRegistryPath }
 function Get-AutoRunnerMachineRegistryPath { return $script:MachineRegistryPath }
-function Get-AutoRunnerControlPlaneUrl { return 'https://alpha-autorunner.vercel.app' }
+function Get-AutoRunnerControlPlaneUrl { return 'https://autorunner-sql.vercel.app' }
+# Matrículas feitas até a 3.6.1 guardam o domínio aposentado da Central; a identidade continua válida no atual.
+function Resolve-AutoRunnerControlPlaneUrl([string]$Url) {
+    if ($Url -ceq 'https://alpha-autorunner.vercel.app') { return Get-AutoRunnerControlPlaneUrl }
+    return $Url
+}
 
 function Get-AutoRunnerEnrollmentErrorMessage([int]$Code) {
     switch ($Code) {
