@@ -1,5 +1,10 @@
 # Histórico de tarefas
 
+## 2026-12-28 — Atualização de dependências (`PR #76`)
+
+- `ws` 8.21.1 para 8.23.4, `cross-spawn` 7.0.6 para 7.1.2 e `minimatch` 11.0.9 para 11.0.21.
+- **Verificação:** `npm test` 23/23, `tsc` 0 erros, V300 e V301 verdes, `Agent-WebSocket-QA` com o agente PowerShell e smoke do `ws` com as opções do gateway. O gateway completo com PostgreSQL não foi executado.
+
 ## 2026-12-27 — Memória do projeto atualizada (PRs #58 a #75)
 
 - `CURRENT_STATE.md` passou a registrar contas, empresas, titularidade, service worker, pendências e issues abertas.
