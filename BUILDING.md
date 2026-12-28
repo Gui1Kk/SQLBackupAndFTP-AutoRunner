@@ -2,13 +2,13 @@
 
 ## Plataformas
 
-Os artefatos finais são exclusivamente Windows x64. A geração dos PE nativos e dos ZIPs pode ser feita em Windows ou Linux com LLVM. Os testes de PowerShell, WinForms, ACL, Agendador e SQLBackupAndFTP exigem Windows x64.
+Os artefatos finais são exclusivamente Windows x64. Os PE nativos usam o CRT estático do Visual C++ e são gerados em Windows; os ZIPs podem ser montados em qualquer sistema com os PE prontos. Os testes de PowerShell, WinForms, ACL, Agendador e SQLBackupAndFTP exigem Windows x64.
 
 ## Dependências
 
 - Python 3.11 ou superior;
 - Node.js 24 LTS e `npm` (validação de sintaxe, testes unitários do Control Plane e scripts de deploy/migração);
-- `clang-cl` e `lld-link` no `PATH`;
+- `clang-cl` e `lld-link` no `PATH`, com as bibliotecas do Visual C++ (Build Tools 2022) e do Windows SDK instaladas;
 - Windows PowerShell 5.1 para QA nativo;
 - WiX Toolset v4 somente para MSI;
 - certificado de Code Signing somente para assinatura.
@@ -25,10 +25,10 @@ python .\build\Build-Release.py --root . --output .\dist
 Artefatos:
 
 ```text
-dist\SQLBackupAndFTP-AutoRunner-Setup-v3.6.2.exe
-dist\SQLBackupAndFTP-AutoRunner-v3.6.2-Portable.zip
-dist\SQLBackupAndFTP-AutoRunner-v3.6.2-Source.zip
-dist\SQLBackupAndFTP-AutoRunner-v3.6.2-ControlPlane.zip
+dist\SQLBackupAndFTP-AutoRunner-Setup-v3.7.0.exe
+dist\SQLBackupAndFTP-AutoRunner-v3.7.0-Portable.zip
+dist\SQLBackupAndFTP-AutoRunner-v3.7.0-Source.zip
+dist\SQLBackupAndFTP-AutoRunner-v3.7.0-ControlPlane.zip
 dist\RELEASE-MANIFEST.json
 dist\SHA256SUMS.txt
 ```
@@ -59,9 +59,9 @@ python .\tests\State-Machine-Fuzz.py --iterations 100000 --seed 20260807
 ## QA dos pacotes
 
 ```powershell
-python .\tests\Setup-Installer-QA.py .\dist\SQLBackupAndFTP-AutoRunner-Setup-v3.6.2.exe
-python .\tests\Release-Package-QA.py .\dist\SQLBackupAndFTP-AutoRunner-v3.6.2-Portable.zip .\dist\SQLBackupAndFTP-AutoRunner-v3.6.2-Portable.zip.sha256.txt
-python .\tests\Source-Package-QA.py .\dist\SQLBackupAndFTP-AutoRunner-v3.6.2-Source.zip .\dist\SQLBackupAndFTP-AutoRunner-v3.6.2-Source.zip.sha256.txt
+python .\tests\Setup-Installer-QA.py .\dist\SQLBackupAndFTP-AutoRunner-Setup-v3.7.0.exe
+python .\tests\Release-Package-QA.py .\dist\SQLBackupAndFTP-AutoRunner-v3.7.0-Portable.zip .\dist\SQLBackupAndFTP-AutoRunner-v3.7.0-Portable.zip.sha256.txt
+python .\tests\Source-Package-QA.py .\dist\SQLBackupAndFTP-AutoRunner-v3.7.0-Source.zip .\dist\SQLBackupAndFTP-AutoRunner-v3.7.0-Source.zip.sha256.txt
 ```
 
 ## QA no Windows
@@ -76,7 +76,7 @@ powershell.exe -NoLogo -NoProfile -STA -ExecutionPolicy Bypass -File .\scripts\M
 
 ## Reprodutibilidade
 
-`Build-Native.py` fixa o timestamp PE e usa `/Brepro`. `Build-Release.py` ordena entradas, fixa timestamps ZIP e usa uma allowlist de produção. Duas execuções sobre a mesma árvore devem produzir bytes idênticos para Setup, Portable e Source.
+`Build-Native.py` usa `/Brepro`, que deriva o timestamp PE do conteúdo. O resultado depende da versão do LLVM e do Visual C++. `Build-Release.py` ordena entradas, fixa timestamps ZIP e usa uma allowlist de produção. Duas execuções sobre a mesma árvore devem produzir bytes idênticos para Setup, Portable e Source.
 
 ## MSI
 
@@ -89,8 +89,10 @@ O build MSI recompila os três executáveis nativos antes de montar o payload.
 ## Assinatura
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build\Sign-Release.ps1 -Path .\dist\SQLBackupAndFTP-AutoRunner-Setup-v3.6.2.exe -CertificateThumbprint SEU_THUMBPRINT
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build\Sign-Release.ps1 -Path .\dist\SQLBackupAndFTP-AutoRunner-Setup-v3.7.0.exe -CertificateThumbprint SEU_THUMBPRINT
 ```
+
+Para assinar também os arquivos internos, siga `docs/DIAGNOSTICO_ANTIVIRUS.md`.
 
 Nunca versione PFX, senha, certificado privado ou chave privada.
 

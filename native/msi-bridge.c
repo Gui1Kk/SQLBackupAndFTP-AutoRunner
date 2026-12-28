@@ -12,8 +12,6 @@ typedef unsigned long DWORD;typedef int BOOL;typedef unsigned short WCHAR;typede
 #define INFINITE 0xFFFFFFFF
 #define LOAD_LIBRARY_SEARCH_SYSTEM32 0x00000800
 
-__attribute__((used)) void* memset(void* p,int v,unsigned long long n){volatile unsigned char* b=(volatile unsigned char*)p;while(n--)*b++=(unsigned char)v;return p;}
-__attribute__((used)) void* memcpy(void* d,const void* s,unsigned long long n){volatile unsigned char* out=(volatile unsigned char*)d;const volatile unsigned char* in=(const volatile unsigned char*)s;while(n--)*out++=*in++;return d;}
 typedef struct _STARTUPINFOW{DWORD cb;LPWSTR lpReserved;LPWSTR lpDesktop;LPWSTR lpTitle;DWORD dwX,dwY,dwXSize,dwYSize,dwXCountChars,dwYCountChars,dwFillAttribute,dwFlags;WORD wShowWindow,cbReserved2;BYTE* lpReserved2;HANDLE hStdInput,hStdOutput,hStdError;}STARTUPINFOW;
 typedef struct _PROCESS_INFORMATION{HANDLE hProcess,hThread;DWORD dwProcessId,dwThreadId;}PROCESS_INFORMATION;
 __declspec(dllimport) BOOL WINAPI SetDefaultDllDirectories(DWORD);
@@ -73,7 +71,8 @@ static int last_slash(const WCHAR*s){int i=(int)wlen(s)-1;for(;i>=0;i--)if(s[i]=
 static int exists_file(const WCHAR*p){DWORD a=GetFileAttributesW(p);return a!=INVALID_FILE_ATTRIBUTES&&!(a&FILE_ATTRIBUTE_DIRECTORY)&&!(a&FILE_ATTRIBUTE_REPARSE_POINT);}
 static int set_env_checked(LPCWSTR name,LPCWSTR value){return SetEnvironmentVariableW(name,value)!=0;}
 
-void mainCRTStartup(void){
+int WINAPI wWinMain(HINSTANCE instance,HINSTANCE previous,LPWSTR commandLine,int show){
+    (void)instance;(void)previous;(void)commandLine;(void)show;
     if(!SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32))ExitProcess(36);
     WCHAR*self=g_self;WCHAR*dir=g_dir;WCHAR*sys=g_sys;WCHAR*ps=g_ps;WCHAR*psmod=g_psmod;WCHAR*script=g_script;WCHAR*cmd=g_cmd;
     DWORD selfLen=GetModuleFileNameW(0,self,32767);if(!selfLen||selfLen>=32767||!wcopy_s(dir,32768,self))ExitProcess(30);
@@ -96,7 +95,7 @@ void mainCRTStartup(void){
        !set_env_checked(L"DOTNET_STARTUP_HOOKS",0)||
        !set_env_checked(L"PSModulePath",psmod))ExitProcess(37);
 
-    if(!wappend_s(cmd,32768,L"\"")||!wappend_s(cmd,32768,ps)||!wappend_s(cmd,32768,L"\" -NoProfile -STA -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \"")||!wappend_s(cmd,32768,script)||!wappend_s(cmd,32768,L"\" -ApplicationRoot \"")||!wappend_s(cmd,32768,dir))ExitProcess(35);
+    if(!wappend_s(cmd,32768,L"\"")||!wappend_s(cmd,32768,ps)||!wappend_s(cmd,32768,L"\" -NoProfile -STA -NonInteractive -ExecutionPolicy Bypass -File \"")||!wappend_s(cmd,32768,script)||!wappend_s(cmd,32768,L"\" -ApplicationRoot \"")||!wappend_s(cmd,32768,dir))ExitProcess(35);
     if(dir[wlen(dir)-1]==L'\\'&&!wappend_s(cmd,32768,L"\\"))ExitProcess(35);
     if(!wappend_s(cmd,32768,L"\""))ExitProcess(35);
     LPWSTR cmdLine=GetCommandLineW();

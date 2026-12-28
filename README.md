@@ -6,7 +6,7 @@
   <img alt="Windows Agent" src="https://img.shields.io/badge/Agent-Windows%20x64-0078D4">
   <img alt="Control Plane" src="https://img.shields.io/badge/Control%20Plane-Docker-2496ED">
   <img alt="Node" src="https://img.shields.io/badge/Node-24%20LTS-339933">
-  <img alt="Version" src="https://img.shields.io/badge/version-3.6.2-1F6FEB">
+  <img alt="Version" src="https://img.shields.io/badge/version-3.7.0-1F6FEB">
 </p>
 
 ## Instalar no Windows
@@ -19,6 +19,12 @@ Baixe o [instalador para Windows x64](https://autorunner-sql.vercel.app/download
 
 > [!IMPORTANT]
 > O instalador distribuído nesta release não tem assinatura Authenticode. Em cada ambiente, valide instalação, reinicialização, backup no destino e restauração antes de uso crítico.
+
+## O que há na 3.7
+
+- **Menos falsos positivos de antivírus**: executáveis com o CRT padrão e proteções do compilador, sem janela oculta na linha de comando. Veja [o diagnóstico](docs/DIAGNOSTICO_ANTIVIRUS.md).
+- **Uma única entrada em Aplicativos instalados**, com reparo e desinstalação pelo Painel de Controle.
+- **Domínio atual da Central** (`3.6.2`): máquinas já matriculadas reconectam sem novo token.
 
 ## O que há na 3.6
 
@@ -66,12 +72,12 @@ REST   GraphQL   WSS
 
 PostgreSQL é a fonte de verdade de comandos, inventário, auditoria e outbox. A entrega ao agente é assíncrona e tolera reconexão.
 
-## Artefatos 3.6.2
+## Artefatos 3.7.0
 
-- `SQLBackupAndFTP-AutoRunner-Setup-v3.6.2.exe` para instalação, atualização e reparo no Windows x64.
-- `SQLBackupAndFTP-AutoRunner-v3.6.2-Portable.zip` para uso portátil.
-- `SQLBackupAndFTP-AutoRunner-v3.6.2-Source.zip` com o código-fonte empacotado (incluindo `deploy/docker` e `deploy/windows` para deploy independente com Docker).
-- `SQLBackupAndFTP-AutoRunner-v3.6.2-ControlPlane.zip` com o pacote pronto de deploy do Control Plane e da Central Web.
+- `SQLBackupAndFTP-AutoRunner-Setup-v3.7.0.exe` para instalação, atualização e reparo no Windows x64.
+- `SQLBackupAndFTP-AutoRunner-v3.7.0-Portable.zip` para uso portátil.
+- `SQLBackupAndFTP-AutoRunner-v3.7.0-Source.zip` com o código-fonte empacotado (incluindo `deploy/docker` e `deploy/windows` para deploy independente com Docker).
+- `SQLBackupAndFTP-AutoRunner-v3.7.0-ControlPlane.zip` com o pacote pronto de deploy do Control Plane e da Central Web.
 - `RELEASE-MANIFEST.json`, `SHA256SUMS.txt` e arquivos `*.sha256.txt` para conferir a integridade dos binários antes de executá-los.
 
 ## Control Plane

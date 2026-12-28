@@ -30,7 +30,7 @@ add('Detecção multicamada', all(token in module for token in ('Preferência sa
 add('Busca profunda limitada', 'Find-SqlBakCliLimited' in module and ('MaxDirectories=12000' in module or 'MaxDirectories=8000' in module) and 'Get-ChildItem -LiteralPath $current.Path -Directory' in module, 'BFS com profundidade e teto de diretórios')
 add('Seleção manual disponível', 'FolderBrowserDialog' in manager and 'Localizar SQLBackupAndFTP' in manager and 'Set-AutoRunnerUserSettings -PreferredSqlBackupPath' in manager, 'usuário pode escolher e persistir pasta validada')
 add('Validação exige CLI', "SqlBak.Job.Cli.exe" in module and 'if (-not $cli) { return $null }' in module, 'diretório sem CLI é rejeitado')
-add('Sem console no launcher', 'CREATE_NO_WINDOW' in launcher_c and 'SW_HIDE' in launcher_c and '-WindowStyle Hidden' in launcher_c, 'bootstrapper GUI inicia PowerShell oculto')
+add('Sem console no launcher', 'CREATE_NO_WINDOW' in launcher_c and 'SW_HIDE' in launcher_c and '-WindowStyle Hidden' not in launcher_c, 'bootstrapper GUI inicia PowerShell oculto')
 add('Setup gráfico autoextraível', "'A','L','P','H','A','S','E','T','U','P','Z','I','P','0','1','!'" in setup_c and 'ZipFileExtensions]::ExtractToFile' in setup_c and 'requireAdministrator' in (ROOT/'native/setup.manifest').read_text(encoding='utf-8'), 'payload anexado, extração controlada e UAC administrativo')
 validate_index = setup_c.find('Entrada ZIP escaparia da pasta privada')
 extract_index = setup_c.find('ZipFileExtensions]::ExtractToFile')

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build reproducible x64 native launchers without a Visual Studio CRT dependency."""
+"""Build reproducible x64 native launchers with the static Visual C++ runtime."""
 from __future__ import annotations
 
 import argparse
@@ -153,31 +153,26 @@ def main() -> int:
         work = Path(td)
         icon_res = work / "AutoRunnerIcon.res"
         make_icon_res(root / "assets" / "AutoRunner.ico", icon_res)
-        import_libs: dict[str, str] = {}
-        for library in ("kernel32", "user32", "advapi32"):
-            lib_out = work / f"{library}.lib"
-            run([link, "/lib", "/Brepro", f"/def:{native / (library + '.def')}", "/machine:x64", f"/out:{lib_out}"], work)
-            import_libs[library] = str(lib_out)
         targets = (
             (
                 "launcher.c",
                 root / "SQLBackupAndFTP-AutoRunner.exe",
                 "launcher.manifest",
-                [import_libs["kernel32"], import_libs["user32"]],
+                ["kernel32.lib", "user32.lib"],
                 "SQLBackupAndFTP AutoRunner",
             ),
             (
                 "setup.c",
                 native / "setup-base.exe",
                 "setup.manifest",
-                [import_libs["kernel32"], import_libs["user32"], import_libs["advapi32"]],
+                ["kernel32.lib", "user32.lib", "advapi32.lib"],
                 "SQLBackupAndFTP AutoRunner Setup",
             ),
             (
                 "msi-bridge.c",
                 native / "SQLBackupAndFTP-AutoRunner-MsiBridge.exe",
                 "launcher.manifest",
-                [import_libs["kernel32"]],
+                ["kernel32.lib"],
                 "SQLBackupAndFTP AutoRunner MSI Bridge",
             ),
         )
@@ -186,22 +181,20 @@ def main() -> int:
             obj = work / f"{stem}.obj"
             ver_res = work / f"{stem}-version.res"
             make_version_res(version, channel, description, output.name, ver_res)
-            # /GS- is intentional for this CRT-free bootstrap. All large buffers are static,
-            # every append is capacity checked, and the sources are statically analyzed in CI.
-            run([clang, "--target=x86_64-pc-windows-msvc", "/c", "/O1", "/Oi-", "/GS-", "/Zl", "/W4", "/WX", source, "/Fo:" + str(obj)], native)
+            # The standard runtime, /GS and CFG keep these files close to ordinary signed-ready
+            # programs: CRT-free images without a load config feed antivirus heuristics.
+            run([clang, "--target=x86_64-pc-windows-msvc", "/c", "/O1", "/MT", "/GS", "/guard:cf", "/W4", "/WX", source, "/Fo:" + str(obj)], native)
             run(
                 [
                     link,
-                    "/entry:mainCRTStartup",
                     "/subsystem:windows",
                     "/machine:x64",
-                    "/nodefaultlib",
+                    "/guard:cf",
                     "/dynamicbase",
                     "/nxcompat",
                     "/highentropyva",
                     "/dependentloadflag:0x800",
                     "/CETCOMPAT",
-                    "/timestamp:0",
                     "/Brepro",
                     "/out:" + str(output),
                     str(obj),

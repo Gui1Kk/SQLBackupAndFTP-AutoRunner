@@ -1,4 +1,19 @@
-# SQLBackupAndFTP AutoRunner 3.6.2
+# SQLBackupAndFTP AutoRunner 3.7.0
+
+## Canal
+
+**Stable**. Reduz características que geram falso positivo de antivírus e garante uma única entrada em Aplicativos instalados.
+
+- Executáveis nativos com o CRT padrão, `/GS`, Control Flow Guard e *load config*, sem `-WindowStyle Hidden` na linha de comando e com pasta temporária sem prefixo de ponto. O objetivo é reduzir falsos positivos de antivírus; o diagnóstico está em `docs/DIAGNOSTICO_ANTIVIRUS.md`.
+- A restrição de carregamento de DLLs à pasta do sistema, antes ignorada pelo linker, passa a valer.
+- Uma única entrada em **Aplicativos instalados** e no **Painel de Controle**: a chave `SQLBackupAndFTPAuto`, deixada pelo pacote portátil, é removida quando o aplicativo está instalado.
+- Desinstalação silenciosa correta (`QuietUninstallString`) para quem usa somente o pacote portátil.
+- `Sign-Release.ps1` pode assinar os arquivos internos antes de montar o pacote. A release continua sem assinatura.
+- Dependências: `semver`, `minimatch` e `brace-expansion` atualizadas (`PR #79`).
+
+---
+
+# Histórico anterior — 3.6.2
 
 ## Canal
 

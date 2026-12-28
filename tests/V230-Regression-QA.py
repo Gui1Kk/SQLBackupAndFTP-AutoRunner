@@ -119,7 +119,7 @@ add("Aplicação instalada contém VERSION", "'VERSION'" in setup and "RUNTIME_R
 add("Source é artefato de primeira classe", "SOURCE-SHA256SUMS.txt" in release_builder and "-Source.zip" in release_builder and '"tests"' in release_builder, "fonte, build e testes empacotados")
 source_dirs_match=re.search(r"SOURCE_DIRS\s*=\s*\((.*?)\)", release_builder, re.S)
 add("Downloads históricos fora do Source", source_dirs_match is not None and '"downloads"' not in source_dirs_match.group(1), "sem binários históricos")
-add("Build nativo reprodutível e endurecido", all(token in native_builder for token in ("/timestamp:0", "/Brepro", "/dynamicbase", "/nxcompat", "/highentropyva", "/W4", "/WX")), "PE determinístico, ASLR/NX e warnings como erro")
+add("Build nativo reprodutível e endurecido", all(token in native_builder for token in ("/guard:cf", "/GS", "/Brepro", "/dynamicbase", "/nxcompat", "/highentropyva", "/W4", "/WX")), "PE determinístico, ASLR/NX e warnings como erro")
 add("Sem buffers sem limite", all(token in launcher + setup_c for token in ("wcopy_s", "wappend_s")) and "static void wcopy(" not in launcher + setup_c, "capacidade explícita")
 add("Gerador temporário criptográfico", "BCryptGenRandom" in setup_c and "GetTickCount" not in setup_c, "sem fallback previsível")
 add("GUI por usuário é única", "AlphaSoftware.SQLBackupAndFTPAutoRunner.Manager" in manager and "WaitOne(0,$false)" in manager, "mutex interativo")

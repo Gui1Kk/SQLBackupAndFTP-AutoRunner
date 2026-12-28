@@ -6,7 +6,8 @@ Atualizado em 2026-12-28.
 
 - `/download/windows` entrega diretamente o instalador estável mais recente. Se a API do GitHub estiver indisponível, a Central consulta a página oficial da última release no servidor.
 
-- Versão atual: **3.6.2** Stable (`tag v3.6.2`): o cliente Windows usa `autorunner-sql.vercel.app` e reaproveita as matrículas feitas no domínio antigo.
+- Versão atual: **3.7.0** Stable (`tag v3.7.0`): binários com CRT padrão contra falsos positivos de antivírus e uma única entrada em Aplicativos instalados.
+- Versão anterior: **3.6.2** Stable (`tag v3.6.2`): o cliente Windows usa `autorunner-sql.vercel.app` e reaproveita as matrículas feitas no domínio antigo.
 - **Risco aberto (ação do Gui)**: `alpha-autorunner.vercel.app` está sem dono. Agentes até a 3.6.1 continuam enviando a credencial para ele até se atualizarem. Recolocar o domínio no projeto da Vercel (Settings → Domains) elimina o risco.
 - Versão anterior: **3.6.1** Stable (`tag v3.6.1`), hotfix sobre a `3.6.0` (`PR #65` / `PR #66`) corrigindo `Test-AutoRunnerExecutionPathSecurity` com `-AllowProductFullControlPolicy -ProductRootPath` para scripts internos do AutoRunner em subpastas (`scripts\Install-SQLBackupAndFTP-Auto.ps1`, `scripts\Uninstall-SQLBackupAndFTP-Auto.ps1`, `scripts\Update-AutoRunner.ps1`), validando ADR-003 a partir da raiz instalada e iniciando a checagem estrita de ancestrais acima dela.
 - Releases publicadas anteriormente: **3.6.1** Stable (`tag v3.6.1`), **3.6.0** Stable (`tag v3.6.0`), **3.5.4** Stable (`tag v3.5.4`).

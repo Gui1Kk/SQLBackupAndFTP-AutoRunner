@@ -703,6 +703,7 @@ function Install-Application([string]$Destination,[bool]$CreateDesktop,[bool]$La
             Remove-ApplicationUpgradeBackupSafe -BackupPath $backup -Destination $Destination
             $backupReady=$false;$backup=$null
         }
+        try{Remove-AutoRunnerLegacyUninstallEntry}catch{Write-Warning ('Entrada antiga de desinstalação não foi removida: '+$_.Exception.Message)}
         if($Launch){try{[void](Start-ApplicationUnelevated -Path $launcher)}catch{$script:SetupPostInstallWarning='Aplicativo instalado, porém a abertura automática falhou: '+$_.Exception.Message;Write-Warning $script:SetupPostInstallWarning}}
         elseif($relaunchIfRunning -and $wasGuiRunning){try{[void](Start-ApplicationInteractiveSession -Path $launcher)}catch{}}
     }catch{
@@ -807,6 +808,7 @@ function Uninstall-Application([bool]$KeepData){
     foreach($shortcut in @($startMenuShortcut,$desktopShortcutPath)){
         try{Remove-Item -LiteralPath $shortcut -Force -ErrorAction Stop}catch{if(Test-Path -LiteralPath $shortcut){$cleanupIssues.Add('atalho '+$shortcut+': '+$_.Exception.Message)}}
     }
+    try{Remove-AutoRunnerLegacyUninstallEntry}catch{$cleanupIssues.Add('registro antigo: '+$_.Exception.Message)}
     foreach($key in @($uninstallKey,$machineKey)){
         try{Remove-Item -LiteralPath $key -Recurse -Force -ErrorAction Stop}catch{if(Test-Path -LiteralPath $key){$cleanupIssues.Add('registro '+$key+': '+$_.Exception.Message)}}
     }
