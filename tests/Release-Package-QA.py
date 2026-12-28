@@ -162,7 +162,6 @@ def main() -> int:
             "sqlbackupandftp-autorunner.exe",
             "readme.md",
             "modules/autorunner.core.psm1",
-            "scripts/setup-wizard.ps1",
             "scripts/manager.ps1",
             "scripts/install-sqlbackupandftp-auto.ps1",
             "scripts/run-sqlbackupandftpjob.ps1",

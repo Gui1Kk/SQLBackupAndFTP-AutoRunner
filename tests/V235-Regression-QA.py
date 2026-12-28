@@ -81,15 +81,12 @@ def manifest_from_pe(path: Path) -> str:
 version = read("VERSION").strip()
 channel = read("RELEASE_CHANNEL").strip()
 module = read("modules/AutoRunner.Core.psm1")
-setup = read("scripts/Setup-Wizard.ps1")
 manager = read("scripts/Manager.ps1")
 launcher = read("native/launcher.c")
-setup_c = read("native/setup.c")
-msi_bridge = read("native/msi-bridge.c")
 native_builder = read("build/Build-Native.py")
 release_builder = read("build/Build-Release.py")
 workflow = read(".github/workflows/qa.yml")
-all_runtime = "\n".join((module, setup, manager, launcher, setup_c, release_builder))
+all_runtime = "\n".join((module, manager, launcher, release_builder))
 
 parts=tuple(int(x) for x in version.split("."))
 add("Versão canônica", parts >= (2,3,5) and f"$script:AutoRunnerVersion = '{version}'" in module and f"$script:AutoRunnerReleaseChannel = '{channel}'" in module, f"VERSION={version}; channel={channel}")
@@ -97,58 +94,27 @@ add("Builder lê VERSION", "read_version(root)" in release_builder and 'VERSION 
 add("Host gerenciado removido", all(token not in all_runtime for token in ("AutoRunner.Host", "Build-AutoRunnerManagedHost", "csc.exe", "Framework64")), "inicialização não depende de compilação .NET local")
 add("Launcher usa PowerShell 5.1 STA", all(token in launcher for token in ("WindowsPowerShell\\\\v1.0\\\\powershell.exe", "-STA", "-File", "scripts\\\\Manager.ps1")), "backend direto e sem host intermediário")
 add("Launcher não eleva por manifesto", 'level="asInvoker"' in read("native/launcher.manifest"), "interface abre com token do usuário")
-add("Setup exige elevação", 'level="requireAdministrator"' in read("native/setup.manifest"), "instalação administrativa explícita")
-add("Setup usa flags exatas", "has_exact_arg" in setup_c and "containsi(original" not in setup_c, "caminhos não ativam switches por substring")
-add("Extração valida antes de gravar", "Entrada ZIP escaparia da pasta privada" in setup_c and "ZipFileExtensions]::ExtractToFile" in setup_c and setup_c.find("Entrada ZIP escaparia da pasta privada") < setup_c.find("ZipFileExtensions]::ExtractToFile"), "sem Expand-Archive antes da validação")
-add("Entradas ZIP Windows perigosas recusadas", all(token in setup_c for token in ("Nome de dispositivo recusado no ZIP", "Nome Windows inválido no ZIP", "Entrada ZIP duplicada por caixa")), "ADS, nomes reservados e colisões bloqueados")
-add("Setup PowerShell em STA", "-NoProfile -STA -NonInteractive" in setup_c, "WinForms em apartment state correto")
-add("Manutenção sai da pasta instalada", "AlphaAutoRunner-Maintenance-" in setup and "installerInside" in setup and "'/deferred'" in setup, "reparo e desinstalação não se auto-bloqueiam")
-add("Manutenção inicia com diretório de trabalho externo",
-    "-WorkingDirectory $env:ProgramFiles -ErrorAction Stop" in setup
-    and (
-        "CREATE_NO_WINDOW,0,temp,&si,&pi" in setup_c
-        or ("GetSystemDirectoryW(sys," in setup_c and "CREATE_NO_WINDOW,0,sys,&si,&pi" in setup_c)
-    ),
-    "o instalador diferido e seu host PowerShell não mantêm a pasta a remover como diretório de trabalho")
-add("Cópia externa revalidada", "originalHash" in setup and "deferredHash" in setup and "Test-SetupInstallerExecutable -Path $deferredSetup" in setup, "estrutura e SHA-256 conferidos")
 add("Aplicativo delega externalização ao setup elevado", "Test-AutoRunnerExecutionPathSecurity -ExecutablePath $setup" in module and "-Verb RunAs" in module and "LocalApplicationData" not in module[module.find("function Start-AutoRunnerApplicationMaintenance"):module.find("function Get-AutoRunnerLauncherPath")], "sem cópia privilegiada em pasta gravável pelo usuário")
-add("Instaladores concorrentes bloqueados", "Global\\AlphaSoftware.SQLBackupAndFTPAutoRunner.Setup" in setup and "WaitOne(0,$false)" in setup, "mutex global")
-add("Processos por caminho e linha de comando", "Get-ApplicationProcessesReferencingPath" in setup and "Win32_Process" in setup and "CommandLine" in setup, "PowerShell oculto também é detectado")
-add("Encerramento confirmado", "Processos ainda mantêm a instalação em uso" in setup and "for($round=0;$round -lt 5" in setup, "não prossegue com handle conhecido")
-add("Transação em diretórios irmãos", all(token in setup for token in (".stage-", ".rollback-", "[IO.Directory]::Move", "Recover-ApplicationTransactionResidue")), "rename no mesmo volume")
-add("Falhas de inspeção não viram junction", "InspectionSucceeded" in setup and "não pôde ser inspecionada" in setup and "HasReparsePoint" in setup, "causas separadas")
 add("Inspeção ancestral preserva causa real", "Não foi possível inspecionar componentes do caminho" in module and "catch { return $true }" not in module[module.find("function Test-AutoRunnerPathHasReparsePoint"):module.find("function Get-AutoRunnerTreeInspection")], "falha é recusada sem falso diagnóstico de junction")
-add("Resíduos transacionais exigem GUID", "suffix -match '^[A-Fa-f0-9]{32}$'" in setup, "prefixo semelhante não é removido")
-add("Rollback restaura por movimento", "Restore-ApplicationDirectoryFromUpgradeBackup" in setup and "Restauração da instalação anterior" in setup, "sem cópia recursiva")
-add("Resíduo transacional recuperável", "múltiplos backups de rollback" in setup and "Recuperação automática da instalação anterior" in setup, "fail-closed em ambiguidade")
-add("Payload exige inventário", "Test-AutoRunnerPackageChecksums" in setup and "Pacote sem inventário" in setup, "arquivo injetado bloqueado")
-add("Setup preservado no staging", "SQLBackupAndFTP-AutoRunner-Setup.exe" in setup and "não pôde ser preservado" in setup, "manutenção futura disponível")
-add("Aplicação instalada contém VERSION", "'VERSION'" in setup and "RUNTIME_ROOT_FILES" in release_builder, "estado de versão auditável")
+add("Aplicação instalada contém VERSION", '"VERSION"' in release_builder and "RUNTIME_ROOT_FILES" in release_builder, "estado de versão auditável")
 add("Source é artefato de primeira classe", "SOURCE-SHA256SUMS.txt" in release_builder and "-Source.zip" in release_builder and '"tests"' in release_builder, "fonte, build e testes empacotados")
 source_dirs_match=re.search(r"SOURCE_DIRS\s*=\s*\((.*?)\)", release_builder, re.S)
 add("Downloads históricos fora do Source", source_dirs_match is not None and '"downloads"' not in source_dirs_match.group(1), "sem binários históricos")
 add("Build nativo reprodutível e endurecido", all(token in native_builder for token in ("/guard:cf", "/GS", "/Brepro", "/dynamicbase", "/nxcompat", "/highentropyva", "/W4", "/WX")), "PE determinístico, ASLR/NX e warnings como erro")
-add("Sem buffers sem limite", all(token in launcher + setup_c for token in ("wcopy_s", "wappend_s")) and "static void wcopy(" not in launcher + setup_c, "capacidade explícita")
-add("Gerador temporário criptográfico", "BCryptGenRandom" in setup_c and "GetTickCount" not in setup_c, "sem fallback previsível")
+add("Sem buffers sem limite", all(token in launcher for token in ("wcopy_s", "wappend_s")) and "static void wcopy(" not in launcher, "capacidade explícita")
 add("GUI por usuário é única", "AlphaSoftware.SQLBackupAndFTPAutoRunner.Manager" in manager and "WaitOne(0,$false)" in manager, "mutex interativo")
-add("Bridge MSI usa propriedade exata", "has_exact_arg" in msi_bridge and "contains_ci" not in msi_bridge, "PRESERVEDATA não é ativado por substring")
-add("Registro ausente não reintroduz auto-bloqueio", "Recuperação para Registro ausente/corrompido" in setup and "$maintenanceRoot" in setup, "Setup preservado do caminho padrão ainda é externalizado")
-add("Desinstalação tolera Registro ausente com caminho validado", "destino sem Registro diverge do caminho de manutenção validado" in setup and "$expected=Assert-SafeApplicationPath $InstallDir" in setup, "fallback não é bloqueado por comparação com string vazia")
 add("CI cobre Windows", "windows-2022" in workflow and "Invoke-QA.ps1" in workflow and "V235-Regression-QA.py" in workflow, "AST, integração e GUI no Windows")
 add("CI cobre pacotes", "Build-Release.py" in workflow and "Setup-Installer-QA.py" in workflow and "Source-Package-QA.py" in workflow, "artefatos são testados após build")
 
 
-acl_block=setup[setup.find("function Protect-ApplicationDirectory"):setup.find("function New-Shortcut")]
 add("ACL 2.3.5 mantém execução sem escrita ampla",
     parts[0] >= 3 or (
         "*S-1-5-32-545:RX" in module and "*S-1-1-0:RX" in module and "*S-1-15-2-1:RX" in module and
         "Get-AutoRunnerUnsafeAclEntries" in module
     ),
     "requisito 2.3.5 preservado ou substituído explicitamente pela política FullControl da 3.x")
-add("Atalhos usam ícone do launcher", "$shortcut.IconLocation=($Target+',0')" in setup, "ícone incorporado e independente de arquivo externo")
 add("Namespace P/Invoke realmente corresponde ao tipo chamado",
-    "namespace AlphaSoftware.AutoRunner" in manager and "[AlphaSoftware.AutoRunner.NativeUi]" in manager
-    and "namespace AlphaSoftware.AutoRunner" in setup and "[AlphaSoftware.AutoRunner.SetupNativeUi]" in setup,
+    "namespace AlphaSoftware.AutoRunner" in manager and "[AlphaSoftware.AutoRunner.NativeUi]" in manager,
     "DPI/AppUserModelID não são mais chamadas silenciosamente para tipo inexistente")
 add("Janela hospedada em PowerShell declara identidade de taskbar",
     "SHGetPropertyStoreForWindow" in manager and "SetWindowAppIdentity" in manager and "PKEY_AppUserModel_ID" in manager
@@ -169,7 +135,7 @@ add("SQLBackupAndFTP pode ser localizado fora de Program Files",
     "Get-AutoRunnerFixedDriveRoots" in module and "Busca limitada no volume" in module and "Win32_Service" in module and "App Paths" in module,
     "registro/serviço/processo/App Paths precedem busca limitada em volumes")
 add("Ausência do SQLBackupAndFTP tem download oficial opt-in",
-    "Get-SqlBackupAndFTPDownloadUrl" in module and "downloadlatestversion" in module and "Baixar SQLBackupAndFTP" in manager and "$downloadSql" in setup,
+    "Get-SqlBackupAndFTPDownloadUrl" in module and "downloadlatestversion" in module and "Baixar SQLBackupAndFTP" in manager,
     "navegador só é aberto após confirmação do usuário")
 add("Remoção trata ExitCode -1 pela pós-condição",
     "$code -eq -1" in manager and "$childCode -eq -1" in read("scripts/Uninstall-SQLBackupAndFTP-Auto.ps1"),
@@ -178,8 +144,7 @@ add("Remoção trata ExitCode -1 pela pós-condição",
 add("Áreas elevadas mutáveis ficam fora do TEMP do usuário",
     "New-AutoRunnerPrivilegedScratchDirectory" in module and "$env:ProgramFiles" in module[module.find("function New-AutoRunnerPrivilegedScratchDirectory"):module.find("function Remove-AutoRunnerPrivilegedScratchDirectory")]
     and "New-AutoRunnerPrivilegedScratchDirectory -Prefix 'AlphaAutoRunner-AutomationRollback-'" in read("scripts/Install-SQLBackupAndFTP-Auto.ps1")
-    and "New-AutoRunnerPrivilegedScratchDirectory -Prefix 'AlphaAutoRunner-AutomationUninstall-'" in read("scripts/Uninstall-SQLBackupAndFTP-Auto.ps1")
-    and "return New-AutoRunnerPrivilegedScratchDirectory -Prefix $Prefix" in setup,
+    and "New-AutoRunnerPrivilegedScratchDirectory -Prefix 'AlphaAutoRunner-AutomationUninstall-'" in read("scripts/Uninstall-SQLBackupAndFTP-Auto.ps1"),
     "staging/rollback/manutenção/desinstalação elevados usam raiz privada sob Program Files")
 add("Solicitação elevada é vinculada ao conteúdo confirmado",
     "RequestSha256" in read("scripts/Install-SQLBackupAndFTP-Auto.ps1") and "ReadAllBytes($RequestFile)" in read("scripts/Install-SQLBackupAndFTP-Auto.ps1")
@@ -191,17 +156,9 @@ add("Janela hospedada fornece relaunch e ícone ao Shell",
     and manager.find("SetString(store,fmt,3,iconResource)") < manager.find("SetString(store,fmt,5,appId)"),
     "host PowerShell declara comando, nome e ícone antes do AppUserModelID")
 add("Sidebars têm fallback de rolagem para DPI alto",
-    "$sidebar.AutoScroll=$true" in manager and "$side.AutoScroll=$true" in setup,
+    "$sidebar.AutoScroll=$true" in manager,
     "controles permanecem alcançáveis em monitores baixos ou escala alta")
 
-add("Bootstrap elevado não extrai em TEMP do usuário",
-    (
-        "GetEnvironmentVariableW(L\"ProgramFiles\"" in setup_c
-        or ("RegGetValueW" in setup_c and "L\"ProgramFilesDir\"" in setup_c)
-    )
-    and "GetTempPathW" not in setup_c
-    and "AutoRunnerSetup-" in setup_c,
-    "payload temporário fica sob Program Files com DACL privada")
 updater = read("scripts/Update-AutoRunner.ps1")
 add("Updater elevado usa uma raiz privada",
     "New-AutoRunnerPrivilegedScratchDirectory -Prefix 'AlphaAutoRunner-Update-'" in updater
@@ -211,12 +168,8 @@ add("Falha de rede não adia checagem automática",
     "finally{try{Set-AutoRunnerUserSettings -LastUpdateCheckUtc" not in module
     and "Set-AutoRunnerUserSettings -LastUpdateCheckUtc" in module[module.find("function Get-AutoRunnerUpdateInfo"):module.find("function Get-AutoRunnerPropertyValue")],
     "LastUpdateCheckUtc só avança após resposta bem-sucedida")
-add("Setup principal usa layout responsivo",
-    "$rightGrid=New-Object Windows.Forms.TableLayoutPanel" in setup and "$right.AutoScroll=$true" in setup
-    and "$statusCard.Location=" not in setup and "$appCard.Location=" not in setup and "$sqlCard.Location=" not in setup,
-    "conteúdo principal sem coordenadas fixas")
 
-for rel, expected_level in (("SQLBackupAndFTP-AutoRunner.exe", "asInvoker"), ("native/setup-base.exe", "requireAdministrator")):
+for rel, expected_level in (("SQLBackupAndFTP-AutoRunner.exe", "asInvoker"),):
     try:
         info = pe_info(ROOT / rel)
         manifest = manifest_from_pe(ROOT / rel)
@@ -229,7 +182,7 @@ for rel, expected_level in (("SQLBackupAndFTP-AutoRunner.exe", "asInvoker"), ("n
 # Detect current-version drift in executable sources, not historical release notes.
 active_files = [
     ROOT / "modules/AutoRunner.Core.psm1",
-    ROOT / "scripts/Setup-Wizard.ps1",
+    ROOT / "installer/AutoRunner.iss",
     ROOT / "scripts/Manager.ps1",
     ROOT / "build/Build-Release.py",
 ]

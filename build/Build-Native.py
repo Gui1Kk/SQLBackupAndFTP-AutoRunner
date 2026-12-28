@@ -161,20 +161,6 @@ def main() -> int:
                 ["kernel32.lib", "user32.lib"],
                 "SQLBackupAndFTP AutoRunner",
             ),
-            (
-                "setup.c",
-                native / "setup-base.exe",
-                "setup.manifest",
-                ["kernel32.lib", "user32.lib", "advapi32.lib"],
-                "SQLBackupAndFTP AutoRunner Setup",
-            ),
-            (
-                "msi-bridge.c",
-                native / "SQLBackupAndFTP-AutoRunner-MsiBridge.exe",
-                "launcher.manifest",
-                ["kernel32.lib"],
-                "SQLBackupAndFTP AutoRunner MSI Bridge",
-            ),
         )
         for source, output, manifest, libraries, description in targets:
             stem = Path(source).stem
@@ -208,8 +194,6 @@ def main() -> int:
                 native,
             )
     print(root / "SQLBackupAndFTP-AutoRunner.exe")
-    print(native / "setup-base.exe")
-    print(native / "SQLBackupAndFTP-AutoRunner-MsiBridge.exe")
     return 0
 
 

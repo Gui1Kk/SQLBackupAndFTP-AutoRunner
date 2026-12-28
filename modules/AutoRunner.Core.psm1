@@ -1,6 +1,6 @@
 ﻿Set-StrictMode -Version 2.0
 
-$script:AutoRunnerVersion = '3.7.0'
+$script:AutoRunnerVersion = '3.8.0'
 $script:AutoRunnerReleaseChannel = 'Stable'
 $script:ConfigSchemaVersion = 6
 $script:DefaultSupportDir = Join-Path $env:ProgramData 'SQLBackupAndFTPAuto'
@@ -20,6 +20,8 @@ function Get-AutoRunnerDefaultTaskPath { return $script:DefaultTaskPath }
 
 $script:UserRegistryPath = 'HKCU:\Software\Alpha Software\SQLBackupAndFTP AutoRunner'
 $script:MachineRegistryPath = 'HKLM:\Software\Alpha Software\SQLBackupAndFTP AutoRunner'
+# AppId fixo do instalador (installer/AutoRunner.iss) com o sufixo _is1 do Inno Setup.
+$script:ApplicationUninstallKey = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{6B0D2B3E-5A0C-4C1B-9B55-0C9A6F0E7D31}_is1'
 
 function Get-AutoRunnerUserRegistryPath { return $script:UserRegistryPath }
 function Get-AutoRunnerMachineRegistryPath { return $script:MachineRegistryPath }
@@ -111,9 +113,6 @@ function Start-AutoRunnerApplicationMaintenance {
     if([string]::IsNullOrWhiteSpace($setup) -or -not(Test-Path -LiteralPath $setup -PathType Leaf)){throw 'Instalador local não encontrado.'}
     $executionSecurity=Test-AutoRunnerExecutionPathSecurity -ExecutablePath $setup -AllowProductFullControlPolicy
     if(-not $executionSecurity.IsSafe){throw ('O instalador local está em caminho inseguro: '+($executionSecurity.Issues -join '; '))}
-    # O Setup-Wizard elevado detecta que este executável está dentro da instalação,
-    # cria uma cópia em TEMP com ACL exclusiva e relança a manutenção. Não copiamos
-    # para LOCALAPPDATA antes da elevação, evitando uma janela TOCTOU privilegiada.
     $argument=if($Action -eq 'Repair'){'/repair'}else{'/uninstall'}
     return Start-Process -FilePath $setup -ArgumentList $argument -Verb RunAs -PassThru
 }
@@ -3176,7 +3175,7 @@ function Test-AutoRunnerInstallation {
                 Add-Check 'Entrada em Aplicativos instalados' $msiOk ("MSI $msiCode | $($appRegistration.InstallDir)")
             }
             else {
-                $appKey = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SQLBackupAndFTPAutoRunner'
+                $appKey = $script:ApplicationUninstallKey
                 $entry = Get-ItemProperty -LiteralPath $appKey -ErrorAction Stop
                 $registeredLocation = [string](Get-AutoRunnerPropertyValue -InputObject $entry -Name 'InstallLocation' -Default '')
                 $registeredUninstall = [string](Get-AutoRunnerPropertyValue -InputObject $entry -Name 'UninstallString' -Default '')

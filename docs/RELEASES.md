@@ -1,5 +1,9 @@
 # Histórico de versões
 
+## 3.8.0 — Stable
+
+Instalador novo em Inno Setup, sem PowerShell, com atualização automática a partir da 3.x e MSI de volta à release.
+
 ## 3.7.0 — Stable
 
 Reduz características que geram falso positivo de antivírus e garante uma única entrada em Aplicativos instalados.

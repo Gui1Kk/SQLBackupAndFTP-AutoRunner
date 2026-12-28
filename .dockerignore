@@ -22,5 +22,3 @@ deploy/docker/.env
 **/.env.*
 !deploy/docker/.env.example
 SQLBackupAndFTP-AutoRunner.exe
-native/setup-base.exe
-native/SQLBackupAndFTP-AutoRunner-MsiBridge.exe

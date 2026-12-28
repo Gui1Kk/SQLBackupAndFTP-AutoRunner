@@ -20,41 +20,29 @@ A política dos recursos do AutoRunner na linha 3.x é FullControl amplo conform
 
 ## Setup
 
-O Setup é um PE x64 elevado com um ZIP anexado. Ele:
+O Setup é gerado pelo Inno Setup a partir de `installer/AutoRunner.iss` e exige elevação. Ele não executa PowerShell. Em cada execução, ele:
 
-1. cria um diretório privado aleatório sob `Program Files`, com ACL exclusiva para `SYSTEM` e Administradores;
-2. extrai o ZIP interno;
-3. apaga o ZIP temporário antes da validação de completude;
-4. valida `SHA256SUMS.txt`;
-5. recusa traversal, duplicidade, arquivo ausente, arquivo injetado e hash divergente;
-6. executa `Setup-Wizard.ps1` em PowerShell 5.1 STA;
-7. limpa a área temporária.
+1. recusa instalações feitas pelo MSI, mudança de pasta e, em modo silencioso, versões mais antigas que a instalada;
+2. para a tarefa do agente remoto e os processos que usam a pasta do aplicativo;
+3. aplica a política de acesso da ADR-003 e copia os arquivos. `AutoRunner.Core.psm1` é o último: se a cópia for interrompida, a versão lida continua sendo a antiga e a tarefa AutoUpdate tenta de novo;
+4. grava o Registro e uma única entrada em **Aplicativos instalados** e remove as entradas antigas;
+5. registra as tarefas AutoUpdate e, se a máquina estiver matriculada, Remote Agent, pela API COM do Agendador.
 
-Os switches `/repair`, `/uninstall`, `/silent`, `/desktop`, `/nolaunch`, `/purgedata`, `/deferred` e `/notutorial` são reconhecidos como argumentos completos.
+A matrícula em `HKLM\...\RemoteAgent` nunca é alterada pela instalação. Se uma tarefa não puder ser registrada, o Setup termina com código `1`.
+
+Parâmetros: `/SILENT`, `/VERYSILENT`, `/update`, `/nolaunch`, `/desktop`, `/repair`, `/uninstall`, `/purgedata` e `/LOG=arquivo`. Em modo silencioso nenhuma caixa de mensagem do AutoRunner é exibida: o motivo vai para o log e o código de saída é diferente de zero (`7` quando a instalação é recusada na preparação).
 
 ## Atualização
 
-A nova instalação é copiada para:
+`Update-AutoRunner.ps1` baixa e valida o Setup e o inicia com `/silent /update /nolaunch`. O Setup não altera a automação em `ProgramData`. Ele dispara a tarefa AutoUpdate, que percebe a diferença entre a versão instalada e a de `config.json` e executa `Install-SQLBackupAndFTP-Auto.ps1 -Mode Repair`, com o rollback do próprio reparo. O alinhamento espera um backup em andamento terminar e, em caso de falha, é repetido depois de 24 horas.
 
-```text
-.<nome>.stage-<GUID>
-```
+## MSI
 
-A versão anterior é movida para:
+`installer/AutoRunner.wxs` instala os mesmos arquivos, sem agendar o AutoUpdate: em ambientes gerenciados, a atualização é feita pela ferramenta de implantação. Propriedade `PRESERVEDATA=1` mantém a automação e os dados na desinstalação.
 
-```text
-.<nome>.rollback-<GUID>
-```
+## Manutenção e scratch privilegiado
 
-Os dois diretórios ficam ao lado da instalação definitiva, garantindo o mesmo volume. A promoção usa `System.IO.Directory.Move`. Antes da troca, a árvore antiga é inspecionada sem seguir reparse points e processos que referenciam a pasta pelo executável ou pela linha de comando são encerrados.
-
-Uma exceção restaura a versão antiga. Na próxima execução, stages obsoletos são removidos e um rollback único é restaurado quando a pasta principal estiver ausente. Ambiguidade com múltiplos rollbacks falha fechada.
-
-## Auto-bloqueio e scratch privilegiado
-
-Quando o Setup preservado dentro da instalação é usado para reparar ou desinstalar, o wizard elevado externaliza o instalador para um diretório privado de nome GUID sob `Program Files`, valida estrutura e SHA-256, relança com `/deferred` e encerra a instância original antes de mover a pasta. A limpeza aceita apenas um filho imediato de `Program Files` com prefixo conhecido, sufixo GUID exato, inspeção bem-sucedida e ausência de reparse points.
-
-A interface principal não cria uma cópia elevada em `LOCALAPPDATA` nem usa `%TEMP%` do usuário como fronteira de confiança. Ela valida o Setup instalado e solicita elevação; a externalização ocorre somente após a elevação. O staging/rollback da automação e a autocópia do desinstalador seguem o mesmo padrão. Solicitações JSON que atravessam o UAC são vinculadas por SHA-256 à linha de comando e analisadas a partir do mesmo buffer validado.
+**Reparar** e **Desinstalar** no aplicativo e em **Aplicativos instalados** usam o Setup preservado na pasta de instalação. A interface valida o caminho e solicita elevação. O staging e o rollback da automação ficam em um diretório privado de nome GUID sob `Program Files`, nunca no `%TEMP%` do usuário. Solicitações JSON que atravessam o UAC são vinculadas por SHA-256 à linha de comando e analisadas a partir do mesmo buffer validado.
 
 ## Identidade visual hospedada
 

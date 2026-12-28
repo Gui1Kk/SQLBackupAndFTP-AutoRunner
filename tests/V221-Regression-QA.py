@@ -19,7 +19,6 @@ def add(name: str, passed: bool, detail: str) -> None:
     print(f"[{'PASS' if passed else 'FAIL'}] {name}: {detail}")
 
 
-setup = read("scripts/Setup-Wizard.ps1")
 manager = read("scripts/Manager.ps1")
 module = read("modules/AutoRunner.Core.psm1")
 builder = read("build/Build-Release.py")
@@ -31,18 +30,6 @@ add(
     "módulo e builder usam a fonte VERSION",
 )
 
-unsafe_ordered_foreach = re.findall(r"foreach\s*\([^\n]*\bin\s+\[ordered\]@\{", setup, flags=re.I)
-add(
-    "Sem ordered hashtable não parenthesizada em foreach",
-    not unsafe_ordered_foreach,
-    "as expressões [ordered] são parenthesizadas antes de GetEnumerator",
-)
-add(
-    "Registro da aplicação compatível com PowerShell 5.1",
-    "foreach($entry in ([ordered]@{ApplicationInstallDir=" in setup
-    and "}).GetEnumerator()){\n        New-ItemProperty -Path $uninstallKey" in setup,
-    "os dois loops críticos usam ([ordered]@{...}).GetEnumerator()",
-)
 add(
     "Tutorial usa estado compartilhado no formulário",
     "$wizard.Tag=[pscustomobject]@{" in manager

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build deterministic Setup, Portable and Source artifacts from one tree.
+"""Build Setup (Inno Setup), MSI (WiX), Portable and Source artifacts from one tree.
 
 The release version is read from VERSION. Runtime packages contain only the
 allow-listed production payload. The source ZIP contains the auditable project
@@ -14,12 +14,12 @@ import os
 import re
 import shutil
 import stat
-import struct
+import subprocess
 import tempfile
+import uuid
 import zipfile
 from pathlib import Path, PurePosixPath
 
-MAGIC = b"ALPHASETUPZIP01!"
 FIXED_DT = (2026, 1, 1, 0, 0, 0)
 RUNTIME_ROOT_FILES = (
     "SQLBackupAndFTP-AutoRunner.exe",
@@ -35,7 +35,6 @@ RUNTIME_FILES = (
     "assets/AutoRunner.ico",
     "assets/AutoRunner.png",
     "modules/AutoRunner.Core.psm1",
-    "scripts/Setup-Wizard.ps1",
     "scripts/Install-SQLBackupAndFTP-Auto.ps1",
     "scripts/Uninstall-SQLBackupAndFTP-Auto.ps1",
     "scripts/Manager.ps1",
@@ -65,7 +64,7 @@ SOURCE_ROOT_FILES = (
     "vercel.json",
     "tsconfig.json",
 )
-SOURCE_DIRS = (".github", "api", "agent", "apps", "assets", "build", "contracts", "deploy", "docs", "modules", "native", "scripts", "services", "tests")
+SOURCE_DIRS = (".github", "api", "agent", "apps", "assets", "build", "contracts", "deploy", "docs", "installer", "modules", "native", "scripts", "services", "tests")
 CONTROL_PLANE_ROOT_FILES = {
     ".dockerignore", ".npmrc", "LICENSE", "README.md", "RELEASE_CHANNEL", "VERSION",
     "package.json", "package-lock.json", "tsconfig.json", "vercel.json",
@@ -73,8 +72,6 @@ CONTROL_PLANE_ROOT_FILES = {
 CONTROL_PLANE_DIRS = ("api/", "apps/", "assets/", "contracts/", "deploy/", "docs/", "services/")
 SOURCE_EXCLUDED_NAMES = {
     "SQLBackupAndFTP-AutoRunner.exe",
-    "setup-base.exe",
-    "SQLBackupAndFTP-AutoRunner-MsiBridge.exe",
 }
 SOURCE_EXCLUDED_DIRS = {
     "__pycache__",
@@ -364,18 +361,49 @@ def add_external_hash(artifact: Path) -> tuple[str, Path]:
     return digest, hash_path
 
 
+def find_iscc() -> str:
+    candidates = [os.environ.get("ISCC", ""), shutil.which("ISCC.exe") or ""]
+    for variable in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"):
+        base = os.environ.get(variable)
+        if base:
+            candidates.append(str(Path(base) / ("Programs" if variable == "LOCALAPPDATA" else "") / "Inno Setup 6" / "ISCC.exe"))
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file():
+            return candidate
+    raise SystemExit("ISCC.exe (Inno Setup 6.7 ou mais novo) não encontrado. Instale o Inno Setup ou defina a variável ISCC.")
+
+
+def msi_product_code(label: str) -> str:
+    # The seed keeps the legacy 'Alpha Software' text so rebuilt versions keep their ProductCode.
+    raw = bytearray(hashlib.sha256(f"Alpha Software|SQLBackupAndFTP AutoRunner|{label}".encode()).digest()[:16])
+    raw[6] = (raw[6] & 0x0F) | 0x50
+    raw[8] = (raw[8] & 0x3F) | 0x80
+    return "{" + str(uuid.UUID(bytes_le=bytes(raw))).upper() + "}"
+
+
+def write_installed_manifest(stage: Path, version: str) -> None:
+    files = [
+        {"Path": path.relative_to(stage).as_posix(), "Sha256": sha256(path), "Length": path.stat().st_size}
+        for path in sorted((p for p in stage.rglob("*") if p.is_file()), key=lambda p: p.relative_to(stage).as_posix().casefold())
+    ]
+    document = {"Product": "SQLBackupAndFTP AutoRunner", "Version": version, "Files": files}
+    (stage / "manifest.json").write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+
 def build(root: Path, output: Path) -> dict[str, object]:
     root = root.resolve()
     output = output.resolve()
     version = read_version(root)
     channel = read_release_channel(root)
     label = release_label(version, channel)
-    setup_base = root / "native" / "setup-base.exe"
     launcher = root / "SQLBackupAndFTP-AutoRunner.exe"
-    for required in (setup_base, launcher):
-        assert_no_reparse_point(required, root)
-        if not required.is_file() or required.read_bytes()[:2] != b"MZ":
-            raise FileNotFoundError(f"Binário nativo ausente ou inválido: {required}")
+    assert_no_reparse_point(launcher, root)
+    if not launcher.is_file() or launcher.read_bytes()[:2] != b"MZ":
+        raise FileNotFoundError(f"Binário nativo ausente ou inválido: {launcher}")
+    iscc = find_iscc()
+    wix = shutil.which("wix")
+    if not wix:
+        raise SystemExit("WiX 5 não encontrado. Instale com: dotnet tool install --global wix --version 5.0.2")
     output.mkdir(parents=True, exist_ok=True)
     manifest: dict[str, object] = {
         "product": "SQLBackupAndFTP AutoRunner",
@@ -391,25 +419,48 @@ def build(root: Path, output: Path) -> dict[str, object]:
         runtime_stage = temporary / "runtime"
         runtime_stage.mkdir()
         runtime_inventory = stage_entries(collect_runtime(root), runtime_stage, "SHA256SUMS.txt")
-        payload_zip = temporary / "payload.zip"
-        make_zip(runtime_stage, payload_zip)
-        payload_check = verify_inventory_zip(payload_zip, "SHA256SUMS.txt")
-        if not payload_check["valid"]:
-            raise RuntimeError(f"Payload inválido: {payload_check['issues']}")
 
+        # The installed tree is validated by manifest.json: the installer adds its own
+        # files to that folder, so the strict package inventory cannot be used there.
+        setup_stage = temporary / "setup"
+        shutil.copytree(runtime_stage, setup_stage)
+        (setup_stage / "SHA256SUMS.txt").unlink()
+        write_installed_manifest(setup_stage, version)
         setup = output / f"SQLBackupAndFTP-AutoRunner-Setup-v{label}.exe"
-        setup_tmp = setup.with_suffix(setup.suffix + ".tmp")
-        with setup_tmp.open("wb") as stream:
-            base_bytes = setup_base.read_bytes()
-            payload = payload_zip.read_bytes()
-            overlay_pad = b"\x00" * ((-(len(base_bytes) + len(payload))) % 8)
-            stream.write(base_bytes)
-            if overlay_pad:
-                stream.write(overlay_pad)
-            stream.write(payload)
-            stream.write(MAGIC)
-            stream.write(struct.pack("<Q", len(payload)))
-        os.replace(setup_tmp, setup)
+        subprocess.run(
+            [
+                iscc,
+                "/Qp",
+                f"/DAppVersion={version}",
+                f"/DStage={setup_stage}",
+                f"/DOutputDir={output}",
+                f"/DOutputName={setup.stem}",
+                str(root / "installer" / "AutoRunner.iss"),
+            ],
+            check=True,
+        )
+
+        msi = output / f"SQLBackupAndFTP-AutoRunner-v{label}-x64.msi"
+        subprocess.run(
+            [
+                wix,
+                "build",
+                "-arch",
+                "x64",
+                "-pdbtype",
+                "none",
+                "-d",
+                f"AppVersion={version}",
+                "-d",
+                f"ProductCode={msi_product_code(label)}",
+                "-d",
+                f"Stage={setup_stage}",
+                str(root / "installer" / "AutoRunner.wxs"),
+                "-o",
+                str(msi),
+            ],
+            check=True,
+        )
 
         portable_root_name = f"SQLBackupAndFTP-AutoRunner-v{label}"
         portable_root = temporary / portable_root_name
@@ -440,7 +491,7 @@ def build(root: Path, output: Path) -> dict[str, object]:
         control_plane = output / f"SQLBackupAndFTP-AutoRunner-v{label}-ControlPlane.zip"
         make_zip(control_plane_root, control_plane)
 
-        for artifact, kind in ((setup, "setup"), (portable, "portable"), (source, "source"), (control_plane, "control-plane")):
+        for artifact, kind in ((setup, "setup"), (msi, "msi"), (portable, "portable"), (source, "source"), (control_plane, "control-plane")):
             digest, hash_file = add_external_hash(artifact)
             manifest["files"][artifact.name] = {
                 "kind": kind,
@@ -450,7 +501,6 @@ def build(root: Path, output: Path) -> dict[str, object]:
             }
         manifest["payload"] = {
             "files": len(runtime_inventory),
-            "setupBaseSha256": sha256(setup_base),
             "launcherSha256": sha256(launcher),
         }
         manifest["source"] = {"files": len(source_inventory)}

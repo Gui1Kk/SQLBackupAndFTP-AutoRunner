@@ -6,7 +6,7 @@
   <img alt="Windows Agent" src="https://img.shields.io/badge/Agent-Windows%20x64-0078D4">
   <img alt="Control Plane" src="https://img.shields.io/badge/Control%20Plane-Docker-2496ED">
   <img alt="Node" src="https://img.shields.io/badge/Node-24%20LTS-339933">
-  <img alt="Version" src="https://img.shields.io/badge/version-3.7.0-1F6FEB">
+  <img alt="Version" src="https://img.shields.io/badge/version-3.8.0-1F6FEB">
 </p>
 
 ## Instalar no Windows
@@ -19,6 +19,11 @@ Baixe o [instalador para Windows x64](https://autorunner-sql.vercel.app/download
 
 > [!IMPORTANT]
 > O instalador distribuído nesta release não tem assinatura Authenticode. Em cada ambiente, valide instalação, reinicialização, backup no destino e restauração antes de uso crítico.
+
+## O que há na 3.8
+
+- **Instalador novo** (Inno Setup), em português, sem PowerShell e com uma única entrada em **Aplicativos instalados**. A atualização a partir da 3.x é automática e mantém configurações e matrícula.
+- **MSI** de volta à release, para implantação corporativa. Não instale o EXE e o MSI na mesma máquina.
 
 ## O que há na 3.7
 
@@ -72,12 +77,13 @@ REST   GraphQL   WSS
 
 PostgreSQL é a fonte de verdade de comandos, inventário, auditoria e outbox. A entrega ao agente é assíncrona e tolera reconexão.
 
-## Artefatos 3.7.0
+## Artefatos 3.8.0
 
-- `SQLBackupAndFTP-AutoRunner-Setup-v3.7.0.exe` para instalação, atualização e reparo no Windows x64.
-- `SQLBackupAndFTP-AutoRunner-v3.7.0-Portable.zip` para uso portátil.
-- `SQLBackupAndFTP-AutoRunner-v3.7.0-Source.zip` com o código-fonte empacotado (incluindo `deploy/docker` e `deploy/windows` para deploy independente com Docker).
-- `SQLBackupAndFTP-AutoRunner-v3.7.0-ControlPlane.zip` com o pacote pronto de deploy do Control Plane e da Central Web.
+- `SQLBackupAndFTP-AutoRunner-Setup-v3.8.0.exe` para instalação, atualização e reparo no Windows x64.
+- `SQLBackupAndFTP-AutoRunner-v3.8.0-x64.msi` para implantação corporativa (`msiexec /i arquivo.msi /qn`).
+- `SQLBackupAndFTP-AutoRunner-v3.8.0-Portable.zip` para uso portátil.
+- `SQLBackupAndFTP-AutoRunner-v3.8.0-Source.zip` com o código-fonte empacotado (incluindo `deploy/docker` e `deploy/windows` para deploy independente com Docker).
+- `SQLBackupAndFTP-AutoRunner-v3.8.0-ControlPlane.zip` com o pacote pronto de deploy do Control Plane e da Central Web.
 - `RELEASE-MANIFEST.json`, `SHA256SUMS.txt` e arquivos `*.sha256.txt` para conferir a integridade dos binários antes de executá-los.
 
 ## Control Plane
@@ -188,12 +194,11 @@ python tests/ControlPlane-Syntax-QA.py
 python tests/ControlPlane-Contract-QA.py
 node --test tests/control-plane.unit.test.mjs
 python tests/Behavioral-Model.py
-python tests/Upgrade-Transaction-Model.py
 python tests/State-Machine-Fuzz.py --iterations 100000 --seed 20260807
 python build/Build-Release.py --root . --output dist
 ```
 
-O gate nativo Windows continua em `scripts/Invoke-QA.ps1`.
+O gate nativo Windows continua em `scripts/Invoke-QA.ps1`. O ciclo do instalador é validado por `tests/Setup-Lifecycle-QA.ps1`, numa máquina descartável.
 
 ## Documentação 3.x
 

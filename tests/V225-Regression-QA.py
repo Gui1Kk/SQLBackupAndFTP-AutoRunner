@@ -38,26 +38,21 @@ def manifest_from_pe(path: Path) -> str:
 version=read('VERSION').strip()
 module=read('modules/AutoRunner.Core.psm1');builder=read('build/Build-Release.py');native_builder=read('build/Build-Native.py')
 norm_native=native_builder.replace("'",'"')
-setup_c=read('native/setup.c');setup_ps=read('scripts/Setup-Wizard.ps1');manager=read('scripts/Manager.ps1')
+manager=read('scripts/Manager.ps1')
 add(f'Versão única {version}', f"$script:AutoRunnerVersion = '{version}'" in module and ('read_version(root)' in builder or f'VERSION = "{version}"' in builder), 'módulo e build alinhados')
 add('Linker não mescla UAC automaticamente', '"/manifestuac:no"' in norm_native and norm_native.count('"/manifestuac:no"')==1, 'flag aplicada à lista comum dos executáveis')
 add('Build nativo reprodutível', '"/timestamp' not in norm_native and '"/Brepro"' in norm_native, 'timestamp PE derivado do conteúdo')
 add('Binários nativos usam o CRT padrão', all(t in norm_native for t in ('"/MT"','"/GS"','"/guard:cf"')) and '/nodefaultlib' not in norm_native and not list((ROOT/'native').glob('*.def')), 'sem PE mínimo que dispare heurística de antivírus')
-for rel,level in [('SQLBackupAndFTP-AutoRunner.exe','asInvoker'),('native/setup-base.exe','requireAdministrator')]:
+for rel,level in [('SQLBackupAndFTP-AutoRunner.exe','asInvoker')]:
     try:
         text=manifest_from_pe(ROOT/rel);ET.fromstring(text)
         add(f'Manifesto XML válido: {rel}', True, level)
         add(f'Execution level não namespaceado: {rel}', f'level="{level}"' in text and 'ms_asmv1:level' not in text, 'atributo obrigatório preservado')
     except Exception as exc:add(f'Manifesto XML válido: {rel}',False,str(exc))
-add('Payload e runtime do Setup separados', ('g_payload[32768]' in setup_c and 'ALPHA_SETUP_TEMP_ROOT' in setup_c and "Join-Path $env:ALPHA_SETUP_TEMP_ROOT 'runtime'" in setup_c) or ('ALPHA_PAYLOAD_DIR' in setup_c and 'ALPHA_PAYLOAD_ZIP' in setup_c and 'scripts\\\\Setup-Wizard.ps1' in setup_c), 'host/runtime separado do payload verificado')
-add('Setup não gera host dentro do payload', "$hostExe=Join-Path $root 'SQLBackupAndFTP-AutoRunner.SetupHost.exe'" not in setup_c, 'mutação eliminada')
-add('Limpeza inclui payload e runtime', 'Remove-Item -LiteralPath $env:ALPHA_SETUP_TEMP_ROOT -Recurse -Force' in setup_c or ('Remove-Item -LiteralPath $env:ALPHA_PAYLOAD_ZIP -Force' in setup_c and 'Remove-Item -LiteralPath $env:ALPHA_PAYLOAD_DIR -Force' in setup_c), 'raiz privada removida após o encerramento')
-add('Sidebar usa layout responsivo', '$sideLayout=New-Object Windows.Forms.TableLayoutPanel' in setup_ps and '$stepsPanel=New-Object Windows.Forms.TableLayoutPanel' in setup_ps, 'sem bloco monolítico de texto')
 # Regex character classes such as [^\r\n] are legitimate; only string literals with C-style escapes are flagged.
-add('Etapas sem C-style newline literal', all('\\r\\n' not in text.replace('[^\\r\\n]', '') for text in (setup_ps, manager)), 'PowerShell usa controles separados ou `r`n')
-add('Logo usa PNG original sem travar o arquivo', "assets\\AutoRunner.png" in setup_ps and '[IO.File]::ReadAllBytes($logoPath)' in setup_ps and '[IO.File]::ReadAllBytes($mainLogoPath)' in manager and all('[Drawing.Image]::FromStream(' in text and '[Drawing.Image]::FromFile(' not in text for text in (setup_ps, manager)), 'PNG carregado via MemoryStream, sem Icon.ToBitmap')
-add('Ícone usa construtor explícito', '[Drawing.Icon]::new($icon)' in setup_ps and '[Drawing.Icon]::new($mainIconPath)' in manager, 'overload não ambíguo')
-add('Título lateral não depende de AutoSize', "$sideTitle.Dock='Fill'" in setup_ps and '$sideTitle.AutoEllipsis=$true' in setup_ps, 'texto respeita largura disponível')
+add('Etapas sem C-style newline literal', all('\\r\\n' not in text.replace('[^\\r\\n]', '') for text in (manager,)), 'PowerShell usa controles separados ou `r`n')
+add('Logo usa PNG original sem travar o arquivo', '[IO.File]::ReadAllBytes($mainLogoPath)' in manager and all('[Drawing.Image]::FromStream(' in text and '[Drawing.Image]::FromFile(' not in text for text in (manager,)), 'PNG carregado via MemoryStream, sem Icon.ToBitmap')
+add('Ícone usa construtor explícito', '[Drawing.Icon]::new($mainIconPath)' in manager, 'overload não ambíguo')
 
 result={'suite':'V225-Regression-QA','passed':sum(r['passed'] for r in RESULTS),'failed':sum(not r['passed'] for r in RESULTS),'results':RESULTS}
 out=ROOT/'test-results';out.mkdir(exist_ok=True);(out/'V225-Regression-QA.json').write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')

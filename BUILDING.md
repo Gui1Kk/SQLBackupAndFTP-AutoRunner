@@ -10,7 +10,8 @@ Os artefatos finais são exclusivamente Windows x64. Os PE nativos usam o CRT es
 - Node.js 24 LTS e `npm` (validação de sintaxe, testes unitários do Control Plane e scripts de deploy/migração);
 - `clang-cl` e `lld-link` no `PATH`, com as bibliotecas do Visual C++ (Build Tools 2022) e do Windows SDK instaladas;
 - Windows PowerShell 5.1 para QA nativo;
-- WiX Toolset v4 somente para MSI;
+- Inno Setup 6.7.3 (`winget install JRSoftware.InnoSetup`) para o Setup. `ISCC.exe` é procurado na variável `ISCC`, no `PATH` e em `Program Files`;
+- WiX Toolset 5.0.2 (`dotnet tool install --global wix --version 5.0.2`) para o MSI;
 - certificado de Code Signing somente para assinatura.
 
 Nenhum host é compilado na máquina do cliente. Os executáveis nativos são gerados durante o build oficial.
@@ -25,10 +26,11 @@ python .\build\Build-Release.py --root . --output .\dist
 Artefatos:
 
 ```text
-dist\SQLBackupAndFTP-AutoRunner-Setup-v3.7.0.exe
-dist\SQLBackupAndFTP-AutoRunner-v3.7.0-Portable.zip
-dist\SQLBackupAndFTP-AutoRunner-v3.7.0-Source.zip
-dist\SQLBackupAndFTP-AutoRunner-v3.7.0-ControlPlane.zip
+dist\SQLBackupAndFTP-AutoRunner-Setup-v3.8.0.exe
+dist\SQLBackupAndFTP-AutoRunner-v3.8.0-x64.msi
+dist\SQLBackupAndFTP-AutoRunner-v3.8.0-Portable.zip
+dist\SQLBackupAndFTP-AutoRunner-v3.8.0-Source.zip
+dist\SQLBackupAndFTP-AutoRunner-v3.8.0-ControlPlane.zip
 dist\RELEASE-MANIFEST.json
 dist\SHA256SUMS.txt
 ```
@@ -52,16 +54,15 @@ python .\tests\ControlPlane-Syntax-QA.py
 python .\tests\ControlPlane-Contract-QA.py
 node --test .\tests\control-plane.unit.test.mjs
 python .\tests\Behavioral-Model.py
-python .\tests\Upgrade-Transaction-Model.py
 python .\tests\State-Machine-Fuzz.py --iterations 100000 --seed 20260807
 ```
 
 ## QA dos pacotes
 
 ```powershell
-python .\tests\Setup-Installer-QA.py .\dist\SQLBackupAndFTP-AutoRunner-Setup-v3.7.0.exe
-python .\tests\Release-Package-QA.py .\dist\SQLBackupAndFTP-AutoRunner-v3.7.0-Portable.zip .\dist\SQLBackupAndFTP-AutoRunner-v3.7.0-Portable.zip.sha256.txt
-python .\tests\Source-Package-QA.py .\dist\SQLBackupAndFTP-AutoRunner-v3.7.0-Source.zip .\dist\SQLBackupAndFTP-AutoRunner-v3.7.0-Source.zip.sha256.txt
+python .\tests\Setup-Installer-QA.py .\dist\SQLBackupAndFTP-AutoRunner-Setup-v3.8.0.exe
+python .\tests\Release-Package-QA.py .\dist\SQLBackupAndFTP-AutoRunner-v3.8.0-Portable.zip .\dist\SQLBackupAndFTP-AutoRunner-v3.8.0-Portable.zip.sha256.txt
+python .\tests\Source-Package-QA.py .\dist\SQLBackupAndFTP-AutoRunner-v3.8.0-Source.zip .\dist\SQLBackupAndFTP-AutoRunner-v3.8.0-Source.zip.sha256.txt
 ```
 
 ## QA no Windows
@@ -74,22 +75,26 @@ powershell.exe -NoLogo -NoProfile -STA -ExecutionPolicy Bypass -File .\scripts\M
 powershell.exe -NoLogo -NoProfile -STA -ExecutionPolicy Bypass -File .\scripts\Manager.ps1 -Action TutorialSmoke
 ```
 
-## Reprodutibilidade
-
-`Build-Native.py` usa `/Brepro`, que deriva o timestamp PE do conteúdo. O resultado depende da versão do LLVM e do Visual C++. `Build-Release.py` ordena entradas, fixa timestamps ZIP e usa uma allowlist de produção. Duas execuções sobre a mesma árvore devem produzir bytes idênticos para Setup, Portable e Source.
-
-## MSI
+Numa máquina **descartável** (Windows Sandbox ou VM), valide o ciclo do instalador contra a versão anterior:
 
 ```powershell
-powershell.exe -NoLogo -NoProfile -STA -ExecutionPolicy Bypass -File .\build\Build-MSI.ps1 -RunQA
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Setup-Lifecycle-QA.ps1 -Setup NOVO.exe -PreviousSetup ANTERIOR.exe -Version 3.8.0 -Msi NOVO.msi -TimeoutSeconds 900 -IUnderstandThisMachineIsDisposable
 ```
 
-O build MSI recompila os três executáveis nativos antes de montar o payload.
+O teste instala, atualiza com uma matrícula sintética, repara, desinstala e apaga os dados do AutoRunner. No Windows Sandbox, o serviço do Windows Installer é lento: rode a parte do MSI separada, com `-MsiOnly`.
+
+## Reprodutibilidade
+
+`Build-Native.py` usa `/Brepro`, que deriva o timestamp PE do conteúdo. O resultado depende da versão do LLVM e do Visual C++. `Build-Release.py` ordena entradas, fixa timestamps ZIP e usa uma allowlist de produção. Duas execuções sobre a mesma árvore devem produzir bytes idênticos para Setup, Portable, Source e ControlPlane. O MSI muda a cada build porque o WiX gera um código de pacote novo; publique o arquivo cujo hash foi registrado.
+
+## Instaladores
+
+`Build-Release.py` compila `installer/AutoRunner.iss` (Setup) e `installer/AutoRunner.wxs` (MSI). Nenhum dos dois executa PowerShell. O `AppId` do Inno e o `UpgradeCode` do MSI são permanentes: mudar qualquer um deles quebra a atualização.
 
 ## Assinatura
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build\Sign-Release.ps1 -Path .\dist\SQLBackupAndFTP-AutoRunner-Setup-v3.7.0.exe -CertificateThumbprint SEU_THUMBPRINT
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build\Sign-Release.ps1 -Path .\dist\SQLBackupAndFTP-AutoRunner-Setup-v3.8.0.exe -CertificateThumbprint SEU_THUMBPRINT
 ```
 
 Para assinar também os arquivos internos, siga `docs/DIAGNOSTICO_ANTIVIRUS.md`.

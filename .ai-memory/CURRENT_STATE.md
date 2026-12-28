@@ -2,6 +2,15 @@
 
 Atualizado em 2026-12-28.
 
+## Em andamento: v3.8.0 (branch `release/3.8.0`, não publicada)
+
+- Última release publicada: **3.7.0**. A issue #74 continua aberta.
+- Pronto: Setup em Inno Setup (`installer/AutoRunner.iss`), alinhamento da automação em `Check-Updates.ps1`, suítes adaptadas, CI e documentação. O ciclo do EXE passou no Windows Sandbox (instalar, atualizar da 3.7.0, reparar e remover).
+- **Bloqueio:** `msiexec /i` do MSI (`installer/AutoRunner.wxs`) falhou com código `1603` no Sandbox. A causa não foi investigada; rode com `/l*v` para obter o log.
+- Falta antes de publicar: corrigir e validar o MSI, recompilar `dist`, repetir as suítes depois das últimas edições (documentação, CI, `Sign-Release.ps1`), verificação do Defender, `Invoke-QA -Integration`, trocar os hashes provisórios de `downloads/` (zeros no MSI e valores da 3.7.0 nos demais) e testar o AutoUpdate real.
+- A automação da 3.7.0 falhou em uma de duas execuções no teste do Sandbox (`Validação final encontrou falhas`, codigo 1); a causa não foi identificada.
+- v3.9.0: branch `feat/3.9.0` só tem a dependência `uqr` (QR Code). v4.0.0 e v4.5.0 (Rust): não iniciadas.
+
 ## Marco
 
 - `/download/windows` entrega diretamente o instalador estável mais recente. Se a API do GitHub estiver indisponível, a Central consulta a página oficial da última release no servidor.

@@ -45,13 +45,14 @@ python ..\AutoRunner-sign\build\Build-Release.py --root ..\AutoRunner-sign --out
 .\build\Sign-Release.ps1 -Path ..\AutoRunner-sign\dist -CertificateThumbprint SEU_THUMBPRINT
 ```
 
-`setup-base.exe` fica fora da primeira etapa: ele recebe o pacote no fim do arquivo e só pode ser assinado depois de montado. Depois da primeira release assinada, o updater recusa versões sem assinatura da mesma cadeia.
+Desde a 3.8, o Setup é gerado pelo Inno Setup e não executa PowerShell. Depois da primeira release assinada, o updater recusa versões sem assinatura da mesma cadeia.
 
 ## Entrada em Aplicativos instalados
 
 | Chave em `HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall` | Quando existe |
 |---|---|
-| `SQLBackupAndFTPAutoRunner` | Aplicativo instalado pelo `Setup.exe` |
+| `{6B0D2B3E-5A0C-4C1B-9B55-0C9A6F0E7D31}_is1` | Aplicativo instalado pelo `Setup.exe` da 3.8 em diante |
+| `SQLBackupAndFTPAutoRunner` | Aplicativo instalado pelo `Setup.exe` até a 3.7; removida na atualização |
 | `SQLBackupAndFTPAuto` | Somente automação instalada pelo pacote portátil, sem o aplicativo |
 
 A duplicidade ocorria quando o `Setup.exe` era usado depois do pacote portátil: a segunda chave ficava órfã. Agora ela é removida na instalação, no reparo, na atualização e na desinstalação.

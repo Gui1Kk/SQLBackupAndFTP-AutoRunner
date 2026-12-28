@@ -8,7 +8,7 @@ def rd(p): return (ROOT/p).read_text(encoding='utf-8-sig')
 def add(n,p,d): R.append({'name':n,'passed':bool(p),'detail':d}); print(f"[{'PASS' if p else 'FAIL'}] {n}: {d}")
 version=rd('VERSION').strip(); channel=rd('RELEASE_CHANNEL').strip()
 add('Versão estável da linha 3',tuple(map(int,version.split('.'))) >= (3,0,1) and version.startswith('3.') and channel.upper()=='STABLE',f'{version}-{channel}')
-manager=rd('scripts/Manager.ps1'); core=rd('modules/AutoRunner.Core.psm1'); runner=rd('scripts/Run-SQLBackupAndFTPJob.ps1'); setup=rd('scripts/Setup-Wizard.ps1'); winqa=rd('scripts/Invoke-QA.ps1')
+manager=rd('scripts/Manager.ps1'); core=rd('modules/AutoRunner.Core.psm1'); runner=rd('scripts/Run-SQLBackupAndFTPJob.ps1'); winqa=rd('scripts/Invoke-QA.ps1')
 
 # Bootstrap must accept the current canonical config schema before importing the module.
 core_schema_match=re.search(r"\$script:ConfigSchemaVersion\s*=\s*(\d+)",core)
@@ -54,7 +54,7 @@ eff_start=core.find('function Get-AutoRunnerProductEffectiveFullControlSidList')
 add('Validador efetivo exclui placeholder CREATOR OWNER',"$_ -ne 'S-1-3-0'" in eff,'filhos recebem ACL materializada')
 add('Aplicação normaliza ACL herdada dos filhos',"'/reset','/T','/C','/Q'" in core,'staging antigo não preserva ACL protegida')
 add('QA Windows exercita política FullControl real','ACL FullControl 3.0.1 real em ProgramData' in winqa and 'Set-AutoRunnerProductFullControlAcl -Path $aclDir' in winqa,'gate integrado administrativo')
-add('Mensagens operacionais usam 3.0.1','3.0.0-RC não conforme' not in core and 'política 3.0.0-RC' not in setup,'sem gate antigo')
+add('Mensagens operacionais usam 3.0.1','3.0.0-RC não conforme' not in core,'sem gate antigo')
 
 # Verify every advanced switch shown in UI has an implementation path.
 exec_props=['StartupDelayMinutes','MinimumIntervalHours','RetryCount','RetryDelayMinutes','RetryOnCliError','ServiceWaitSeconds','SqlServiceWaitSeconds','SqlServiceWaitMode','ExecutionTimeLimitHours','PostJobDelaySeconds','StopOnFirstFailure','TaskRestartOnFailure','TaskRestartCount','TaskRestartIntervalMinutes']
@@ -92,11 +92,9 @@ add('Core: Export-AutoRunnerDiagnostics aceita apenas Cloud Files no destino (On
 import_doc_fn=core[core.find('function ConvertTo-SqlBakImportDocument'):core.find('function Save-SqlBakJobConfig')]
 add('Core: ConvertTo-SqlBakImportDocument preserva weekdays array e normaliza barra SQL','ConvertTo-SqlBakArrayValue' in import_doc_fn and 'ConvertTo-SqlBakServerName' in import_doc_fn,"weekdays + databases + /->\\")
 add('Core: ConvertTo-AutoRunnerReleaseDescriptor tolera Tag vazio','[AllowEmptyString()]' in core[core.find('function ConvertTo-AutoRunnerReleaseDescriptor'):core.find('function Compare-AutoRunnerReleaseDescriptor')],'sem ParameterBindingValidationException')
-add('Updater & Setup: /update, WindowStyle Hidden, validação VERSION e LaunchSafe',"'/update'" in rd('scripts/Update-AutoRunner.ps1') and "'-WindowStyle','Hidden','-File',$updater" in manager and 'installedVersionText -cne $version' in setup,'update silencioso/interativo endurecido')
+add('Updater & Setup: /update, WindowStyle Hidden, validação VERSION e LaunchSafe',"'/update'" in rd('scripts/Update-AutoRunner.ps1') and "'-WindowStyle','Hidden','-File',$updater" in manager,'update silencioso/interativo endurecido')
 add('Central Web: UTC<->Local agendamento, seleção em lote Máquinas/Clientes e duplo clique modal',all(x in app_js for x in ('utcIsoToLocalInput','localInputToUtcIso','modalPointerDownOnBackdrop','lastModalBackdropClickAt','machineSelectMode','clientSelectMode')) and all(x in index_html for x in ('machineSelectControls','clientSelectControls')),'UI e fuso horário consistentes')
-add('Registry guarda Test-Path antes de New-Item -Force','if(-not(Test-Path -LiteralPath $machineKey)){New-Item -Path $machineKey -Force' in setup and 'if(-not(Test-Path -LiteralPath $uninstallKey)){New-Item -Path $uninstallKey -Force' in setup and 'if (-not (Test-Path -LiteralPath $script:UserRegistryPath)) { New-Item -Path $script:UserRegistryPath -Force' in core and 'if (-not (Test-Path -LiteralPath $key)) { New-Item -Path $key -Force' in core,'subchaves como RemoteAgent preservadas no upgrade')
-inst_app=setup[setup.find('function Install-Application'):setup.find('function Uninstall-Application')]
-add('Setup-Wizard repara/reinicia RemoteAgent em todo upgrade (não só auto-update)',inst_app.find('$hasRemoteIdentity') < inst_app.find('if($isAutoUpdate){',inst_app.find('Register-AutoRunnerAutoUpdateTask')),'reparo/restart incondicional fora de if($isAutoUpdate)')
+add('Registry guarda Test-Path antes de New-Item -Force','if (-not (Test-Path -LiteralPath $script:UserRegistryPath)) { New-Item -Path $script:UserRegistryPath -Force' in core and 'if (-not (Test-Path -LiteralPath $key)) { New-Item -Path $key -Force' in core,'subchaves como RemoteAgent preservadas no upgrade')
 manifest_fn=core[core.find('function Test-AutoRunnerManifest'):core.find('\nfunction ',core.find('function Test-AutoRunnerManifest')+10)]
 add('Test-AutoRunnerManifest não exige scripts/Invoke-QA.ps1 em produção',"'scripts/Invoke-QA.ps1'" not in manifest_fn and "'scripts/Export-Diagnostics.ps1'" in manifest_fn,'runtime de produção sem QA')
 add('Install-RemoteAgentTask valida identidade e Start-RemoteAgentLoop loga erro de partida','Get-RemoteAgentIdentity' in remote_agent[remote_agent.find('function Install-RemoteAgentTask'):remote_agent.find('function Uninstall-RemoteAgentTask')] and "Write-RemoteAgentLog 'Remote Agent encerrado: identidade HKLM" in remote_agent,'sem falso sucesso de reparo')
@@ -105,7 +103,7 @@ add('C4: Show-ConfigurationDialog usa -Quick e Runspace async sem travar UI','Ge
 add('C5: RemoteAgent cache TTL, background tasks, poda de cache e Resolve-AgentNativeJobId','Start-AsyncJobCommandTask' in remote_agent and 'Start-AsyncJobEnvironmentPrewarmTask' in remote_agent and 'Optimize-AgentCacheRecord' in remote_agent and 'JOB_NOT_FOUND' in remote_agent[remote_agent.find('function Resolve-AgentNativeJobId'):remote_agent.find('function Start-AgentBackgroundTask')],'60s TTL + AGT-13 + compactação + CLI fallback')
 diag_tail=diag_fn[diag_fn.find('New-Item -ItemType Directory -Path $destFull'):]
 add('Core: Export-AutoRunnerDiagnostics permite Cloud Files também na verificação final do destino','-AllowCloudFilesReparsePoint' in diag_tail,'linha final de validação OneDrive corrigida')
-add('Upgrade in-place: Manager/Updater/Tasks saem do diretório do app e Setup usa fallback transacional',"-WorkingDirectory $env:ProgramFiles" in manager and "SetCurrentDirectory($env:ProgramFiles)" in rd('scripts/Update-AutoRunner.ps1') and 'Sync-ApplicationDirectoryInPlace' in setup and 'Suspend-ApplicationScheduledTasks' in setup,'lock/CWD + suspensão de tarefas + fallback seguro')
+add('Upgrade in-place: Manager/Updater/Tasks saem do diretório do app',"-WorkingDirectory $env:ProgramFiles" in manager and "SetCurrentDirectory($env:ProgramFiles)" in rd('scripts/Update-AutoRunner.ps1'),'sem lock de diretório corrente')
 add('v3.6.0: RemoteAgent expõe automação, download ZIP de diagnóstico e logs locais seguros',all(x in remote_agent for x in ('automationManage = $true','diagnosticsDownload = $true','localLogs = $true','function Get-AgentAutomationStatus','function Start-AsyncAutomationCommandTask','function Start-AsyncLocalLogsTask','function Resolve-AgentLocalLogPath')),'capabilities + ciclo completo + path guard')
 add('v3.6.0: Control Plane + OpenAPI + Central Web expõem automação remota, ZIP download e logs locais',all(x in routes_ts for x in ('/api/v1/machines/:machineId/automation/configure','/api/v1/commands/:commandId/diagnostic-download','/api/v1/machines/:machineId/local-logs/list')) and all(x in app_js for x in ('openAutomationConfigurator','triggerMachineDiagnosticDownload','openMachineLocalLogs')) and 'style=' not in rd('apps/central-web/index.html').lower() and 'style=' not in app_js.lower(),'REST + UI sem inline style')
 # 4.0 (#50): motion respects reduced-motion and the modal exit animation never leaves stale content behind.

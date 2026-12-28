@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.8.0
+
+- Novo instalador em **Inno Setup 6**: licença, pasta, opções, instalar e concluir, em português. O instalador não executa mais PowerShell; as tarefas são registradas pela API do Agendador do Windows.
+- A atualização a partir da 3.x é automática e mantém a pasta, as configurações e a matrícula do agente. As entradas antigas em **Aplicativos instalados** são removidas e fica só a nova.
+- O **pacote MSI** volta a ser publicado para implantação corporativa. O EXE e o MSI não podem ser instalados juntos: cada um avisa quando encontra o outro.
+- Desinstalar mantém configurações e logs em `C:\ProgramData\SQLBackupAndFTPAuto`. Para apagar tudo, confirme na pergunta do desinstalador ou use `/purgedata`.
+- O runtime da automação em `ProgramData` é alinhado à versão nova pela tarefa **AutoUpdate**, logo após a atualização, com o mesmo rollback do reparo.
+- Parâmetros: `/SILENT`, `/VERYSILENT`, `/update`, `/nolaunch`, `/repair`, `/uninstall`, `/purgedata` e `/LOG=arquivo`.
+
 ## 3.7.0
 
 - Executáveis nativos com o CRT padrão, `/GS`, Control Flow Guard e *load config*, sem `-WindowStyle Hidden` na linha de comando e com pasta temporária sem prefixo de ponto. O objetivo é reduzir falsos positivos de antivírus; o diagnóstico está em `docs/DIAGNOSTICO_ANTIVIRUS.md`.

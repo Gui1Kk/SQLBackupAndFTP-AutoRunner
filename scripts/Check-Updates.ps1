@@ -21,6 +21,39 @@ function Write-AutoUpdateCheckLog {
     try { Write-AutoRunnerLog -Path $logPath -Message $Message -Level $Level -Component 'AutoUpdateCheck' -NoConsole:$Silent } catch {}
 }
 
+# O instalador não executa PowerShell. Depois de uma atualização, esta tarefa (SYSTEM) alinha à versão
+# instalada o runtime e a tarefa de boot que ficam em ProgramData, com o rollback do próprio reparo.
+function Sync-AutoRunnerAutomation {
+    $config = Read-AutoRunnerJson -Path (Join-Path $SupportDir 'config.json') -AllowMissing
+    if ($null -eq $config) { return }
+    $state = Get-AutoRunnerInstalledState -SupportDir $SupportDir
+    $current = ([string](Get-AutoRunnerPropertyValue -InputObject $config -Name 'AppVersion' -Default '')) -eq (Get-AutoRunnerVersion)
+    if ($current -and $state.HasTask -and (Test-Path -LiteralPath (Join-Path $SupportDir 'scripts\Run-SQLBackupAndFTPJob.ps1') -PathType Leaf)) { return }
+    if (Test-AutoRunnerBackupJobActive -SupportDir $SupportDir) { return }
+    # Uma falha persistente (SQLBackupAndFTP removido, por exemplo) é repetida uma vez por dia.
+    $lastFailure = Get-ChildItem -Path (Join-Path $env:ProgramData 'SQLBackupAndFTPAuto-InstallFailures\InstallFailure_*.log') -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc | Select-Object -Last 1
+    if ($lastFailure -and $lastFailure.LastWriteTimeUtc -gt [DateTime]::UtcNow.AddDays(-1)) { return }
+    $installer = Join-Path $root 'scripts\Install-SQLBackupAndFTP-Auto.ps1'
+    $repairArgs = @('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',$installer,'-Mode','Repair','-SupportDir',$SupportDir,'-Quiet')
+    $result = Invoke-AutoRunnerNativeProcess -FilePath (Get-AutoRunnerWindowsPowerShellPath) -Arguments $repairArgs -TimeoutMilliseconds 600000
+    if ([int]$result.ExitCode -eq 0) { Write-AutoUpdateCheckLog ('Automação alinhada à versão ' + (Get-AutoRunnerVersion) + '.') 'SUCCESS' }
+    else { Write-AutoUpdateCheckLog ("Alinhamento da automação retornou código $($result.ExitCode).") 'ERROR' }
+}
+
+if ($AutoApply -and (Test-AutoRunnerAdministrator)) {
+    try { Sync-AutoRunnerAutomation } catch { Write-AutoUpdateCheckLog ('Falha ao alinhar a automação: ' + $_.Exception.Message) 'ERROR' }
+    try {
+        $updateState = Get-AutoRunnerAutoUpdateState -SupportDir $SupportDir
+        $installedTag = 'v' + (Get-AutoRunnerVersion)
+        if ([string]$updateState.LastAppliedVersion -ne $installedTag -and (Test-Path -LiteralPath $SupportDir -PathType Container)) {
+            $updateState.LastAppliedVersion = $installedTag
+            $updateState.FailureCount = 0
+            $updateState.BackoffUntilUtc = ''
+            Save-AutoRunnerAutoUpdateState -State $updateState -SupportDir $SupportDir
+        }
+    } catch {}
+}
+
 $effectivePrerelease = ([bool]$IncludePrerelease) -or ((Get-AutoRunnerReleaseChannel) -ne 'Stable')
 if ($AutoApply -and -not $Force) {
     if (-not (Test-AutoRunnerShouldCheckUpdates -SupportDir $SupportDir)) {

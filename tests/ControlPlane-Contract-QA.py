@@ -67,7 +67,7 @@ for label,tokens in {
 core=rd('modules/AutoRunner.Core.psm1')
 required_sids=['S-1-5-18','S-1-5-32-544','S-1-5-32-545','S-1-5-11','S-1-1-0','S-1-15-2-1','S-1-15-2-2','S-1-3-0','S-1-3-4']
 add('ACL 3.0 exige FullControl para identidades normativas',all(x in core for x in required_sids) and 'Set-AutoRunnerProductFullControlAcl' in core and 'Test-AutoRunnerProductFullControlAcl' in core,'SIDs + aplicação + gate')
-add('Scratch privilegiado continua separado da ACL do produto','Set-AutoRunnerPrivateDirectoryAcl' in core or 'Private' in rd('scripts/Setup-Wizard.ps1'),'fronteira transitória separada')
+add('Scratch privilegiado continua separado da ACL do produto','function New-AutoRunnerPrivilegedScratchDirectory' in core,'fronteira transitória separada')
 configtxt=rd('services/shared/src/config.ts')
 add('Retenção operacional configurável',all(x in configtxt for x in ('EVENT_RETENTION_DAYS','RETENTION_CLEANUP_INTERVAL_SECONDS')) and 'cleanupRetainedOperationalData' in rd('services/ms-b-query-events/src/webhooks.ts'),'outbox/webhook/diagnóstico com cleanup incremental')
 add('Gerador .env inclui retenção',all(x in rd('deploy/windows/New-ControlPlaneEnv.ps1') for x in ('EVENT_RETENTION_DAYS=90','RETENTION_CLEANUP_INTERVAL_SECONDS=3600')),'defaults operacionais persistidos no .env gerado')

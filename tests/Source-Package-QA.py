@@ -111,14 +111,11 @@ def main() -> int:
             "building.md",
             "build/build-native.py",
             "build/build-release.py",
-            "native/launcher.c",
-            "native/setup.c",
+            "native/launcher.c", "installer/autorunner.iss", "installer/autorunner.wxs",
             "modules/autorunner.core.psm1",
-            "scripts/setup-wizard.ps1",
             "scripts/manager.ps1",
             "scripts/invoke-qa.ps1",
             "tests/v235-regression-qa.py",
-            "tests/upgrade-transaction-model.py",
         }
         check("Fonte completa", required <= rels, ", ".join(sorted(required - rels)) or "arquivos críticos presentes")
         def is_forbidden_rel(rel: str) -> bool:

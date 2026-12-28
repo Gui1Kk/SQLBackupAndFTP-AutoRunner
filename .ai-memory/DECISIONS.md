@@ -101,3 +101,13 @@
 - **Escolha:** a GUI da 4.5 não usa Tauri/WebView2. Volta o protótipo do M4 entre Slint (renderizador por software) e Win32 nativo.
 - **Motivo:** o WebView2 é o motor do navegador (Chromium, vários processos), incompatível com as metas de abertura, memória e "sem runtime pesado".
 - **Evidência:** `docs/4.x/ADR-007-V45-GUI-INSTALADOR.md`.
+
+## 2026-12-28 — Instalador em Inno Setup e MSI em WiX 5
+
+- **Contexto:** o Setup em C com ZIP anexado executava PowerShell elevado, o que gerava falsos positivos de antivírus e um assistente difícil de manter.
+- **Escolha:** Inno Setup 6.7.3 (`installer/AutoRunner.iss`) e WiX 5.0.2 (`installer/AutoRunner.wxs`), compilados por `Build-Release.py`. O instalador não executa PowerShell; as tarefas são registradas pela API COM do Agendador.
+- **Identidade:** `AppId` `{6B0D2B3E-5A0C-4C1B-9B55-0C9A6F0E7D31}` e `UpgradeCode` `{2F689305-39C8-4D21-9AA0-E0BE43D3FA4B}` são permanentes.
+- **Automação em `ProgramData`:** passa a ser alinhada pela tarefa AutoUpdate (`Check-Updates.ps1`), que chama o reparo com rollback. O instalador só dispara a tarefa.
+- **Modo silencioso:** os updaters 3.x usam só `/silent`, como `SYSTEM`. O Inno proíbe o Setup de se reabrir com outros parâmetros, então o script registra no log e sai com código de erro em vez de abrir mensagens.
+- **Consequências:** o build nativo só existe no Windows; o MSI não é reproduzível byte a byte; `Upgrade-Transaction-Model.py` saiu junto com a transação de pastas do assistente antigo e deu lugar a `tests/Setup-Lifecycle-QA.ps1`.
+- **Evidência:** issue #74, release v3.8.0.

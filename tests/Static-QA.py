@@ -60,15 +60,14 @@ required = [
     "assets/AutoRunner.ico", "modules/AutoRunner.Core.psm1",
     "scripts/Manager.ps1", "scripts/Install-SQLBackupAndFTP-Auto.ps1",
     "scripts/Run-SQLBackupAndFTPJob.ps1", "scripts/Uninstall-SQLBackupAndFTP-Auto.ps1",
-    "scripts/Export-Diagnostics.ps1", "scripts/Invoke-QA.ps1", "scripts/Setup-Wizard.ps1", "scripts/Msi-Cleanup.ps1",
+    "scripts/Export-Diagnostics.ps1", "scripts/Invoke-QA.ps1",
     "docs/GUIA_DE_USO.md", "docs/DOCUMENTACAO_TECNICA.md", "docs/SEGURANCA.md",
     "docs/PLANO_DE_TESTES.md", "docs/PLANO_DE_USO_E_NEGOCIO.md", "docs/CHECKLIST_PRINTS_PDF.md",
     "docs/MATRIZ_RASTREABILIDADE.md", "docs/NOTAS_DA_VERSAO.md",
     "tests/Deep-Review.py", "tests/Behavioral-Model.py",
     "tests/Adversarial-Review.py", "tests/State-Machine-Fuzz.py", "tests/Release-Package-QA.py",
     "tests/V22-Regression-QA.py", "tests/Setup-Installer-QA.py", "build/Build-Release.py",
-    "native/setup.c", "native/launcher.c", "native/msi-bridge.c", "native/setup-base.exe",
-    "native/SQLBackupAndFTP-AutoRunner-MsiBridge.exe",
+    "native/launcher.c", "installer/AutoRunner.iss", "installer/AutoRunner.wxs",
 ]
 missing = [item for item in required if not (ROOT / item).is_file()]
 add("Arquivos obrigatórios", not missing, "todos presentes" if not missing else ", ".join(missing))
@@ -112,8 +111,8 @@ runner = read(ROOT / "scripts/Run-SQLBackupAndFTPJob.ps1")
 installer = read(ROOT / "scripts/Install-SQLBackupAndFTP-Auto.ps1")
 uninstaller = read(ROOT / "scripts/Uninstall-SQLBackupAndFTP-Auto.ps1")
 manager = read(ROOT / "scripts/Manager.ps1")
-setup_wizard = read(ROOT / "scripts/Setup-Wizard.ps1")
-msi_builder = read(ROOT / "build/Build-MSI.ps1")
+inno_setup = read(ROOT / "installer/AutoRunner.iss")
+msi_package = read(ROOT / "installer/AutoRunner.wxs")
 version_parts = tuple(int(x) for x in read(ROOT / "VERSION").strip().split("."))
 is_v3 = version_parts[0] >= 3
 
@@ -164,12 +163,12 @@ requirements = {
     "Evidência de falha remove ACL ampla": "SQLBackupAndFTPAuto-InstallFailures" in installer and "*S-1-5-11" in installer,
     "Manager não expõe ações sem implementação": "'Install','Reconfigure'" not in manager.splitlines()[3],
     "Detecção do Registro tolera DisplayName ausente": "$item.DisplayName" not in module and "Get-AutoRunnerPropertyValue -InputObject $item -Name 'DisplayName'" in module,
-    "Instalador protege pasta da aplicação": "Protect-ApplicationDirectory -Path $Destination" in setup_wizard and "Test-AutoRunnerExecutionPathSecurity" in setup_wizard,
-    "Instalador diferencia EXE e MSI": "InstallTechnology='EXE'" in setup_wizard and 'InstallTechnology" Value="MSI' in msi_builder,
+    "Instalador protege pasta da aplicação": "ApplyAccessPolicy;" in inno_setup and 'Id="ApplyAccessPolicy"' in msi_package,
+    "Instalador diferencia EXE e MSI": 'ValueName: "InstallTechnology"; ValueData: "EXE"' in inno_setup and 'InstallTechnology" Value="MSI' in msi_package,
     "Manager mantém aplicativo por tecnologia": "Start-AutoRunnerApplicationMaintenance" in manager and "MsiProductCode" in module,
-    "MSI remove automação antes dos arquivos": "CleanupAutomation" in msi_builder and 'Before="RemoveFiles"' in msi_builder,
-    "MSI preserva automação durante upgrade": "NOT UPGRADINGPRODUCTCODE" in msi_builder,
-    "Setup usa diretório temporário privado": "ConvertStringSecurityDescriptorToSecurityDescriptorW" in read(ROOT / "native/setup.c") and "BCryptGenRandom" in read(ROOT / "native/setup.c"),
+    "MSI remove automação antes dos arquivos": 'Action="DeleteData" Before="RemoveFiles"' in msi_package,
+    "MSI preserva automação durante upgrade": msi_package.count("AND NOT UPGRADINGPRODUCTCODE") == 7,
+    "Instaladores não iniciam PowerShell": "powershell" not in msi_package.replace("Nenhuma ação personalizada usa PowerShell", "").casefold() and not re.search(r"\bExec\([^;]*powershell", inno_setup, re.I),
 }
 for name, condition in requirements.items():
     add(name, condition, "implementado" if condition else "não localizado")

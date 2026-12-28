@@ -48,6 +48,13 @@ jobs:
         run: |
           $llvm = 'C:\Program Files\LLVM\bin'
           if (Test-Path -LiteralPath (Join-Path $llvm 'clang-cl.exe')) { Add-Content -Path $env:GITHUB_PATH -Value $llvm }
+      - name: Install Inno Setup and WiX
+        shell: powershell
+        run: |
+          choco install innosetup --version 6.7.3 -y --no-progress --allow-downgrade
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup' }
+          dotnet tool install --global wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { throw 'WiX' }
       - name: Native build, QA suites and release packaging
         shell: powershell
         env:
@@ -68,7 +75,7 @@ jobs:
           Invoke-Step python @('tests\ControlPlane-Syntax-QA.py')
           Invoke-Step python @('tests\ControlPlane-Contract-QA.py')
           Invoke-Step node @('--test', 'tests\control-plane.unit.test.mjs')
-          foreach ($suite in 'Static-QA.py','Deep-Review.py','Adversarial-Review.py','V22-Regression-QA.py','V221-Regression-QA.py','V225-Regression-QA.py','V230-Regression-QA.py','V235-Regression-QA.py','V300-Regression-QA.py','V301-Regression-QA.py','Behavioral-Model.py','Upgrade-Transaction-Model.py') {
+          foreach ($suite in 'Static-QA.py','Deep-Review.py','Adversarial-Review.py','V22-Regression-QA.py','V221-Regression-QA.py','V225-Regression-QA.py','V230-Regression-QA.py','V235-Regression-QA.py','V300-Regression-QA.py','V301-Regression-QA.py','Behavioral-Model.py') {
             Invoke-Step python @("tests\$suite")
           }
           Invoke-Step python @('tests\State-Machine-Fuzz.py', '--iterations', '100000', '--seed', '20260807')

@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Pacote MSI para implantação corporativa. Compilado por build/Build-Release.py com o WiX 5.
+     Nenhuma ação personalizada usa PowerShell. -->
+<?define ProductKey = "Software\Alpha Software\SQLBackupAndFTP AutoRunner" ?>
+<?define TaskRoot = "\Alpha Software\SQLBackupAndFTP AutoRunner" ?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="SQLBackupAndFTP AutoRunner" Manufacturer="Guilherme Gonçalves Dalanhol" Version="$(AppVersion)" ProductCode="$(ProductCode)" UpgradeCode="{2F689305-39C8-4D21-9AA0-E0BE43D3FA4B}" Scope="perMachine" InstallerVersion="500" Compressed="yes">
+    <SummaryInformation Description="Instala o SQLBackupAndFTP AutoRunner $(AppVersion)." />
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes" DowngradeErrorMessage="Já existe uma versão mais recente instalada." />
+    <MediaTemplate EmbedCab="yes" />
+    <Property Id="ARPPRODUCTICON" Value="AutoRunnerIcon" />
+    <Property Id="CREATEDESKTOPSHORTCUT" Value="0" Secure="yes" />
+    <Property Id="LAUNCHAFTERINSTALL" Value="0" Secure="yes" />
+    <Property Id="PRESERVEDATA" Value="0" Secure="yes" />
+    <Property Id="INSTALLEDBY" Secure="yes">
+      <RegistrySearch Id="FindInstallTechnology" Root="HKLM" Key="$(ProductKey)" Name="InstallTechnology" Type="raw" />
+    </Property>
+    <Launch Condition="Installed OR NOT (INSTALLEDBY = &quot;EXE&quot;)" Message="Esta máquina usa o instalador EXE do AutoRunner. Atualize com o EXE ou desinstale-o antes de usar o MSI." />
+    <Icon Id="AutoRunnerIcon" SourceFile="$(Stage)\assets\AutoRunner.ico" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="AlphaSoftwareFolder" Name="Alpha Software">
+        <Directory Id="INSTALLFOLDER" Name="SQLBackupAndFTP AutoRunner" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="System64Folder" />
+    <StandardDirectory Id="CommonAppDataFolder" />
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AlphaProgramsFolder" Name="Alpha Software" />
+    </StandardDirectory>
+    <StandardDirectory Id="DesktopFolder" />
+
+    <Feature Id="MainFeature" Title="SQLBackupAndFTP AutoRunner" Level="1">
+      <Files Include="$(Stage)\**" Directory="INSTALLFOLDER">
+        <Exclude Files="$(Stage)\SQLBackupAndFTP-AutoRunner.exe" />
+      </Files>
+      <ComponentRef Id="ApplicationIntegration" />
+      <ComponentRef Id="DesktopIntegration" />
+    </Feature>
+
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Component Id="ApplicationIntegration" Guid="{69E6C7DB-EE84-43EE-8A6D-84A953E9D804}">
+        <File Id="LauncherFile" Source="$(Stage)\SQLBackupAndFTP-AutoRunner.exe" KeyPath="yes" />
+        <Shortcut Id="StartMenuShortcut" Directory="AlphaProgramsFolder" Name="SQLBackupAndFTP AutoRunner" Description="Gerenciar SQLBackupAndFTP AutoRunner" Target="[#LauncherFile]" WorkingDirectory="INSTALLFOLDER" Icon="AutoRunnerIcon" />
+        <RegistryValue Root="HKLM" Key="$(ProductKey)" Name="ApplicationInstallDir" Value="[INSTALLFOLDER]" Type="string" />
+        <RegistryValue Root="HKLM" Key="$(ProductKey)" Name="ApplicationVersion" Value="$(AppVersion)" Type="string" />
+        <RegistryValue Root="HKLM" Key="$(ProductKey)" Name="InstallTechnology" Value="MSI" Type="string" />
+        <RegistryValue Root="HKLM" Key="$(ProductKey)" Name="MsiProductCode" Value="[ProductCode]" Type="string" />
+        <RegistryValue Root="HKLM" Key="$(ProductKey)" Name="SetupPath" Value="" Type="string" />
+        <RemoveFolder Id="RemoveAlphaProgramsFolder" Directory="AlphaProgramsFolder" On="uninstall" />
+      </Component>
+      <Component Id="DesktopIntegration" Guid="{47722068-E7D3-4376-A517-7DFA54E81580}" Condition="CREATEDESKTOPSHORTCUT = 1">
+        <Shortcut Id="DesktopShortcut" Directory="DesktopFolder" Name="SQLBackupAndFTP AutoRunner" Description="Gerenciar SQLBackupAndFTP AutoRunner" Target="[#LauncherFile]" WorkingDirectory="INSTALLFOLDER" Icon="AutoRunnerIcon" />
+        <RegistryValue Root="HKLM" Key="$(ProductKey)" Name="DesktopShortcut" Value="1" Type="integer" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <!-- ADR-003: Controle Total herdável para as identidades exigidas pela política do produto. -->
+    <CustomAction Id="ApplyAccessPolicy" Directory="System64Folder" ExeCommand="[System64Folder]icacls.exe &quot;[INSTALLFOLDER].&quot; /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)F *S-1-5-11:(OI)(CI)F *S-1-1-0:(OI)(CI)F *S-1-15-2-1:(OI)(CI)F *S-1-15-2-2:(OI)(CI)F *S-1-3-4:(OI)(CI)F *S-1-3-0:(OI)(CI)(IO)F /Q" Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="StopAgent" Directory="System64Folder" ExeCommand="[System64Folder]schtasks.exe /End /TN &quot;$(TaskRoot) Remote Agent&quot;" Execute="deferred" Impersonate="no" Return="ignore" />
+    <CustomAction Id="StartAgent" Directory="System64Folder" ExeCommand="[System64Folder]schtasks.exe /Run /TN &quot;$(TaskRoot) Remote Agent&quot;" Execute="deferred" Impersonate="no" Return="ignore" />
+    <CustomAction Id="StopBootTask" Directory="System64Folder" ExeCommand="[System64Folder]schtasks.exe /End /TN &quot;\SQLBackupAndFTPAuto\SQLBackupAndFTP AutoRunner&quot;" Execute="deferred" Impersonate="no" Return="ignore" />
+    <CustomAction Id="DeleteAgentTask" Directory="System64Folder" ExeCommand="[System64Folder]schtasks.exe /Delete /F /TN &quot;$(TaskRoot) Remote Agent&quot;" Execute="deferred" Impersonate="no" Return="ignore" />
+    <CustomAction Id="DeleteSelfUpdateTask" Directory="System64Folder" ExeCommand="[System64Folder]schtasks.exe /Delete /F /TN &quot;$(TaskRoot) SelfUpdate&quot;" Execute="deferred" Impersonate="no" Return="ignore" />
+    <CustomAction Id="DeleteUpdateTask" Directory="System64Folder" ExeCommand="[System64Folder]schtasks.exe /Delete /F /TN &quot;$(TaskRoot) AutoUpdate&quot;" Execute="deferred" Impersonate="no" Return="ignore" />
+    <CustomAction Id="DeleteBootTask" Directory="System64Folder" ExeCommand="[System64Folder]schtasks.exe /Delete /F /TN &quot;\SQLBackupAndFTPAuto\SQLBackupAndFTP AutoRunner&quot;" Execute="deferred" Impersonate="no" Return="ignore" />
+    <CustomAction Id="DeleteAgentIdentity" Directory="System64Folder" ExeCommand="[System64Folder]reg.exe delete &quot;HKLM\$(ProductKey)\RemoteAgent&quot; /f /reg:64" Execute="deferred" Impersonate="no" Return="ignore" />
+    <CustomAction Id="DeleteData" Directory="System64Folder" ExeCommand="[System64Folder]cmd.exe /d /c rmdir /s /q &quot;[CommonAppDataFolder]SQLBackupAndFTPAuto&quot;" Execute="deferred" Impersonate="no" Return="ignore" />
+    <CustomAction Id="LaunchApplication" FileRef="LauncherFile" ExeCommand="" Execute="immediate" Impersonate="yes" Return="asyncNoWait" />
+
+    <InstallExecuteSequence>
+      <Custom Action="StopAgent" Before="RemoveExistingProducts" />
+      <Custom Action="ApplyAccessPolicy" After="InstallFiles" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
+      <Custom Action="StartAgent" After="ApplyAccessPolicy" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
+      <Custom Action="StopBootTask" Before="DeleteAgentTask" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="DeleteAgentTask" Before="DeleteSelfUpdateTask" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="DeleteSelfUpdateTask" Before="DeleteUpdateTask" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="DeleteUpdateTask" Before="DeleteBootTask" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="DeleteBootTask" Before="DeleteAgentIdentity" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="DeleteAgentIdentity" Before="DeleteData" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="DeleteData" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND NOT (PRESERVEDATA=&quot;1&quot;)" />
+      <Custom Action="LaunchApplication" After="InstallFinalize" Condition="LAUNCHAFTERINSTALL=1 AND NOT Installed AND UILevel &gt;= 4" />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>

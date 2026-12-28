@@ -4,6 +4,8 @@
 **Versão alvo:** 4.5.0
 **Issue:** #40
 
+> **Atualização (3.8.0):** o instalador deixou de ser PowerShell e C. O Setup usa Inno Setup e o MSI usa WiX 5, ambos sem PowerShell. As referências abaixo a `Setup-Wizard.ps1`, `setup.c` e `msi-bridge.c` são históricas.
+
 ## Contexto
 
 Na 4.5 saem os últimos componentes PowerShell e C:

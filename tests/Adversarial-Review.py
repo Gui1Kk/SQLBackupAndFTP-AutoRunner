@@ -141,14 +141,7 @@ add("StopOnFirstFailure audita jobs não executados", "Não executado após falh
 
 # 6. Integridade de pacote/build.
 build_release=text("build/Build-Release.py")
-build_msi=text("build/Build-MSI.ps1")
-setup_native=text("native/setup.c")
-setup_wizard=text("scripts/Setup-Wizard.ps1")
 add("Pacote usa allowlist, staging e checksum interno/externo", all(x in build_release for x in ["RUNTIME_FILES","TemporaryDirectory","SHA256SUMS.txt","sha256.txt","verify_inventory_zip"]), "cadeia de empacotamento determinística")
-add("MSI usa payload de produção e regenera checksums", "Build-Release.py" in build_msi and "Payload MSI inválido após regenerar checksums" in build_msi and ".git" not in build_msi, "não copia a árvore de desenvolvimento")
-add("Setup autoextraível usa RNG e ACL privada", "BCryptGenRandom" in setup_native and "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" in setup_native, "temporário não é gravável pelo usuário comum")
-add("Remoção da aplicação usa helper canônico", setup_wizard.count("Remove-ApplicationDirectorySafe") >= 4 and "Assert-SafeApplicationPath" in setup_wizard, "rollback e desinstalação usam a mesma fronteira")
-add("MSI não remove automação em major upgrade", "NOT UPGRADINGPRODUCTCODE" in build_msi, "atualização preserva configuração operacional")
 add("Assinatura de release disponível", (ROOT/"build/Sign-Release.ps1").exists() and "Set-AuthenticodeSignature" in text("build/Sign-Release.ps1"), "requer certificado externo")
 
 # 7. Desinstalação segura e preservação do produto terceiro.

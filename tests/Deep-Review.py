@@ -30,10 +30,6 @@ manager = text("scripts/Manager.ps1")
 uninstaller = text("scripts/Uninstall-SQLBackupAndFTP-Auto.ps1")
 launcher_bytes = (ROOT / "SQLBackupAndFTP-AutoRunner.exe").read_bytes()
 build = text("build/Build-Release.py")
-msi_build = text("build/Build-MSI.ps1")
-setup_wizard = text("scripts/Setup-Wizard.ps1")
-setup_native = text("native/setup.c")
-msi_bridge_native = text("native/msi-bridge.c")
 qa = text("scripts/Invoke-QA.ps1")
 ps_paths: list[Path] = []
 for dirpath, dirnames, filenames in os.walk(ROOT):
@@ -133,13 +129,8 @@ check("Build usa staging temporário determinístico", "TemporaryDirectory" in b
 check("Build gera checksum sem autorreferência", "SHA256SUMS.txt" in build and "write_checksum_inventory" in build and "checksum_name" in build, "manifesto interno separado")
 collect_block=build[build.find("def collect_runtime"):build.find("def collect_source")]
 check("Build usa allowlist de produção", "RUNTIME_FILES" in build and "collect_runtime(root)" in build and 'rglob("*")' not in collect_block, "arquivos de desenvolvimento não entram por varredura ampla")
-check("MSI regenera checksum após adicionar arquivos próprios", "Payload MSI inválido após regenerar checksums" in msi_build and "Msi-Cleanup.ps1" in msi_build, "checksum cobre bridge e cleanup")
-check("Setup usa temporário privado e RNG do Windows", "BCryptGenRandom" in setup_native and "ConvertStringSecurityDescriptorToSecurityDescriptorW" in setup_native, "extração restrita a SYSTEM/Administradores")
 if MAJOR_VERSION >= 3:
-    check("Aplicação instalada recebe política FullControl 3.x", "Set-AutoRunnerProductFullControlAcl -Path $Path" in setup_wizard and all(token in core for token in ("S-1-5-18","S-1-5-32-544","S-1-5-32-545","S-1-5-11","S-1-1-0","S-1-15-2-1","S-1-15-2-2","S-1-3-0","S-1-3-4","FullControl")), "todos os SIDs normativos 3.x com FullControl")
-else:
-    check("Aplicação instalada recebe ACL explícita", "Protect-ApplicationDirectory -Path $Destination" in setup_wizard and "S-1-5-32-545" in setup_wizard and "S-1-1-0" in setup_wizard and "ReadAndExecute" in setup_wizard and "Get-AutoRunnerUnsafeAclEntries" in setup_wizard, "SYSTEM/Admin full; usuários, Everyone e AppContainer somente leitura/execução; escrita ampla rejeitada")
-check("MSI possui limpeza segura e preservação opcional", "CleanupAutomation" in msi_build and "PRESERVEDATA=[PRESERVEDATA]" in msi_build and "PRESERVEDATA=1" in msi_bridge_native, "remove automação sem tocar no produto terceiro")
+    check("Aplicação instalada recebe política FullControl 3.x", "ApplyAccessPolicy" in text("installer/AutoRunner.iss") and all(token in core for token in ("S-1-5-18","S-1-5-32-544","S-1-5-32-545","S-1-5-11","S-1-1-0","S-1-15-2-1","S-1-15-2-2","S-1-3-0","S-1-3-4","FullControl")), "todos os SIDs normativos 3.x com FullControl")
 check("Launcher nativo abre GUI sem console", launcher_bytes[:2] == b"MZ" and "powershell.exe".encode("utf-16le") in launcher_bytes.lower() and "WindowStyle = 'Hidden'" in manager, "PE GUI e backend oculto")
 
 # Runtime/configuration hardening.

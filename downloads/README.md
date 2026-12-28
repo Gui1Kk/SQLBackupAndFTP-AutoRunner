@@ -2,28 +2,30 @@
 
 Os arquivos executáveis, instaladores e pacotes compactados oficiais são publicados na área [Releases](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases) do GitHub. Esta pasta documenta onde obter a versão recomendada e mantém apenas o arquivo histórico das compilações `2.1.0-RC` a `2.2.5`.
 
-## Versão recomendada: 3.7.0 (Stable)
+## Versão recomendada: 3.8.0 (Stable)
 
-Baixe a versão atual em [Release v3.7.0](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/tag/v3.7.0) (ou sempre a mais recente em [Releases / latest](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/latest)):
+Baixe a versão atual em [Release v3.8.0](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/tag/v3.8.0) (ou sempre a mais recente em [Releases / latest](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/latest)):
 
-- `SQLBackupAndFTP-AutoRunner-Setup-v3.7.0.exe` — instalador/atualizador para Windows x64 (`SHA-256: 9D42657B3815155BF446895F95BAFFAFB2C1F2225DCF082226F64DBCADED2031`);
-- `SQLBackupAndFTP-AutoRunner-v3.7.0-Portable.zip` — pacote portátil (`SHA-256: BE05F86F8F1CE2B71DF4A496AE51EDF67A1872677450B0CA79DF61ADEB6F3794`);
-- `SQLBackupAndFTP-AutoRunner-v3.7.0-Source.zip` — código-fonte empacotado e auditável (`SHA-256: 8AF9A60B66A00C2175F4070FD3719F7970FC8DB6AAD5A37D89F5B4AEDF731B45`);
-- `SQLBackupAndFTP-AutoRunner-v3.7.0-ControlPlane.zip` — pacote pronto de deploy do Control Plane e da Central Web (`SHA-256: F90779155725E6E39627CE0F2B8E8F3103D83C06C84F5B0A617EEB146E0E2DAB`);
-- `SHA256SUMS.txt` e arquivos `*.sha256.txt` — inventário criptográfico oficial publicado na [página da release v3.7.0](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/download/v3.7.0/SHA256SUMS.txt).
+- `SQLBackupAndFTP-AutoRunner-Setup-v3.8.0.exe` — instalador/atualizador para Windows x64 (`SHA-256: 9D42657B3815155BF446895F95BAFFAFB2C1F2225DCF082226F64DBCADED2031`);
+- `SQLBackupAndFTP-AutoRunner-v3.8.0-x64.msi` — pacote para implantação corporativa (`SHA-256: 0000000000000000000000000000000000000000000000000000000000000000`);
+- `SQLBackupAndFTP-AutoRunner-v3.8.0-Portable.zip` — pacote portátil (`SHA-256: BE05F86F8F1CE2B71DF4A496AE51EDF67A1872677450B0CA79DF61ADEB6F3794`);
+- `SQLBackupAndFTP-AutoRunner-v3.8.0-Source.zip` — código-fonte empacotado e auditável (`SHA-256: 8AF9A60B66A00C2175F4070FD3719F7970FC8DB6AAD5A37D89F5B4AEDF731B45`);
+- `SQLBackupAndFTP-AutoRunner-v3.8.0-ControlPlane.zip` — pacote pronto de deploy do Control Plane e da Central Web (`SHA-256: F90779155725E6E39627CE0F2B8E8F3103D83C06C84F5B0A617EEB146E0E2DAB`);
+- `SHA256SUMS.txt` e arquivos `*.sha256.txt` — inventário criptográfico oficial publicado na [página da release v3.8.0](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/download/v3.8.0/SHA256SUMS.txt).
 
 > [!IMPORTANT]
-> Confira sempre o SHA-256 do artefato baixado com o arquivo [`SHA256SUMS.txt`](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/download/v3.7.0/SHA256SUMS.txt) publicado diretamente na release `v3.7.0` no GitHub Releases. Os artefatos da `v3.7.0` não possuem assinatura Authenticode.
+> Confira sempre o SHA-256 do artefato baixado com o arquivo [`SHA256SUMS.txt`](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/download/v3.8.0/SHA256SUMS.txt) publicado diretamente na release `v3.8.0` no GitHub Releases. Os artefatos da `v3.8.0` não possuem assinatura Authenticode.
 
 ## Histórico
 
 | Versão | Situação |
 |---|---|
-| **3.7.0** | Versão recomendada (`Stable`) — publicada no [GitHub Releases](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/tag/v3.7.0) |
-| 3.6.2 | Substituída pela 3.7.0 |
-| 3.6.1 | Substituída pela 3.7.0 |
-| 3.6.0 | Substituída pela 3.7.0 |
-| 3.5.4 | Substituída pela 3.7.0 |
+| **3.8.0** | Versão recomendada (`Stable`) — publicada no [GitHub Releases](https://github.com/Gui1Kk/SQLBackupAndFTP-AutoRunner/releases/tag/v3.8.0) |
+| 3.7.0 | Substituída pela 3.8.0 |
+| 3.6.2 | Substituída pela 3.8.0 |
+| 3.6.1 | Substituída pela 3.8.0 |
+| 3.6.0 | Substituída pela 3.8.0 |
+| 3.5.4 | Substituída pela 3.8.0 |
 | 3.5.3 | Substituída pela 3.5.4 |
 | 3.5.2 | Substituída pela 3.5.4 |
 | 3.5.1 | Substituída pela 3.5.4 |

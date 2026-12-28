@@ -80,15 +80,12 @@ def manifest_from_pe(path: Path) -> str:
 
 version = read("VERSION").strip()
 module = read("modules/AutoRunner.Core.psm1")
-setup = read("scripts/Setup-Wizard.ps1")
 manager = read("scripts/Manager.ps1")
 launcher = read("native/launcher.c")
-setup_c = read("native/setup.c")
-msi_bridge = read("native/msi-bridge.c")
 native_builder = read("build/Build-Native.py")
 release_builder = read("build/Build-Release.py")
 workflow = read(".github/workflows/qa.yml")
-all_runtime = "\n".join((module, setup, manager, launcher, setup_c, release_builder))
+all_runtime = "\n".join((module, manager, launcher, release_builder))
 
 parts=tuple(int(x) for x in version.split("."))
 add("Versão canônica sucessora de 2.3.0", parts >= (2,3,0) and f"$script:AutoRunnerVersion = '{version}'" in module, f"VERSION={version}")
@@ -96,40 +93,19 @@ add("Builder lê VERSION", "read_version(root)" in release_builder and 'VERSION 
 add("Host gerenciado removido", all(token not in all_runtime for token in ("AutoRunner.Host", "Build-AutoRunnerManagedHost", "csc.exe", "Framework64")), "inicialização não depende de compilação .NET local")
 add("Launcher usa PowerShell 5.1 STA", all(token in launcher for token in ("WindowsPowerShell\\\\v1.0\\\\powershell.exe", "-STA", "-File", "scripts\\\\Manager.ps1")), "backend direto e sem host intermediário")
 add("Launcher não eleva por manifesto", 'level="asInvoker"' in read("native/launcher.manifest"), "interface abre com token do usuário")
-add("Setup exige elevação", 'level="requireAdministrator"' in read("native/setup.manifest"), "instalação administrativa explícita")
-add("Setup usa flags exatas", "has_exact_arg" in setup_c and "containsi(original" not in setup_c, "caminhos não ativam switches por substring")
-add("Extração valida antes de gravar", "Entrada ZIP escaparia da pasta privada" in setup_c and "ZipFileExtensions]::ExtractToFile" in setup_c and setup_c.find("Entrada ZIP escaparia da pasta privada") < setup_c.find("ZipFileExtensions]::ExtractToFile"), "sem Expand-Archive antes da validação")
-add("Entradas ZIP Windows perigosas recusadas", all(token in setup_c for token in ("Nome de dispositivo recusado no ZIP", "Nome Windows inválido no ZIP", "Entrada ZIP duplicada por caixa")), "ADS, nomes reservados e colisões bloqueados")
-add("Setup PowerShell em STA", "-NoProfile -STA -NonInteractive" in setup_c, "WinForms em apartment state correto")
-add("Manutenção sai da pasta instalada", "AlphaAutoRunner-Maintenance-" in setup and "installerInside" in setup and "'/deferred'" in setup, "reparo e desinstalação não se auto-bloqueiam")
-add("Cópia externa revalidada", "originalHash" in setup and "deferredHash" in setup and "Test-SetupInstallerExecutable -Path $deferredSetup" in setup, "estrutura e SHA-256 conferidos")
 add("Aplicativo delega externalização ao setup elevado", "Test-AutoRunnerExecutionPathSecurity -ExecutablePath $setup" in module and "-Verb RunAs" in module and "LocalApplicationData" not in module[module.find("function Start-AutoRunnerApplicationMaintenance"):module.find("function Get-AutoRunnerLauncherPath")], "sem cópia privilegiada em pasta gravável pelo usuário")
-add("Instaladores concorrentes bloqueados", "Global\\AlphaSoftware.SQLBackupAndFTPAutoRunner.Setup" in setup and "WaitOne(0,$false)" in setup, "mutex global")
-add("Processos por caminho e linha de comando", "Get-ApplicationProcessesReferencingPath" in setup and "Win32_Process" in setup and "CommandLine" in setup, "PowerShell oculto também é detectado")
-add("Encerramento confirmado", "Processos ainda mantêm a instalação em uso" in setup and "for($round=0;$round -lt 5" in setup, "não prossegue com handle conhecido")
-add("Transação em diretórios irmãos", all(token in setup for token in (".stage-", ".rollback-", "[IO.Directory]::Move", "Recover-ApplicationTransactionResidue")), "rename no mesmo volume")
-add("Falhas de inspeção não viram junction", "InspectionSucceeded" in setup and "não pôde ser inspecionada" in setup and "HasReparsePoint" in setup, "causas separadas")
 add("Inspeção ancestral preserva causa real", "Não foi possível inspecionar componentes do caminho" in module and "catch { return $true }" not in module[module.find("function Test-AutoRunnerPathHasReparsePoint"):module.find("function Get-AutoRunnerTreeInspection")], "falha é recusada sem falso diagnóstico de junction")
-add("Resíduos transacionais exigem GUID", "suffix -match '^[A-Fa-f0-9]{32}$'" in setup, "prefixo semelhante não é removido")
-add("Rollback restaura por movimento", "Restore-ApplicationDirectoryFromUpgradeBackup" in setup and "Restauração da instalação anterior" in setup, "sem cópia recursiva")
-add("Resíduo transacional recuperável", "múltiplos backups de rollback" in setup and "Recuperação automática da instalação anterior" in setup, "fail-closed em ambiguidade")
-add("Payload exige inventário", "Test-AutoRunnerPackageChecksums" in setup and "Pacote sem inventário" in setup, "arquivo injetado bloqueado")
-add("Setup preservado no staging", "SQLBackupAndFTP-AutoRunner-Setup.exe" in setup and "não pôde ser preservado" in setup, "manutenção futura disponível")
-add("Aplicação instalada contém VERSION", "'VERSION'" in setup and "RUNTIME_ROOT_FILES" in release_builder, "estado de versão auditável")
+add("Aplicação instalada contém VERSION", '"VERSION"' in release_builder and "RUNTIME_ROOT_FILES" in release_builder, "estado de versão auditável")
 add("Source é artefato de primeira classe", "SOURCE-SHA256SUMS.txt" in release_builder and "-Source.zip" in release_builder and '"tests"' in release_builder, "fonte, build e testes empacotados")
 source_dirs_match=re.search(r"SOURCE_DIRS\s*=\s*\((.*?)\)", release_builder, re.S)
 add("Downloads históricos fora do Source", source_dirs_match is not None and '"downloads"' not in source_dirs_match.group(1), "sem binários históricos")
 add("Build nativo reprodutível e endurecido", all(token in native_builder for token in ("/guard:cf", "/GS", "/Brepro", "/dynamicbase", "/nxcompat", "/highentropyva", "/W4", "/WX")), "PE determinístico, ASLR/NX e warnings como erro")
-add("Sem buffers sem limite", all(token in launcher + setup_c for token in ("wcopy_s", "wappend_s")) and "static void wcopy(" not in launcher + setup_c, "capacidade explícita")
-add("Gerador temporário criptográfico", "BCryptGenRandom" in setup_c and "GetTickCount" not in setup_c, "sem fallback previsível")
+add("Sem buffers sem limite", all(token in launcher for token in ("wcopy_s", "wappend_s")) and "static void wcopy(" not in launcher, "capacidade explícita")
 add("GUI por usuário é única", "AlphaSoftware.SQLBackupAndFTPAutoRunner.Manager" in manager and "WaitOne(0,$false)" in manager, "mutex interativo")
-add("Bridge MSI usa propriedade exata", "has_exact_arg" in msi_bridge and "contains_ci" not in msi_bridge, "PRESERVEDATA não é ativado por substring")
-add("Registro ausente não reintroduz auto-bloqueio", "Recuperação para Registro ausente/corrompido" in setup and "$maintenanceRoot" in setup, "Setup preservado do caminho padrão ainda é externalizado")
-add("Desinstalação tolera Registro ausente com caminho validado", "destino sem Registro diverge do caminho de manutenção validado" in setup and "$expected=Assert-SafeApplicationPath $InstallDir" in setup, "fallback não é bloqueado por comparação com string vazia")
 add("CI cobre Windows", "windows-2022" in workflow and "Invoke-QA.ps1" in workflow and ("V230-Regression-QA.py" in workflow or "V235-Regression-QA.py" in workflow), "AST, integração, GUI e regressão sucessora no Windows")
 add("CI cobre pacotes", "Build-Release.py" in workflow and "Setup-Installer-QA.py" in workflow and "Source-Package-QA.py" in workflow, "artefatos são testados após build")
 
-for rel, expected_level in (("SQLBackupAndFTP-AutoRunner.exe", "asInvoker"), ("native/setup-base.exe", "requireAdministrator")):
+for rel, expected_level in (("SQLBackupAndFTP-AutoRunner.exe", "asInvoker"),):
     try:
         info = pe_info(ROOT / rel)
         manifest = manifest_from_pe(ROOT / rel)
@@ -142,7 +118,7 @@ for rel, expected_level in (("SQLBackupAndFTP-AutoRunner.exe", "asInvoker"), ("n
 # Detect current-version drift in executable sources, not historical release notes.
 active_files = [
     ROOT / "modules/AutoRunner.Core.psm1",
-    ROOT / "scripts/Setup-Wizard.ps1",
+    ROOT / "installer/AutoRunner.iss",
     ROOT / "scripts/Manager.ps1",
     ROOT / "build/Build-Release.py",
 ]
