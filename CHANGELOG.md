@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.6.2
+
+Hotfix de conectividade: a Central mudou de `alpha-autorunner.vercel.app` para `autorunner-sql.vercel.app`, e o cliente Windows tinha o endereço antigo fixo no código.
+
+- `Get-AutoRunnerControlPlaneUrl` (`modules/AutoRunner.Core.psm1`) aponta para o domínio atual.
+- `Resolve-AutoRunnerControlPlaneUrl`: matrículas feitas até a 3.6.1 continuam válidas. A identidade, a chave e a máquina são as mesmas; não é preciso gerar outro token.
+- Control Plane: variáveis de produção que ainda citam o domínio antigo são resolvidas para o atual, e o antigo deixa de ser origem confiável (`PR #80`).
+- Segurança: `ws` 8.23.4, `cross-spawn` 7.1.2 e `minimatch` 11.0.21 (`PR #76`).
+
 ## 3.6.1
 
 Hotfix de segurança de caminho para scripts internos em subpastas sob a política ADR-003 (`FullControl`):

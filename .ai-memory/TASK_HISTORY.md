@@ -1,5 +1,14 @@
 # Histórico de tarefas
 
+## 2026-12-28 — Domínio da Central e hotfix 3.6.2
+
+- O domínio de produção passou a ser `autorunner-sql.vercel.app`; o antigo responde `DEPLOYMENT_NOT_FOUND`.
+- `PR #80`: a Central resolve variáveis de produção que ainda citam o domínio antigo. Antes disso, o login era recusado com `ORIGIN_FORBIDDEN`.
+- `3.6.2`: `Get-AutoRunnerControlPlaneUrl` aponta para o domínio atual e `Resolve-AutoRunnerControlPlaneUrl` aceita matrículas antigas sem novo token.
+- `Build-Release.py` passou a gerar o `-ControlPlane.zip`, antes montado à mão.
+- As suítes V230 e V235 falhavam desde a 3.6.0 por uma asserção desatualizada (4 rodadas de encerramento em vez de 5), não por falta de binário.
+- Validação: suítes portáteis, pacotes e, no Windows Sandbox, instalação da 3.6.1, atualização silenciosa para a 3.6.2 com a identidade preservada, `Agent-Enrollment-QA` e `Invoke-QA -Integration`. Não testado: agente com matrícula real conectado à produção e Windows Server.
+
 ## 2026-12-28 — Atualização de dependências (`PR #76`)
 
 - `ws` 8.21.1 para 8.23.4, `cross-spawn` 7.0.6 para 7.1.2 e `minimatch` 11.0.9 para 11.0.21.

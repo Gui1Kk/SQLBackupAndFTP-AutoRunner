@@ -233,8 +233,8 @@ function Get-RemoteAgentIdentity {
         AgentId = [string](Get-AutoRunnerPropertyValue -InputObject $row -Name 'AgentId' -Default '')
         Secret = $secret
         InstallId = [string](Get-AutoRunnerPropertyValue -InputObject $row -Name 'InstallId' -Default '')
-        BaseUrl = [string](Get-AutoRunnerPropertyValue -InputObject $row -Name 'BaseUrl' -Default '')
-        WsUrl = [string](Get-AutoRunnerPropertyValue -InputObject $row -Name 'WsUrl' -Default '')
+        BaseUrl = Resolve-AutoRunnerControlPlaneUrl ([string](Get-AutoRunnerPropertyValue -InputObject $row -Name 'BaseUrl' -Default ''))
+        WsUrl = Get-RemoteAgentWebSocketUrl
         MachineId = [string](Get-AutoRunnerPropertyValue -InputObject $row -Name 'MachineId' -Default '')
     }
 }

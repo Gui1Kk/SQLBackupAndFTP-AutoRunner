@@ -223,7 +223,7 @@ function Get-RemoteAgentStatus {
     $task=$null
     try{$task=Get-ScheduledTask -TaskName 'SQLBackupAndFTP AutoRunner Remote Agent' -TaskPath '\Alpha Software\' -ErrorAction Stop}catch{}
     $agentId=[string](Get-AutoRunnerPropertyValue -InputObject $cfg -Name 'agentId')
-    $baseUrl=[string](Get-AutoRunnerPropertyValue -InputObject $cfg -Name 'baseUrl')
+    $baseUrl=Resolve-AutoRunnerControlPlaneUrl ([string](Get-AutoRunnerPropertyValue -InputObject $cfg -Name 'baseUrl'))
     $isEnrolled=(-not [string]::IsNullOrWhiteSpace($agentId) -and $baseUrl -ceq (Get-AutoRunnerControlPlaneUrl))
     $identityMissing=$false
     if($isEnrolled -and (Test-AutoRunnerAdministrator)){

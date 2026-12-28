@@ -22,7 +22,7 @@ try {
         Set-Item -Path Function:script:Ensure-AutoRunnerTaskFolder -Value { param($TaskPath) }
         Set-Item -Path Function:script:Invoke-RestMethod -Value {
             param([switch]$UseBasicParsing, $Method, $Uri, $MaximumRedirection, $TimeoutSec, $ContentType, $Body)
-            if ($Uri -cne 'https://alpha-autorunner.vercel.app/api/v1/agent/enroll') { throw 'Unexpected enrollment URL' }
+            if ($Uri -cne 'https://autorunner-sql.vercel.app/api/v1/agent/enroll') { throw 'Unexpected enrollment URL' }
             $script:EnrollmentRequests += [Text.Encoding]::UTF8.GetString($Body)
             if ($script:EnrollmentRequests.Count -eq 1) { throw [System.Net.WebException]::new('Simulated loss of the first enrollment response') }
             [pscustomobject]@{
@@ -30,7 +30,7 @@ try {
                 machineId = $script:MachineIdFixture
                 clientName = 'Fixture Client'
                 organizationName = 'Fixture Organization'
-                wsUrl = 'wss://alpha-autorunner.vercel.app/ws/agent'
+                wsUrl = 'wss://autorunner-sql.vercel.app/ws/agent'
                 secret = 'synthetic-agent-secret-for-qafixture'
             }
         }
@@ -49,6 +49,12 @@ try {
         if ($saved.AgentId -cne $identity.AgentId -or $saved.Secret -cne $identity.Secret) { throw 'DPAPI identity could not be restored' }
         $config = Read-AutoRunnerJson -Path (Get-RemoteAgentConfigPath)
         if ($config.clientName -cne 'Fixture Client' -or $config.organizationName -cne 'Fixture Organization') { throw 'Enrollment link details not saved' }
+        # Uma matrícula feita na 3.6.1 (domínio aposentado) continua válida sem nova matrícula.
+        New-ItemProperty -Path $script:AgentRegistry -Name 'BaseUrl' -Value 'https://alpha-autorunner.vercel.app' -Force | Out-Null
+        New-ItemProperty -Path $script:AgentRegistry -Name 'WsUrl' -Value 'wss://alpha-autorunner.vercel.app/ws/agent' -Force | Out-Null
+        $migrated = Get-RemoteAgentIdentity
+        if ($migrated.BaseUrl -cne (Get-AutoRunnerControlPlaneUrl) -or $migrated.WsUrl -cne 'wss://autorunner-sql.vercel.app/ws/agent' -or
+            $migrated.AgentId -cne $saved.AgentId -or $migrated.Secret -cne $saved.Secret) { throw 'A retired Central domain must resolve to the current one' }
         $json = Get-Content -Raw -LiteralPath (Get-RemoteAgentConfigPath)
         if ($json.Contains($token) -or $json.Contains($saved.Secret)) { throw 'Enrollment credentials leaked into agent.json' }
         Save-RemoteAgentLinkDetails $saved ([pscustomobject]@{ clientName = 'Renamed Client'; organizationName = 'Renamed Organization' })

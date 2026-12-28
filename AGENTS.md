@@ -48,7 +48,7 @@ A versão aparece em vários arquivos e os testes verificam se eles batem: `VERS
 A release no GitHub precisa seguir estas regras, senão o auto-update e o `/download/windows` falham:
 
 - tag `vX.Y.Z` estrita (exemplo: `v3.5.0`), release não-draft e não-prerelease para Stable (o `/download/windows` usa `/releases/latest`);
-- assets com estes nomes exatos: `SQLBackupAndFTP-AutoRunner-Setup-vX.Y.Z.exe` e `SHA256SUMS.txt` (com exatamente uma linha por instalador) são obrigatórios para o updater; o MSI, se publicado, precisa se chamar `SQLBackupAndFTP-AutoRunner-vX.Y.Z-x64.msi`. `Build-Release.py` gera Setup, Portable, Source, `RELEASE-MANIFEST.json`, `SHA256SUMS.txt` e um `.sha256.txt` por arquivo. O `-ControlPlane.zip` da v3.0.3 foi montado fora do repositório: não existe script para ele;
+- assets com estes nomes exatos: `SQLBackupAndFTP-AutoRunner-Setup-vX.Y.Z.exe` e `SHA256SUMS.txt` (com exatamente uma linha por instalador) são obrigatórios para o updater; o MSI, se publicado, precisa se chamar `SQLBackupAndFTP-AutoRunner-vX.Y.Z-x64.msi`. `Build-Release.py` gera Setup, Portable, Source, ControlPlane, `RELEASE-MANIFEST.json`, `SHA256SUMS.txt` e um `.sha256.txt` por arquivo;
 - o updater aceita release sem assinatura quando a instalação atual também não é assinada. Depois que uma versão for assinada, todas as seguintes precisam ser assinadas pela mesma cadeia.
 
 ## CI

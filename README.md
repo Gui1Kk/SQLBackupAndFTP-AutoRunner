@@ -6,7 +6,7 @@
   <img alt="Windows Agent" src="https://img.shields.io/badge/Agent-Windows%20x64-0078D4">
   <img alt="Control Plane" src="https://img.shields.io/badge/Control%20Plane-Docker-2496ED">
   <img alt="Node" src="https://img.shields.io/badge/Node-24%20LTS-339933">
-  <img alt="Version" src="https://img.shields.io/badge/version-3.6.1-1F6FEB">
+  <img alt="Version" src="https://img.shields.io/badge/version-3.6.2-1F6FEB">
 </p>
 
 ## Instalar no Windows
@@ -66,12 +66,12 @@ REST   GraphQL   WSS
 
 PostgreSQL é a fonte de verdade de comandos, inventário, auditoria e outbox. A entrega ao agente é assíncrona e tolera reconexão.
 
-## Artefatos 3.6.1
+## Artefatos 3.6.2
 
-- `SQLBackupAndFTP-AutoRunner-Setup-v3.6.1.exe` para instalação, atualização e reparo no Windows x64.
-- `SQLBackupAndFTP-AutoRunner-v3.6.1-Portable.zip` para uso portátil.
-- `SQLBackupAndFTP-AutoRunner-v3.6.1-Source.zip` com o código-fonte empacotado (incluindo `deploy/docker` e `deploy/windows` para deploy independente com Docker).
-- `SQLBackupAndFTP-AutoRunner-v3.6.1-ControlPlane.zip` com o pacote pronto de deploy do Control Plane e da Central Web.
+- `SQLBackupAndFTP-AutoRunner-Setup-v3.6.2.exe` para instalação, atualização e reparo no Windows x64.
+- `SQLBackupAndFTP-AutoRunner-v3.6.2-Portable.zip` para uso portátil.
+- `SQLBackupAndFTP-AutoRunner-v3.6.2-Source.zip` com o código-fonte empacotado (incluindo `deploy/docker` e `deploy/windows` para deploy independente com Docker).
+- `SQLBackupAndFTP-AutoRunner-v3.6.2-ControlPlane.zip` com o pacote pronto de deploy do Control Plane e da Central Web.
 - `RELEASE-MANIFEST.json`, `SHA256SUMS.txt` e arquivos `*.sha256.txt` para conferir a integridade dos binários antes de executá-los.
 
 ## Control Plane
